@@ -21,6 +21,7 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
     set(SWMMVIS_PYTHON_LIBRARY_RELATIVE "lib/libpython3.13.dylib")
     set(SWMMVIS_PYTHON_INCLUDE_RELATIVE "include/python3.13")
     set(SWMMVIS_PYTHON_EXECUTABLE_RELATIVE "bin/python3")
+    set(SWMMVIS_PYTHON_SITE_RELATIVE "lib/python3.13/site-packages")
 else()
     message(FATAL_ERROR "No base Python runtime is pinned for ${CMAKE_SYSTEM_NAME} "
         "${CMAKE_SYSTEM_PROCESSOR} yet; only macOS arm64 is.")
@@ -62,4 +63,21 @@ add_custom_command(OUTPUT "${_swmmvis_python_stamp}" "${SWMMVIS_PYTHON_LIBRARY}"
             "${PROJECT_SOURCE_DIR}/cmake/BaseRuntime.cmake"
     COMMENT "Staging the base Python runtime beside the plugin"
     VERBATIM)
-add_custom_target(swmmvis_python_runtime DEPENDS "${_swmmvis_python_stamp}")
+
+# The pure-Python swmmvis package, staged after the runtime and again whenever it changes.
+file(GLOB_RECURSE _swmmvis_python_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/python/swmmvis/*.py")
+set(_swmmvis_package_stamp "${CMAKE_BINARY_DIR}/swmmvis_package.stamp")
+add_custom_command(OUTPUT "${_swmmvis_package_stamp}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DSOURCE=${PROJECT_SOURCE_DIR}/python"
+        "-DSITE=${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_SITE_RELATIVE}"
+        "-DPYTHON=${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}"
+        "-DVERSION=${PROJECT_VERSION}"
+        "-DSTAMP=${_swmmvis_package_stamp}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/StageSwmmvis.cmake"
+    DEPENDS "${_swmmvis_python_stamp}" ${_swmmvis_python_sources}
+            "${PROJECT_SOURCE_DIR}/cmake/StageSwmmvis.cmake"
+    COMMENT "Staging the swmmvis package into the base runtime"
+    VERBATIM)
+add_custom_target(swmmvis_python_runtime DEPENDS "${_swmmvis_python_stamp}"
+    "${_swmmvis_package_stamp}")

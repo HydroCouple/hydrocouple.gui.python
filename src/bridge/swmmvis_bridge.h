@@ -24,17 +24,32 @@ extern "C" {
 #endif
 
 /** @brief Version of swmmvis_bridge_host this header describes. */
-#define SWMMVIS_BRIDGE_VERSION 1
+#define SWMMVIS_BRIDGE_VERSION 2
 
 /** @brief Receiver of text written with `_swmmvis.write()`; called with the GIL held. */
 typedef void (*swmmvis_bridge_write_fn)(void *context, const char *utf8, size_t size);
+/** @brief Receives the text of a call's reply; the bridge copies it. */
+typedef void (*swmmvis_bridge_reply_fn)(void *reply_context, const char *utf8, size_t size);
+/** @brief Handler of `_swmmvis.call(method, arguments)`.
+ * @details Called on the calling Python thread with the GIL released. Before returning, the
+ * handler passes its reply to reply: on success a JSON object `{"result": value}`, otherwise the
+ * error text.
+ * @param[in] context swmmvis_bridge_host::context. @param[in] method UTF-8 method name.
+ * @param[in] arguments UTF-8 JSON object. @param[in] arguments_size Bytes in arguments.
+ * @param[in] reply Receiver of the reply. @param[in] reply_context Passed back to reply.
+ * @return 0 on success; 1 when the application refused or could not complete the call; 2 when
+ * the call needs the GUI thread and came from another thread. */
+typedef int (*swmmvis_bridge_call_fn)(void *context, const char *method, const char *arguments,
+                                      size_t arguments_size, swmmvis_bridge_reply_fn reply,
+                                      void *reply_context);
 
 /** @brief Values the plugin passes when it starts the interpreter. */
 typedef struct swmmvis_bridge_host {
     int version;                   /**< SWMMVIS_BRIDGE_VERSION. */
     const char *python_home;       /**< UTF-8 runtime root holding bin/ and lib/. */
-    void *context;                 /**< Passed back to write. */
+    void *context;                 /**< Passed back to write and call. */
     swmmvis_bridge_write_fn write; /**< Receiver of `_swmmvis.write()` text; may be null. */
+    swmmvis_bridge_call_fn call;   /**< Handler of `_swmmvis.call()`; may be null. */
 } swmmvis_bridge_host;
 
 /** @brief Start the interpreter on first call, or replace the host callbacks on later calls.

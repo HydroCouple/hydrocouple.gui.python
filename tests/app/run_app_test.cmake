@@ -1,8 +1,9 @@
 # @file run_app_test.cmake
 # @brief Run the real SWMMVis with SWMMVis Automation and its test driver; keep everything.
 # @details Each run gets its own folder under EVIDENCE/runs with isolated settings, the
-# application log, stdout, stderr and the driver's report.json. The test fails unless the
-# application exits 0 and the report says ok.
+# application log, stdout, stderr and the driver's report.json. SCENARIO selects the driver's
+# scenario; MODEL, when given, is copied into the run folder and opened at startup; SCRIPT is the
+# script the scenario runs. The test fails unless the application exits 0 and the report says ok.
 # @author Caleb Buahin <caleb.buahin@gmail.com>
 # @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -25,6 +26,15 @@ if(NOT QT_PLATFORM_PLUGINS)
     set(QT_PLATFORM_PLUGINS "$ENV{QT_QPA_PLATFORM_PLUGIN_PATH}")
 endif()
 file(WRITE "${_run}/settings-scope.json" "{\"defaults\":{\"outDir\":\"${_run}\"},\"figures\":[]}")
+if(NOT SCENARIO)
+    set(SCENARIO first-use)
+endif()
+set(_open "")
+if(MODEL)
+    file(COPY "${MODEL}" DESTINATION "${_run}")
+    get_filename_component(_model_name "${MODEL}" NAME)
+    set(_open "SWMMVIS_OPEN_ON_STARTUP=${_run}/${_model_name}")
+endif()
 # The bundled runtime must not change when Python runs (plan §8: the base is never modified).
 function(_snapshot dir out)
     file(GLOB_RECURSE _files LIST_DIRECTORIES false "${dir}/*")
@@ -48,6 +58,9 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -E env
     "SWMMVIS_CAPTURE_MANIFEST=${_run}/settings-scope.json"
     "SWMM_LOG_FILE=${_run}/application.log"
     "AUTOMATION_TEST_REPORT=${_run}/report.json"
+    "AUTOMATION_TEST_SCENARIO=${SCENARIO}"
+    "AUTOMATION_TEST_SCRIPT=${SCRIPT}"
+    ${_open}
     "${APP}"
     RESULT_VARIABLE _result TIMEOUT 120
     OUTPUT_FILE "${_run}/stdout.log" ERROR_FILE "${_run}/stderr.log")

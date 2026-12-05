@@ -3,13 +3,13 @@
 Python scripting for SWMMVis, as a plugin built against the installed SWMMVis GUI SDK only.
 
 - Plugin ID: `org.hydrocouple.swmmvis.python`
-- Python import name: `swmmvis` (later stages); the built-in host module is `_swmmvis`
+- Python import name: `swmmvis`; the built-in host module is `_swmmvis`
 - License: GPL-3.0-or-later
 
 ## What it does today
 
-The plugin adds an **Automation** ribbon tab with one command, **Check Python**. Loading the
-plugin loads no Python. The first use of the command:
+The plugin adds an **Automation** ribbon tab with two commands, **Check Python** and **Run
+Script**. Loading the plugin loads no Python. The first use of either command:
 
 1. loads the bundled `libpython` and the bridge library beside the plugin;
 2. starts the interpreter, isolated from the user's environment;
@@ -25,6 +25,40 @@ plugin loads no Python. The first use of the command:
 If the preflight fails, Python stays disabled for the session and Output names both values. The
 interpreter starts once and is never finalized; later uses reuse it.
 
+**Run Script** runs a Python file on the GUI thread (interactive mode); what it prints, and any
+traceback, goes to the plugin's Output. Scripts use `swmmvis`:
+
+```python
+from swmmvis import app
+inst = app.active_instance()
+
+with inst.solver(read=True) as s:                  # read lease; a guarded openswmm.engine.Solver
+    crest = s.links["W1"].weir.crest_height
+
+with inst.native_edit("Raise weir crests") as s:   # one undo step; map, properties and tables refresh
+    for name in inst.selection.links:
+        s.links[name].weir.crest_height = 1.2
+
+snap = inst.snapshot()                             # reviewable .inp
+with snap.solver() as s:                           # an ordinary private Solver
+    for _ in s.steps(): ...
+
+run = inst.run(interactive=False)                  # shows in Simulation Status
+run.wait()
+res = run.results()                                # openswmm.engine.Results
+app.plots.time_series(inst, "node", "J1", "depth")
+```
+
+- `inst.solver(read=True)` lends the live engine for the `with` block. The bindings' catalog
+  (`openswmm/engine/catalog.json`) guards it: setting anything, methods whose catalog effect is
+  `write`, `structural` or `file`, uncatalogued public methods and private members raise
+  `swmmvis.ReadOnlyError`. The guard prevents mistakes; it is not a sandbox.
+- `inst.native_edit(label)` lends the engine for one edit: a clean exit commits it as one undo
+  step named `label`; an exception rolls it back.
+- Inside either block, do not wait for runs or events; `run.wait()` refuses there.
+- Every call reaches SWMMVis through `_swmmvis.call(method, arguments)` (JSON in and out) and runs
+  on the GUI thread; from another thread it raises `swmmvis.GuiThreadError`.
+
 ## Layout of a build
 
 ```
@@ -32,8 +66,12 @@ interpreter starts once and is never finalized; later uses reuse it.
   libswmmvis_python.so              the plugin (SDK and Qt only; no Python link)
   swmmvis_python/
     libswmmvis_python_bridge.dylib  the only code that links CPython
-    python/                         the base runtime: CPython 3.13, NumPy, openswmm
+    python/                         the base runtime: CPython 3.13, NumPy, openswmm, swmmvis
 ```
+
+`swmmvis` is pure Python (`python/swmmvis/`); the build copies it into the runtime's
+site-packages with a minimal dist-info and compiles its bytecode, so running scripts never writes
+into the runtime.
 
 The host scans plugin folders without descending into subfolders, so it never probes the
 runtime's libraries.
@@ -76,5 +114,7 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_preflight` | The preflight's marker, tag and image-count rules, image-name matching, the runtime layout. |
 | `automation_includes` | Code includes only the SDK, Qt, CPython, engine public C headers, the standard library, loader headers and this repository's headers. |
 | `automation_first_use_in_app` | The real SWMMVis (`SWMMVIS_APP`) with this plugin and a test driver: no Python before first use; first use starts it, reads the marker, passes the preflight and prints the tag to Output; one engine image, counted the same way by the preflight and by the conformance test's rule; a second use does not restart Python; the run leaves the bundled runtime unchanged. |
+| `automation_read_guard` | The read guard on a real borrowed solver (the application's engine image, `tests/data/weir_model.inp`): reads, catalog read methods and container reads pass; property sets, write, structural and file methods, uncatalogued and private members, and item assignment are refused; views go stale when the borrow ends. |
+| `automation_section4_in_app` | The real SWMMVis opens `tests/data/weir_model.inp`; the driver selects W1 and runs `tests/scripts/section4_example.py` with Run Script's code path. Checks the script's record (read, edit, snapshot run, run in Simulation Status, results, plot), the model's attributes and revisions after the edit, that the edit is one undo step and that undoing it restores the crest. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

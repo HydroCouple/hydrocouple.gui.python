@@ -1,27 +1,41 @@
 /**
  * @file driver.cpp
  * @brief Test extension that drives SWMMVis Automation inside the real application.
- * @details Loaded beside the plugin by run_app_test.cmake. After the event loop starts it records
- * the loaded images, triggers the plugin's "Check Python" command twice, reads the plugin's
- * session state and Output pane, writes report.json and exits the application. Image counting is
- * its own code, not the plugin's. Only the installed SDK and Qt are used.
+ * @details Loaded beside the plugin by run_app_test.cmake; AUTOMATION_TEST_SCENARIO picks what it
+ * does, writes report.json and exits the application.
+ * - `first-use` (default): records the loaded images, triggers the plugin's "Check Python" command
+ *   twice and reads the plugin's session state and Output pane. Image counting is its own code,
+ *   not the plugin's.
+ * - `section4`: waits for the model opened at startup, selects weir W1, has the plugin run a copy
+ *   of AUTOMATION_TEST_SCRIPT interactively, then checks the script's record, the model's
+ *   attributes and revisions, the run in Simulation Status, and that one undo restores the model.
+ * Only the installed SDK and Qt are used.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
  * @license GPL-3.0-or-later
  */
 #include <sdk/ExtensionHost.hpp>
+#include <sdk/IActivityEvents.hpp>
 #include <sdk/IGuiExtension.hpp>
+#include <sdk/IModelInstance.hpp>
+#include <sdk/ISessionEvents.hpp>
+#include <sdk/IUiHost.hpp>
 
 #include <QAction>
 #include <QApplication>
+#include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMdiArea>
+#include <QMdiSubWindow>
 #include <QPlainTextEdit>
 #include <QTimer>
+#include <QUndoStack>
 #include <QWidget>
 
 #if defined(__APPLE__)
@@ -78,6 +92,15 @@ public:
     {
         mHost = host;
         mReport["imagesAtDriverLoad"] = images();
+        const auto scenario = qEnvironmentVariable("AUTOMATION_TEST_SCENARIO", "first-use");
+        mReport["scenario"] = scenario;
+        if (scenario == "section4") {
+            mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
+            mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
+            mWait.start();
+            waitForModel();
+            return true;
+        }
         // The plugin may load after this driver; wait for the event loop.
         QTimer::singleShot(1000, this, &AutomationDriver::drive);
         return true;
@@ -183,6 +206,10 @@ private:
             ok = ok && value.toBool();
         mReport["hostAbiTag"] = hostTag;
         mReport["checks"] = checks;
+        finish(ok);
+    }
+    void finish(bool ok)
+    {
         mReport["ok"] = ok;
         QFile file(qEnvironmentVariable("AUTOMATION_TEST_REPORT"));
         if (file.open(QIODevice::WriteOnly))
@@ -194,7 +221,173 @@ private:
         quit->start(200);
     }
 
+    /** @brief The active model's session, if it is Ready. */
+    ModelSessionState readySession() const
+    {
+        auto *instance = mHost->activeInstance();
+        if (instance && mSessions)
+            for (const auto &session : mSessions->stateSnapshot().sessions)
+                if (session.status == SessionStatus::Ready &&
+                    mSessions->resolveSession(session.sessionId) == instance)
+                    return session;
+        return {};
+    }
+    void waitForModel()
+    {
+        if (!readySession().sessionId.isNull()) {
+            // Let the window finish its own start-up work first.
+            QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
+            return;
+        }
+        if (mWait.elapsed() > 60000) {
+            mReport["error"] = "The model opened at startup did not become Ready in 60 s";
+            finish(false);
+            return;
+        }
+        QTimer::singleShot(200, this, &AutomationDriver::waitForModel);
+    }
+    static QJsonObject toJson(const QVariantMap &map) { return QJsonObject::fromVariantMap(map); }
+    /** @brief The model window's undo stack: the one Undo acts on for this model. */
+    static QUndoStack *undoStack(IModelInstance *instance)
+    {
+        const auto stacks = instance->lifetime()->findChildren<QUndoStack *>();
+        return stacks.size() == 1 ? stacks.first() : nullptr;
+    }
+    static QJsonArray undoTexts(QUndoStack *stack)
+    {
+        QJsonArray texts;
+        for (int i = 0; stack && i < stack->count(); ++i)
+            texts.append(stack->text(i));
+        return texts;
+    }
+    /** @brief Keys whose value went from @p from in the first map to @p to in the second. */
+    static QJsonArray changedKeys(const QVariantMap &first, const QVariantMap &second, double from,
+                                  double to)
+    {
+        QJsonArray keys;
+        for (auto it = first.cbegin(); it != first.cend(); ++it) {
+            bool a = false, b = false;
+            const double before = it.value().toDouble(&a);
+            const double after = second.value(it.key()).toDouble(&b);
+            if (a && b && qAbs(before - from) < 1e-9 && qAbs(after - to) < 1e-9)
+                keys.append(it.key());
+        }
+        return keys;
+    }
+    void driveSection4()
+    {
+        QJsonObject checks;
+        auto *instance = mHost->activeInstance();
+        const auto session = readySession();
+        auto *action = findAction();
+        auto *python = findSession(action);
+        auto *undo = mHost->ui()->mainWindow()->findChild<QAction *>("actionUndo");
+        auto *stack = undoStack(instance);
+        checks["sessionFound"] = python != nullptr;
+        checks["undoActionFound"] = undo != nullptr;
+        checks["undoStackFound"] = stack != nullptr;
+        const int indexBefore = stack ? stack->index() : -1;
+        mReport["undoBefore"] = QJsonObject{{"index", indexBefore}, {"texts", undoTexts(stack)}};
+        const auto before = instance->attributes("link", "W1");
+        mReport["attributesBefore"] = toJson(before);
+        mReport["sessionBefore"] = QJsonObject{{"modelRevision", qint64(session.modelRevision)},
+                                               {"stateRevision", qint64(session.stateRevision)}};
+        instance->select({{{"type", 2}, {"name", "W1"}}});
+
+        int modelChanges = 0;
+        auto *observer = new QObject(this);
+        mSessions->observeState(observer, {{StateEventKind::StateChanged}, session.sessionId},
+                                [&modelChanges](const StateEvent &event) {
+                                    modelChanges += event.changes.testFlag(StateChange::Model);
+                                });
+        const auto reportFile = qEnvironmentVariable("AUTOMATION_TEST_REPORT");
+        const auto script = QFileInfo(reportFile).dir().filePath("section4_example.py");
+        QFile::copy(qEnvironmentVariable("AUTOMATION_TEST_SCRIPT"), script);
+        bool ran = false;
+        checks["runFileInvoked"] =
+            python && QMetaObject::invokeMethod(python, "runFile", Qt::DirectConnection,
+                                                Q_RETURN_ARG(bool, ran), Q_ARG(QString, script));
+        checks["scriptSucceeded"] = ran;
+        delete observer;
+        mReport["output"] = output();
+        mReport["stateAfterScript"] = state(python);
+
+        QFile recordFile(QFileInfo(script).dir().filePath("section4.json"));
+        const auto record = recordFile.open(QIODevice::ReadOnly)
+                                ? QJsonDocument::fromJson(recordFile.readAll()).object()
+                                : QJsonObject{};
+        mReport["record"] = record;
+        checks["readLeaseReadsCrest"] = record["crest_before"].toDouble(-1) == 0.5;
+        checks["selectionSeenByPython"] = record["selected_links"] == QJsonArray{"W1"};
+        checks["nativeEditWritesCrest"] = record["crest_after"].toDouble(-1) == 1.2;
+        checks["snapshotHasTheEdit"] = record["snapshot_crest"].toDouble(-1) == 1.2 &&
+                                       QFileInfo::exists(record["snapshot"].toString());
+        checks["snapshotSolverStepped"] = record["snapshot_steps"].toInt() > 0;
+        checks["runSucceeded"] = record["run_phase"].toString() == "succeeded";
+        checks["resultsRead"] = record["result_periods"].toInt() > 0 &&
+                                QFileInfo::exists(record["run_output"].toString());
+        checks["timeSeriesShown"] = record["plotted"].toBool();
+
+        const auto after = instance->attributes("link", "W1");
+        mReport["attributesAfter"] = toJson(after);
+        const auto edited = readySession();
+        mReport["sessionAfter"] = QJsonObject{{"modelRevision", qint64(edited.modelRevision)},
+                                              {"stateRevision", qint64(edited.stateRevision)}};
+        mReport["modelChangeEvents"] = modelChanges;
+        // Properties, identify and attribute tables read these attributes; views follow Model
+        // state changes.
+        const auto crestKeys = changedKeys(before, after, 0.5, 1.2);
+        mReport["crestAttributeKeys"] = crestKeys;
+        checks["attributesShowTheEdit"] = !crestKeys.isEmpty();
+        checks["modelRevisionAdvanced"] = edited.modelRevision > session.modelRevision;
+        checks["viewsToldOfModelChange"] = modelChanges > 0;
+        // The native edit is one undo step, named after it. The run then attaches its results
+        // as a layer, which is an undo step of its own, as for Run in the ribbon.
+        const int indexAfter = stack ? stack->index() : -1;
+        const auto texts = undoTexts(stack);
+        mReport["undoAfter"] = QJsonObject{{"index", indexAfter}, {"texts", texts}};
+        const auto added = texts.toVariantList().mid(indexBefore, indexAfter - indexBefore);
+        checks["nativeEditIsOneUndoStep"] = !added.isEmpty() &&
+                                            added.first() == "Raise weir crests" &&
+                                            added.count("Raise weir crests") == 1;
+        bool onlyLayers = true;
+        for (const auto &text : added.mid(1))
+            onlyLayers = onlyLayers && text.toString().startsWith("Add Layer");
+        checks["onlyTheRunsLayerFollows"] = onlyLayers;
+        bool runListed = false;
+        for (const auto &process : mActivity->activitySnapshot().processes)
+            runListed = runListed || (process.kind == ProcessKind::Run &&
+                                      process.sessionId == session.sessionId &&
+                                      process.phase == ProcessPhase::Succeeded);
+        checks["runInSimulationStatus"] = runListed;
+
+        if (auto *window = qobject_cast<QMdiSubWindow *>(instance->lifetime()))
+            if (auto *mdi = window->mdiArea())
+                mdi->setActiveSubWindow(window);
+        // Undo back to the edit (the layer keeps the edit), then the edit itself.
+        for (int i = indexAfter; undo && stack && i > indexBefore + 1; --i)
+            undo->trigger();
+        checks["layerUndoKeepsTheEdit"] =
+            !crestKeys.isEmpty() &&
+            changedKeys(after, instance->attributes("link", "W1"), 1.2, 1.2) == crestKeys;
+        if (undo)
+            undo->trigger();
+        const auto undone = instance->attributes("link", "W1");
+        mReport["attributesAfterUndo"] = toJson(undone);
+        const auto restored = changedKeys(after, undone, 1.2, 0.5);
+        checks["oneUndoRestores"] = !crestKeys.isEmpty() && restored == crestKeys;
+        checks["undoReturnsToTheStepBefore"] = stack && stack->index() == indexBefore;
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
     ExtensionHost *mHost = nullptr;
+    ISessionEvents *mSessions = nullptr;
+    IActivityEvents *mActivity = nullptr;
+    QElapsedTimer mWait;
     QJsonObject mReport;
 };
 

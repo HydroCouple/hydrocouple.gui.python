@@ -33,6 +33,7 @@ openswmmvis_add_extension(swmmvis_python
     ID org.hydrocouple.swmmvis.python CAPTION "SWMMVis Automation" VERSION ${PROJECT_VERSION}
     VENDOR "HydroCouple" LICENSE "GPL-3.0-or-later" REQUIRES_ENGINE_ABI
     SOURCES src/Extension.cpp src/PythonSession.cpp src/PythonSession.hpp
+            src/HostApi.cpp src/HostApi.hpp
             src/Preflight.cpp src/Preflight.hpp src/RuntimeLayout.cpp src/RuntimeLayout.hpp
             src/bridge/swmmvis_bridge.h)
 target_compile_features(swmmvis_python PRIVATE cxx_std_20)
@@ -85,5 +86,31 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_first_use_in_app PROPERTIES TIMEOUT 150)
+
+        # Package 2a. The application's own engine image, for tests outside the application.
+        get_filename_component(_app_contents "${SWMMVIS_APP}" DIRECTORY)
+        file(GLOB _engine_image "${_app_contents}/../Frameworks/libopenswmm.engine.*.dylib")
+        set(_evidence_2a "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2a")
+        if(_engine_image)
+            list(GET _engine_image 0 _engine_image)
+            add_test(NAME automation_read_guard COMMAND
+                "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I
+                "${PROJECT_SOURCE_DIR}/tests/python/test_read_guard.py"
+                --engine "${_engine_image}"
+                --model "${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+                --evidence "${_evidence_2a}/read-guard")
+        endif()
+        add_test(NAME automation_section4_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${_evidence_2a}/section4"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=section4
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPT=${PROJECT_SOURCE_DIR}/tests/scripts/section4_example.py"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_section4_in_app PROPERTIES TIMEOUT 150)
     endif()
 endif()

@@ -7,6 +7,7 @@
  * @license GPL-3.0-or-later
  */
 #include "PythonSession.hpp"
+#include "HostApi.hpp"
 #include "Preflight.hpp"
 #include "bridge/swmmvis_bridge.h"
 
@@ -14,6 +15,9 @@
 
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QScopedValueRollback>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -55,14 +59,49 @@ void *symbol(void *library, const char *name)
 }
 
 PythonSession::PythonSession(RuntimeLayout layout, QString hostAbiTag,
-                             OpenSWMM::Sdk::IConsole *console, QObject *parent)
+                             OpenSWMM::Sdk::IConsole *console, HostApi *api, QObject *parent)
     : QObject(parent), mLayout(std::move(layout)), mHostAbiTag(std::move(hostAbiTag)),
-      mConsole(console)
+      mConsole(console), mApi(api)
 {
+}
+
+bool PythonSession::runFile(const QString &path)
+{
+    if (mBusy) {
+        write("error", tr("Python is busy; %1 did not run.").arg(QDir::toNativeSeparators(path)));
+        return false;
+    }
+    if (mState == QLatin1String("not-started") && !start())
+        return false;
+    if (mState == QLatin1String("disabled")) {
+        write("error", tr("Python is disabled: %1").arg(mReason));
+        return false;
+    }
+    const QScopedValueRollback busy(mBusy, true);
+    // A JSON string is a Python string literal.
+    const auto literal = QJsonDocument(QJsonArray{path}).toJson(QJsonDocument::Compact);
+    const QByteArray source = "import swmmvis._runner\nswmmvis._runner.run_file(" +
+                              literal.mid(1, literal.size() - 2) + ")\n";
+    char error[4096] = {};
+    const bool ok =
+        reinterpret_cast<swmmvis_bridge_run_fn>(mRun)(source.constData(), error, sizeof error) == 0;
+    if (!ok)
+        write("error",
+              tr("%1 failed: %2").arg(QDir::toNativeSeparators(path), QString::fromUtf8(error)));
+    if (const int open = mApi ? mApi->closeScopes() : 0)
+        write("warning", tr("%1 left %2 engine scope(s) open; they were ended and edits rolled "
+                            "back.")
+                             .arg(QDir::toNativeSeparators(path))
+                             .arg(open));
+    return ok;
 }
 
 void PythonSession::printEngineAbiTag()
 {
+    if (mBusy) {
+        write("error", tr("Python is busy running a script."));
+        return;
+    }
     if (mState == QLatin1String("not-started") && !start())
         return;
     if (mState == QLatin1String("disabled")) {
@@ -82,6 +121,7 @@ void PythonSession::detach()
     if (mDetach)
         reinterpret_cast<swmmvis_bridge_detach_fn>(mDetach)();
     mConsole = nullptr;
+    mApi = nullptr;
 }
 
 bool PythonSession::start()
@@ -118,7 +158,7 @@ bool PythonSession::start()
     }
     const QByteArray home = mLayout.pythonHome.toUtf8();
     const swmmvis_bridge_host host{SWMMVIS_BRIDGE_VERSION, home.constData(), this,
-                                   &PythonSession::receive};
+                                   &PythonSession::receive, &PythonSession::handleCall};
     char error[4096] = {};
     int startedNow = 0;
     if (startPython(&host, &startedNow, error, sizeof error) != 0) {
@@ -174,5 +214,17 @@ void PythonSession::receive(void *context, const char *utf8, size_t size)
 {
     static_cast<PythonSession *>(context)->write(QStringLiteral("info"),
                                                  QString::fromUtf8(utf8, qsizetype(size)));
+}
+
+int PythonSession::handleCall(void *context, const char *method, const char *arguments, size_t size,
+                              void (*reply)(void *, const char *, size_t), void *replyContext)
+{
+    auto *api = static_cast<PythonSession *>(context)->mApi;
+    QByteArray text = "SWMMVis Automation is shutting down";
+    const int status =
+        api ? api->call(QString::fromUtf8(method), QByteArray(arguments, qsizetype(size)), &text)
+            : int(HostApi::Refused);
+    reply(replyContext, text.constData(), size_t(text.size()));
+    return status;
 }
 }

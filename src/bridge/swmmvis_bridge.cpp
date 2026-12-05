@@ -4,8 +4,9 @@
  * @details The interpreter runs isolated (no environment variables, no user site) from the bundled
  * runtime and installs no signal handlers. After it starts, the starting thread releases the GIL;
  * every later call takes it with PyGILState_Ensure, so calls may come from any thread. The
- * interpreter is never finalized. `_swmmvis` has one call, `write(text)`, which appends text to the
- * plugin's Output.
+ * interpreter is never finalized. `_swmmvis` has two functions: `write(text)` appends text to the
+ * plugin's Output, and `call(method, arguments)` passes a JSON call to the plugin with the GIL
+ * released and returns `(status, text)`.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -71,9 +72,36 @@ PyObject *write(PyObject *, PyObject *args)
         gHost.write(gHost.context, text, size_t(size));
     Py_RETURN_NONE;
 }
+void appendReply(void *context, const char *utf8, size_t size)
+{
+    static_cast<std::string *>(context)->append(utf8, size);
+}
+PyObject *call(PyObject *, PyObject *args)
+{
+    const char *method = nullptr;
+    const char *arguments = nullptr;
+    Py_ssize_t size = 0;
+    if (!PyArg_ParseTuple(args, "ss#:call", &method, &arguments, &size))
+        return nullptr;
+    const auto handler = gHost.call;
+    void *const context = gHost.context;
+    if (!handler) {
+        PyErr_SetString(PyExc_RuntimeError, "SWMMVis Automation is not attached");
+        return nullptr;
+    }
+    std::string reply;
+    // The handler may wait for the GUI thread, which may need the GIL meanwhile.
+    PyThreadState *saved = PyEval_SaveThread();
+    const int status = handler(context, method, arguments, size_t(size), &appendReply, &reply);
+    PyEval_RestoreThread(saved);
+    return Py_BuildValue("(is#)", status, reply.data(), Py_ssize_t(reply.size()));
+}
 PyMethodDef methods[] = {
     {"write", write, METH_VARARGS,
      PyDoc_STR("write(text)\n--\n\nAppend text to SWMMVis Automation's Output.")},
+    {"call", call, METH_VARARGS,
+     PyDoc_STR("call(method, arguments)\n--\n\nCall SWMMVis with JSON arguments; return "
+               "(status, text): 0 and a JSON result, or an error status and its text.")},
     {nullptr, nullptr, 0, nullptr}};
 PyModuleDef moduleDefinition = {PyModuleDef_HEAD_INIT,
                                 "_swmmvis",
@@ -225,6 +253,7 @@ void swmmvis_bridge_detach(void)
     }
     Gil gil;
     gHost.write = nullptr;
+    gHost.call = nullptr;
     gHost.context = nullptr;
 }
 }
