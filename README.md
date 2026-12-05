@@ -98,6 +98,8 @@ app.plots.time_series(inst, "node", "J1", "depth")
   swmmvis_python/
     libswmmvis_python_bridge.dylib  the only code that links CPython
     python/                         the base runtime: CPython 3.13, NumPy, openswmm, swmmvis
+    constraints.txt                 the protected packages, pinned to the base's versions
+    wheels/                         the protected wheels, for environments installing offline
 ```
 
 `swmmvis` is pure Python (`python/swmmvis/`); the build copies it into the runtime's
@@ -106,6 +108,21 @@ into the runtime.
 
 The host scans plugin folders without descending into subfolders, so it never probes the
 runtime's libraries.
+
+## Environments
+
+An environment is a `venv` made from the base that sees the base's packages and adds the user's
+own. `python3 -I -B -m swmmvis._envtool` (run by the base interpreter) creates, checks, repairs,
+clones and removes environments and runs pip in them (`list`, `pip`, `sync`, `export`):
+
+- Each environment's `pip.conf` (`pip.ini` on Windows) applies `constraints.txt` and looks in
+  `wheels/`, so pip cannot replace `openswmm`, `swmmvis`, `numpy` or `pip`, from SWMMVis or from a
+  terminal. `--offline` gives pip `--no-index`. Creating an environment never uses the network.
+- `status` prints JSON: **Ready**, **Needs sync** (a line of the given requirements file is not
+  satisfied), **Incompatible** (a protected package is shadowed in the environment, openswmm names
+  another engine ABI, or a foreign Qt binding is importable) or **Broken** (not made from this
+  base, or its Python does not start), with the reasons. The check runs the environment's Python
+  with `-S` and reads dist-info and the openswmm marker as text: no package code runs.
 
 ## Base runtime
 
@@ -148,6 +165,7 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_read_guard` | The read guard on a real borrowed solver (the application's engine image, `tests/data/weir_model.inp`): reads, catalog read methods and container reads pass; property sets, write, structural and file methods, uncatalogued and private members, and item assignment are refused; views go stale when the borrow ends. |
 | `automation_section4_in_app` | The real SWMMVis opens `tests/data/weir_model.inp`; the driver selects W1 and runs `tests/scripts/section4_example.py` as an interactive run. Checks the script's record (read, edit, snapshot run, run in Simulation Status, results, plot), the model's attributes and revisions after the edit, that the edit is one undo step and that undoing it restores the crest. |
 | `automation_modes_in_app` | The real SWMMVis runs the scripts in `tests/scripts/` through the run controller: an interactive run; a job that is refused the live engine, edits with `inst.apply` (one undo step) and reports progress; Stop of a busy job and of a busy isolated run within 1 s; an isolated run on the snapshot; an isolated run that aborts, leaving SWMMVis running and a complete run folder; a left-behind run marked crashed at start. Every run's record is checked. |
+| `automation_environments` | `swmmvis._envtool` on the base runtime, offline (`--no-index`, an unreachable proxy): a new environment is Ready and imports the base's openswmm; pip refuses another openswmm; numpy forced in with pip's configuration bypassed is Incompatible, as is an importable PyQt6; a moved base is Broken until repaired; clone, sync (Needs sync before), export, list, refusal to uninstall a protected package, remove only of environments; the base runtime is unchanged. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

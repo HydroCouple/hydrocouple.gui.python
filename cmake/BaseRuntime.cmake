@@ -73,6 +73,7 @@ add_custom_command(OUTPUT "${_swmmvis_package_stamp}"
         "-DSITE=${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_SITE_RELATIVE}"
         "-DPYTHON=${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}"
         "-DVERSION=${PROJECT_VERSION}"
+        "-DCONSTRAINTS=${SWMMVIS_PYTHON_RUNTIME_DIR}/constraints.txt"
         "-DSTAMP=${_swmmvis_package_stamp}"
         -P "${PROJECT_SOURCE_DIR}/cmake/StageSwmmvis.cmake"
     DEPENDS "${_swmmvis_python_stamp}" ${_swmmvis_python_sources}

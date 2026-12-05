@@ -93,6 +93,11 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         get_filename_component(_app_contents "${SWMMVIS_APP}" DIRECTORY)
         file(GLOB _engine_image "${_app_contents}/../Frameworks/libopenswmm.engine.*.dylib")
         set(_evidence_2a "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2a")
+        add_test(NAME automation_environments COMMAND
+            "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
+            "${PROJECT_SOURCE_DIR}/tests/python/test_environments.py"
+            --evidence "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2b/environments")
+        set_tests_properties(automation_environments PROPERTIES TIMEOUT 600)
         if(_engine_image)
             list(GET _engine_image 0 _engine_image)
             add_test(NAME automation_read_guard COMMAND

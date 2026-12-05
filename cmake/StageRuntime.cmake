@@ -1,7 +1,8 @@
 # @file StageRuntime.cmake
 # @brief Download, verify and unpack the base runtime, then install the protected wheels offline.
 # @details Script mode; BaseRuntime.cmake passes every value. The runtime folder is rebuilt from
-# the archive each time, so it never carries packages from an earlier build. pip runs isolated
+# the archive each time, so it never carries packages from an earlier build. The protected wheels
+# are also copied to wheels/ beside python/, the folder environments install from offline. pip runs isolated
 # (-I) with no index. The build fails when the openswmm wheel names a different engine ABI tag
 # than the SDK manifest.
 # @author Caleb Buahin <caleb.buahin@gmail.com>
@@ -39,6 +40,8 @@ execute_process(COMMAND "${_python}" -I -m pip install --no-index --no-cache-dir
 if(NOT _pip EQUAL 0)
     message(FATAL_ERROR "Installing the protected wheels failed; see ${LOG_DIR}/runtime-pip.log")
 endif()
+file(REMOVE_RECURSE "${RUNTIME_DIR}/wheels")
+file(COPY "${_numpy}" "${OPENSWMM_WHEEL}" DESTINATION "${RUNTIME_DIR}/wheels")
 # Read the tag the wheel was compiled against without loading any engine library.
 execute_process(COMMAND "${_python}" -I -c
         "import importlib.util,pathlib;s=importlib.util.find_spec('openswmm');p=pathlib.Path(s.submodule_search_locations[0],'_external_engine.py');n={};exec(p.read_text(),n);print(n['ENGINE_ABI_TAG'])"
