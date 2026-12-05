@@ -2,9 +2,12 @@
  * @file HostApi.hpp
  * @brief The application calls Python makes through `_swmmvis.call(method, arguments)`.
  * @details Each method takes a JSON object and answers `{"result": value}` or an error text.
- * Every method uses SDK objects, so every method runs on the GUI thread only; a call from another
- * thread is refused with status WrongThread. `Instance.solver` and `Instance.native_edit` open a
- * scope (a read lease or a native edit) that Python ends with `Scope.end`; `Run.wait` refuses to
+ * Methods use SDK objects, so they run on the GUI thread: a call from another thread (a job) waits
+ * while the GUI thread answers it. The calls that lend the live engine (`Instance.solver`,
+ * `Instance.native_edit`, `Scope.end`) and `Run.wait` are refused off the GUI thread with status
+ * WrongThread; a job edits the model with `inst.apply`, which runs on the GUI thread. Two calls
+ * answer on any thread: `Host.on_gui_thread` and `Run.progress`. `Instance.solver` and
+ * `Instance.native_edit` open a scope that Python ends with `Scope.end`; `Run.wait` refuses to
  * wait while a scope is open, because the SDK forbids an event loop inside one.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
@@ -17,6 +20,7 @@
 #include <QJsonValue>
 #include <QObject>
 
+#include <functional>
 #include <map>
 #include <memory>
 
@@ -52,9 +56,12 @@ public:
     /** @brief End every open scope: abort edits and release leases. GUI thread.
      * @return The number of scopes that were open. */
     int closeScopes();
+    /** @brief Receiver of `Run.progress`, called on the calling Python thread. */
+    void setProgressSink(std::function<void(double, const QString &)> sink);
 
 private:
     struct Scope;
+    int answer(const QString &method, const QByteArray &arguments, QByteArray *reply);
     QJsonValue dispatch(const QString &method, const QJsonObject &arguments);
     OpenSWMM::Sdk::IModelInstance *instance(const QJsonObject &arguments) const;
     QJsonValue openScope(const QJsonObject &arguments, const QString &label);
@@ -69,5 +76,6 @@ private:
     OpenSWMM::Sdk::IActivityEvents *mActivity = nullptr;
     std::map<qint64, std::unique_ptr<Scope>> mScopes;
     qint64 mNextScope = 1;
+    std::function<void(double, const QString &)> mProgress;
 };
 }

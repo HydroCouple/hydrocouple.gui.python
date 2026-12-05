@@ -12,8 +12,9 @@
 """
 from ._errors import GuiThreadError, HostError, ReadOnlyError, SwmmvisError
 from ._model import App, Artifacts, Instance, Plots, Run, Selection, Snapshot
+from ._run import RunContext, current_run
 
 app = App()
 
-__all__ = ["app", "App", "Artifacts", "GuiThreadError", "HostError", "Instance", "Plots",
-           "ReadOnlyError", "Run", "Selection", "Snapshot", "SwmmvisError"]
+__all__ = ["app", "App", "Artifacts", "current_run", "GuiThreadError", "HostError", "Instance",
+           "Plots", "ReadOnlyError", "Run", "RunContext", "Selection", "Snapshot", "SwmmvisError"]

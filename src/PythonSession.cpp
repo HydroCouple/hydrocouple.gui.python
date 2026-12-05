@@ -15,9 +15,7 @@
 
 #include <QDir>
 #include <QFile>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QScopedValueRollback>
+#include <QThread>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -65,43 +63,55 @@ PythonSession::PythonSession(RuntimeLayout layout, QString hostAbiTag,
 {
 }
 
-bool PythonSession::runFile(const QString &path)
+bool PythonSession::ensureStarted()
 {
-    if (mBusy) {
-        write("error", tr("Python is busy; %1 did not run.").arg(QDir::toNativeSeparators(path)));
-        return false;
-    }
     if (mState == QLatin1String("not-started") && !start())
         return false;
     if (mState == QLatin1String("disabled")) {
         write("error", tr("Python is disabled: %1").arg(mReason));
         return false;
     }
-    const QScopedValueRollback busy(mBusy, true);
-    // A JSON string is a Python string literal.
-    const auto literal = QJsonDocument(QJsonArray{path}).toJson(QJsonDocument::Compact);
-    const QByteArray source = "import swmmvis._runner\nswmmvis._runner.run_file(" +
-                              literal.mid(1, literal.size() - 2) + ")\n";
-    char error[4096] = {};
+    return true;
+}
+
+bool PythonSession::runSource(const QByteArray &source, QString *error) const
+{
+    char text[4096] = {};
     const bool ok =
-        reinterpret_cast<swmmvis_bridge_run_fn>(mRun)(source.constData(), error, sizeof error) == 0;
-    if (!ok)
-        write("error",
-              tr("%1 failed: %2").arg(QDir::toNativeSeparators(path), QString::fromUtf8(error)));
-    if (const int open = mApi ? mApi->closeScopes() : 0)
-        write("warning", tr("%1 left %2 engine scope(s) open; they were ended and edits rolled "
-                            "back.")
-                             .arg(QDir::toNativeSeparators(path))
-                             .arg(open));
+        reinterpret_cast<swmmvis_bridge_run_fn>(mRun)(source.constData(), text, sizeof text) == 0;
+    if (!ok && error)
+        *error = QString::fromUtf8(text);
     return ok;
+}
+
+unsigned long PythonSession::threadIdent() const
+{
+    return mThreadIdent ? reinterpret_cast<swmmvis_bridge_thread_ident_fn>(mThreadIdent)() : 0;
+}
+
+int PythonSession::interrupt(unsigned long threadIdent) const
+{
+    return mInterrupt ? reinterpret_cast<swmmvis_bridge_interrupt_fn>(mInterrupt)(threadIdent) : 0;
+}
+
+QString PythonSession::pythonVersion() const
+{
+    return mPythonVersion ? QString::fromUtf8(reinterpret_cast<swmmvis_bridge_python_version_fn>(
+                                mPythonVersion)())
+                          : QString();
+}
+
+void PythonSession::writeLine(const QString &level, const QString &text)
+{
+    if (QThread::currentThread() == thread())
+        write(level, text);
+    else
+        QMetaObject::invokeMethod(
+            this, [this, level, text]() { write(level, text); }, Qt::QueuedConnection);
 }
 
 void PythonSession::printEngineAbiTag()
 {
-    if (mBusy) {
-        write("error", tr("Python is busy running a script."));
-        return;
-    }
     if (mState == QLatin1String("not-started") && !start())
         return;
     if (mState == QLatin1String("disabled")) {
@@ -152,13 +162,18 @@ bool PythonSession::start()
         symbol(bridge, "swmmvis_bridge_engine_abi_tag"));
     mRun = symbol(bridge, "swmmvis_bridge_run");
     mDetach = symbol(bridge, "swmmvis_bridge_detach");
-    if (!startPython || !markerAbiTag || !engineAbiTag || !mRun || !mDetach) {
+    mThreadIdent = symbol(bridge, "swmmvis_bridge_thread_ident");
+    mInterrupt = symbol(bridge, "swmmvis_bridge_interrupt");
+    mPythonVersion = symbol(bridge, "swmmvis_bridge_python_version");
+    if (!startPython || !markerAbiTag || !engineAbiTag || !mRun || !mDetach || !mThreadIdent ||
+        !mInterrupt || !mPythonVersion) {
         disable(tr("The bridge library %1 is incomplete.").arg(mLayout.bridge));
         return false;
     }
     const QByteArray home = mLayout.pythonHome.toUtf8();
-    const swmmvis_bridge_host host{SWMMVIS_BRIDGE_VERSION, home.constData(), this,
-                                   &PythonSession::receive, &PythonSession::handleCall};
+    const swmmvis_bridge_host host{
+        SWMMVIS_BRIDGE_VERSION,  home.constData(),           this,
+        &PythonSession::receive, &PythonSession::handleCall, &PythonSession::runOnGui};
     char error[4096] = {};
     int startedNow = 0;
     if (startPython(&host, &startedNow, error, sizeof error) != 0) {
@@ -184,6 +199,7 @@ bool PythonSession::start()
     const auto images = loadedImages();
     mEngineImages = images.counted ? int(images.engine.size()) : -1;
     mOpenMpImages = images.counted ? int(images.openMp.size()) : -1;
+    mEngineImage = images.engine.size() == 1 ? images.engine.first() : QString();
     const auto result = evaluatePreflight(mHostAbiTag, mMarkerAbiTag, mPythonAbiTag, images);
     if (!result.passed) {
         disable(result.message);
@@ -212,8 +228,21 @@ void PythonSession::write(const QString &level, const QString &text)
 
 void PythonSession::receive(void *context, const char *utf8, size_t size)
 {
-    static_cast<PythonSession *>(context)->write(QStringLiteral("info"),
-                                                 QString::fromUtf8(utf8, qsizetype(size)));
+    static_cast<PythonSession *>(context)->writeLine(QStringLiteral("info"),
+                                                     QString::fromUtf8(utf8, qsizetype(size)));
+}
+
+int PythonSession::runOnGui(void *context, void (*function)(void *), void *payload)
+{
+    auto *session = static_cast<PythonSession *>(context);
+    if (QThread::currentThread() == session->thread()) {
+        function(payload);
+        return 0;
+    }
+    return QMetaObject::invokeMethod(
+               session, [function, payload]() { function(payload); }, Qt::BlockingQueuedConnection)
+               ? 0
+               : 1;
 }
 
 int PythonSession::handleCall(void *context, const char *method, const char *arguments, size_t size,

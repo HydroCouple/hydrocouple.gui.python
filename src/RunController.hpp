@@ -1,0 +1,92 @@
+/**
+ * @file RunController.hpp
+ * @brief Runs scripts in one of three modes and keeps a record of each run.
+ * @details One run at a time. Modes:
+ * - `interactive`: on the GUI thread, in process; returns when the script ends.
+ * - `job`: on an ExtensionHost::runJob() worker, in process; listed in Simulation Status.
+ * - `isolated`: the runtime's own `python3` in a child process, watched by a runJob() worker; it
+ *   gets a snapshot of the active model and reports progress as JSON lines.
+ *
+ * Every run writes `<script folder>/.swmmvis/runs/<UTC time>-<script name>/` with `run.json`
+ * (script and its SHA-256, mode, times, status, exit, Python and package versions, engine ABI
+ * tag, application version, autosaves, snapshot), `stdout.log`, `outputs/` and, for isolated runs,
+ * `snapshot/`. Before an interactive or job run, every project with an open model is autosaved.
+ * While a run is active, `RUNNING` in its folder and the plugin setting `activeRun` mark it; if
+ * the application ends without clearing them, the next start marks the run `crashed`.
+ *
+ * Stop: a job gets KeyboardInterrupt at its next Python bytecode; an isolated run is terminated,
+ * then killed after 2 s. An interactive run holds the GUI thread and cannot be stopped.
+ * @author Caleb Buahin <caleb.buahin@gmail.com>
+ * @date 2026
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license GPL-3.0-or-later
+ */
+#pragma once
+#include <QJsonObject>
+#include <QObject>
+#include <QString>
+
+#include <atomic>
+#include <memory>
+
+namespace OpenSWMM::Sdk
+{
+class ExtensionHost;
+}
+
+namespace SwmmvisAutomation
+{
+class HostApi;
+class PythonSession;
+
+/** @brief The plugin's script runs; GUI thread. */
+class RunController final : public QObject
+{
+    Q_OBJECT
+    /** @brief `idle`, `running` or `stopping`. */
+    Q_PROPERTY(QString state READ state NOTIFY changed)
+    /** @brief The current run's folder, or the last one's. */
+    Q_PROPERTY(QString folder READ folder NOTIFY changed)
+    /** @brief The current or last run's mode. */
+    Q_PROPERTY(QString mode READ mode NOTIFY changed)
+public:
+    /** @brief Create the controller. @param[in] host Borrowed host. @param[in] session Python.
+     * @param[in] api Python's calls into the application. @param[in] parent Owner. */
+    RunController(OpenSWMM::Sdk::ExtensionHost *host, PythonSession *session, HostApi *api,
+                  QObject *parent = nullptr);
+    ~RunController() override;
+    QString state() const;
+    QString folder() const;
+    QString mode() const;
+    /** @brief Start a run of a script. An interactive run has ended when this returns.
+     * @param[in] script Python file. @param[in] mode `interactive`, `job` or `isolated`.
+     * @return The run folder, or empty when the run was refused (Output says why). */
+    Q_INVOKABLE QString start(const QString &script, const QString &mode);
+    /** @brief Stop the job or isolated run in progress. */
+    Q_INVOKABLE void stop();
+    /** @brief Mark the run named by the `activeRun` setting as crashed and report it. Called at
+     * start, when that setting can only be left over from an application that ended mid-run. */
+    Q_INVOKABLE void recoverCrashedRun();
+
+signals:
+    /** @brief A property changed. */
+    void changed();
+
+private:
+    struct Run;
+    QString makeFolder(const QString &script) const;
+    QJsonObject newRecord(const QString &script, const QString &mode) const;
+    QByteArray bootstrap(const QString &script) const;
+    void startJob();
+    void startIsolated();
+    void finish(const QString &status, const QJsonObject &exit);
+    void writeRecord() const;
+
+    OpenSWMM::Sdk::ExtensionHost *mHost = nullptr;
+    PythonSession *mSession = nullptr;
+    HostApi *mApi = nullptr;
+    std::shared_ptr<Run> mRun;           ///< The current run; null when idle.
+    std::shared_ptr<Run> mLast;          ///< The last run, for folder() and mode().
+    std::atomic<Run *> mActive{nullptr}; ///< mRun for other threads; cleared after its worker.
+};
+}

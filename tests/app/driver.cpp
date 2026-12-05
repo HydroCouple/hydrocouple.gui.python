@@ -9,6 +9,11 @@
  * - `section4`: waits for the model opened at startup, selects weir W1, has the plugin run a copy
  *   of AUTOMATION_TEST_SCRIPT interactively, then checks the script's record, the model's
  *   attributes and revisions, the run in Simulation Status, and that one undo restores the model.
+ * - `modes`: waits for the model, copies the scripts of AUTOMATION_TEST_SCRIPTS into the run
+ *   folder and runs them through the plugin's run controller: an interactive run, a job that is
+ *   refused the live engine and edits it with inst.apply, a job and an isolated run that are
+ *   stopped (timed), an isolated run of the handed-over snapshot, an isolated run that crashes,
+ *   and a simulated run left behind by an application crash. Each run's record is checked.
  * Only the installed SDK and Qt are used.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
@@ -33,7 +38,10 @@
 #include <QJsonObject>
 #include <QMdiArea>
 #include <QMdiSubWindow>
+#include <QCryptographicHash>
 #include <QPlainTextEdit>
+#include <QSettings>
+#include <QThread>
 #include <QTimer>
 #include <QUndoStack>
 #include <QWidget>
@@ -94,7 +102,7 @@ public:
         mReport["imagesAtDriverLoad"] = images();
         const auto scenario = qEnvironmentVariable("AUTOMATION_TEST_SCENARIO", "first-use");
         mReport["scenario"] = scenario;
-        if (scenario == "section4") {
+        if (scenario == "section4" || scenario == "modes") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -236,7 +244,10 @@ private:
     {
         if (!readySession().sessionId.isNull()) {
             // Let the window finish its own start-up work first.
-            QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
+            if (mReport["scenario"] == "modes")
+                QTimer::singleShot(500, this, &AutomationDriver::driveModes);
+            else
+                QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
         }
         if (mWait.elapsed() > 60000) {
@@ -303,11 +314,14 @@ private:
         const auto reportFile = qEnvironmentVariable("AUTOMATION_TEST_REPORT");
         const auto script = QFileInfo(reportFile).dir().filePath("section4_example.py");
         QFile::copy(qEnvironmentVariable("AUTOMATION_TEST_SCRIPT"), script);
-        bool ran = false;
-        checks["runFileInvoked"] =
-            python && QMetaObject::invokeMethod(python, "runFile", Qt::DirectConnection,
-                                                Q_RETURN_ARG(bool, ran), Q_ARG(QString, script));
-        checks["scriptSucceeded"] = ran;
+        auto *runs = action && action->parent()
+                         ? action->parent()->findChild<QObject *>("ext." + pluginId + ".runs")
+                         : nullptr;
+        const auto runFolder = startRun(runs, script, "interactive");
+        const auto run = readJson(runFolder + "/run.json");
+        mReport["run"] = run;
+        checks["runStarted"] = !runFolder.isEmpty();
+        checks["scriptSucceeded"] = run["status"].toString() == "succeeded";
         delete observer;
         mReport["output"] = output();
         mReport["stateAfterScript"] = state(python);
@@ -377,6 +391,249 @@ private:
         const auto restored = changedKeys(after, undone, 1.2, 0.5);
         checks["oneUndoRestores"] = !crestKeys.isEmpty() && restored == crestKeys;
         checks["undoReturnsToTheStepBefore"] = stack && stack->index() == indexBefore;
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    /** @brief Pump events until done() or the timeout. @return done(). */
+    static bool waitFor(const std::function<bool()> &done, int milliseconds)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        while (!done()) {
+            if (timer.elapsed() > milliseconds)
+                return false;
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(2);
+        }
+        return true;
+    }
+    static QJsonObject readJson(const QString &path)
+    {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object()
+                                              : QJsonObject{};
+    }
+    static QString readText(const QString &path)
+    {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString{};
+    }
+    /** @brief Start a run through the plugin's run controller. @return Its run folder. */
+    QString startRun(QObject *runs, const QString &script, const QString &mode)
+    {
+        QString folder;
+        if (runs)
+            QMetaObject::invokeMethod(runs, "start", Qt::DirectConnection,
+                                      Q_RETURN_ARG(QString, folder), Q_ARG(QString, script),
+                                      Q_ARG(QString, mode));
+        return folder;
+    }
+    static bool idle(QObject *runs) { return runs && runs->property("state") == "idle"; }
+    /** @brief Common record checks for one finished run; adds them under name. */
+    static QJsonObject record(const QString &folder, const QString &mode, const QString &status,
+                              const QString &script)
+    {
+        const auto run = readJson(folder + "/run.json");
+        QFile scriptFile(script);
+        const auto hash =
+            scriptFile.open(QIODevice::ReadOnly)
+                ? QString::fromLatin1(
+                      QCryptographicHash::hash(scriptFile.readAll(), QCryptographicHash::Sha256)
+                          .toHex())
+                : QString();
+        return {{"run", run},
+                {"inRunsFolder", QFileInfo(folder).dir().path().endsWith("/.swmmvis/runs")},
+                {"mode", run["mode"].toString() == mode},
+                {"status", run["status"].toString() == status},
+                {"scriptHash", run["script"].toObject()["sha256"].toString() == hash},
+                {"times",
+                 !run["started"].toString().isEmpty() && !run["finished"].toString().isEmpty()},
+                {"versions", run["python"].toString().startsWith("3.13") &&
+                                 run["packages"].toObject().contains("openswmm") &&
+                                 run["packages"].toObject().contains("swmmvis") &&
+                                 run["packages"].toObject().contains("numpy")},
+                {"engineAbiTag", !run["engineAbiTag"].toString().isEmpty()},
+                {"application", !run["application"].toObject()["guiVersion"].toString().isEmpty()},
+                {"stdoutLog", QFileInfo::exists(folder + "/stdout.log")},
+                {"outputsFolder", QFileInfo(folder + "/outputs").isDir()},
+                {"noRunningMarker", !QFileInfo::exists(folder + "/RUNNING")}};
+    }
+    static bool allTrue(const QJsonObject &checks)
+    {
+        for (auto it = checks.begin(); it != checks.end(); ++it)
+            if (it.value().isBool() && !it.value().toBool())
+                return false;
+        return true;
+    }
+    static bool autosaved(const QJsonObject &run)
+    {
+        const auto paths = run["autosave"].toArray();
+        bool ok = !paths.isEmpty();
+        for (const auto &path : paths)
+            ok = ok && QFileInfo::exists(path.toString());
+        return ok;
+    }
+    void driveModes()
+    {
+        QJsonObject checks;
+        auto *instance = mHost->activeInstance();
+        auto *action = findAction();
+        auto *runs = action && action->parent()
+                         ? action->parent()->findChild<QObject *>("ext." + pluginId + ".runs")
+                         : nullptr;
+        checks["runControllerFound"] = runs != nullptr;
+        if (!runs) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const QString activeRunKey = "extensions/" + pluginId + "/activeRun";
+        // Scripts run from a copy in this run's folder, so their run records land there.
+        const auto scripts = QDir(
+            QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir().filePath("scripts"));
+        QDir().mkpath(scripts.path());
+        for (const auto &name : {"interactive_record.py", "job_live_handle.py", "busy.py",
+                                 "isolated_snapshot.py", "crash.py"})
+            QFile::copy(QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS")).filePath(name),
+                        scripts.filePath(name));
+        QJsonObject runsReport;
+
+        // Interactive: synchronous on the GUI thread.
+        {
+            const auto script = scripts.filePath("interactive_record.py");
+            const auto folder = startRun(runs, script, "interactive");
+            auto c = record(folder, "interactive", "succeeded", script);
+            c["printed"] = readText(folder + "/stdout.log").contains("interactive: hello from");
+            c["outputWritten"] = readText(folder + "/outputs/interactive.txt") == "interactive";
+            c["autosaved"] = autosaved(c["run"].toObject());
+            c["activeRunCleared"] = !QSettings().contains(activeRunKey);
+            runsReport["interactive"] = c;
+            checks["interactiveRunRecorded"] = idle(runs) && allTrue(c);
+        }
+        // Job: the live engine is refused; inst.apply edits it on the GUI thread.
+        {
+            auto *stack = undoStack(instance);
+            const int indexBefore = stack ? stack->index() : -1;
+            const auto script = scripts.filePath("job_live_handle.py");
+            const auto folder = startRun(runs, script, "job");
+            const bool finished = waitFor([runs] { return idle(runs); }, 60000);
+            auto c = record(folder, "job", "succeeded", script);
+            const auto job = readJson(folder + "/outputs/job.json");
+            c["job"] = job;
+            c["finished"] = finished;
+            for (const char *name : {"solver", "native_edit"}) {
+                const auto text = job[name].toString();
+                c[QString(name) + "Refused"] =
+                    text.contains("GUI thread") && text.contains("inst.apply(label, fn)");
+            }
+            c["ranOnAWorker"] = job["thread"].toDouble() != job["main_thread"].toDouble() &&
+                                job["thread"].toDouble() != 0;
+            c["applyEdited"] = job["applied"].toDouble(-1) == 0.9;
+            bool attributeShows = false;
+            for (const auto &value : job["crest_after"].toObject())
+                attributeShows = attributeShows || value.toDouble(-1) == 0.9;
+            c["attributesShowApply"] = attributeShows;
+            c["applyIsOneUndoStep"] = stack && stack->index() == indexBefore + 1 &&
+                                      stack->undoText() == "Raise the crest from a job";
+            c["printed"] = readText(folder + "/stdout.log").contains("job finished");
+            c["progressRecorded"] =
+                c["run"].toObject()["progress"].toObject()["fraction"].toDouble() == 0.5;
+            c["autosaved"] = autosaved(c["run"].toObject());
+            c["activeRunCleared"] = !QSettings().contains(activeRunKey);
+            runsReport["job"] = c;
+            checks["jobRefusedLiveEngineAndApplied"] = allTrue(c);
+        }
+        // Stop: a busy job and a busy isolated run end within 1 s of Stop.
+        for (const QString mode : {"job", "isolated"}) {
+            const auto script = scripts.filePath("busy.py");
+            const auto folder = startRun(runs, script, mode);
+            const bool started =
+                waitFor([folder] { return QFileInfo::exists(folder + "/outputs/started"); }, 30000);
+            QElapsedTimer stopTimer;
+            stopTimer.start();
+            if (runs)
+                QMetaObject::invokeMethod(runs, "stop", Qt::DirectConnection);
+            const bool ended = waitFor([runs] { return idle(runs); }, 10000);
+            const auto elapsed = stopTimer.elapsed();
+            auto c = record(folder, mode, "stopped", script);
+            c["started"] = started;
+            c["ended"] = ended;
+            c["stopToEndMilliseconds"] = double(elapsed);
+            c["withinOneSecond"] = started && ended && elapsed <= 1000;
+            runsReport["stop-" + mode] = c;
+            checks["stop" + QString(mode == "job" ? "Job" : "Isolated") + "WithinOneSecond"] =
+                allTrue(c);
+        }
+        // Isolated: reads the snapshot it was handed with a private Solver.
+        {
+            const auto script = scripts.filePath("isolated_snapshot.py");
+            const auto folder = startRun(runs, script, "isolated");
+            const bool finished = waitFor([runs] { return idle(runs); }, 60000);
+            auto c = record(folder, "isolated", "succeeded", script);
+            const auto result = readJson(folder + "/outputs/isolated.json");
+            c["result"] = result;
+            c["finished"] = finished;
+            c["snapshotHandedOver"] =
+                !QDir(folder + "/snapshot").entryList({"*.inp"}, QDir::Files).isEmpty();
+            c["readTheLiveState"] = result["crest"].toDouble(-1) == 0.9;
+            c["stepped"] = result["steps"].toInt() > 0 && result["mode"] == "isolated";
+            c["printed"] = readText(folder + "/stdout.log").contains("isolated: crest");
+            c["progressRecorded"] =
+                c["run"].toObject()["progress"].toObject()["fraction"].toDouble() == 1.0;
+            runsReport["isolated"] = c;
+            checks["isolatedRunsOnTheSnapshot"] = allTrue(c);
+        }
+        // Isolated crash: the application keeps running; the run folder is complete.
+        {
+            const auto script = scripts.filePath("crash.py");
+            const auto folder = startRun(runs, script, "isolated");
+            const bool finished = waitFor([runs] { return idle(runs); }, 60000);
+            auto c = record(folder, "isolated", "crashed", script);
+            c["finished"] = finished;
+            c["printedBeforeCrash"] =
+                readText(folder + "/stdout.log").contains("crash: about to abort");
+            c["snapshotKept"] =
+                !QDir(folder + "/snapshot").entryList({"*.inp"}, QDir::Files).isEmpty();
+            c["exitRecorded"] = !c["run"].toObject()["exit"].toObject().isEmpty();
+            c["applicationAlive"] = mHost->activeInstance() == instance && instance->isOpen();
+            runsReport["crash"] = c;
+            checks["isolatedCrashLeavesACompleteRunFolder"] = allTrue(c);
+        }
+        // A run left behind by an application crash is found and marked at the next start.
+        {
+            const QString folder = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT"))
+                                       .dir()
+                                       .filePath("left-behind/.swmmvis/runs/20261205T000000Z-left");
+            QDir().mkpath(folder);
+            QFile run(folder + "/run.json");
+            if (run.open(QIODevice::WriteOnly))
+                run.write(QJsonDocument(QJsonObject{{"status", "running"},
+                                                    {"mode", "job"},
+                                                    {"script", QJsonObject{{"path", "left.py"}}}})
+                              .toJson());
+            run.close();
+            QFile marker(folder + "/RUNNING");
+            if (marker.open(QIODevice::WriteOnly))
+                marker.write("job\n");
+            marker.close();
+            QSettings().setValue(activeRunKey, folder);
+            if (runs)
+                QMetaObject::invokeMethod(runs, "recoverCrashedRun", Qt::DirectConnection);
+            const auto recovered = readJson(folder + "/run.json");
+            QJsonObject c{{"run", recovered},
+                          {"markedCrashed", recovered["status"] == "crashed"},
+                          {"markerRemoved", !QFileInfo::exists(folder + "/RUNNING")},
+                          {"settingCleared", !QSettings().contains(activeRunKey)},
+                          {"reported", output().contains(QDir::toNativeSeparators(folder))}};
+            runsReport["leftBehind"] = c;
+            checks["leftBehindRunMarkedAndReported"] = allTrue(c);
+        }
+        mReport["runs"] = runsReport;
+        mReport["output"] = output();
         bool ok = true;
         for (const auto &value : checks)
             ok = ok && value.toBool();

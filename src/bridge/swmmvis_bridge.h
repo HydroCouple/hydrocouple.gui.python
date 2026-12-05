@@ -24,7 +24,7 @@ extern "C" {
 #endif
 
 /** @brief Version of swmmvis_bridge_host this header describes. */
-#define SWMMVIS_BRIDGE_VERSION 2
+#define SWMMVIS_BRIDGE_VERSION 3
 
 /** @brief Receiver of text written with `_swmmvis.write()`; called with the GIL held. */
 typedef void (*swmmvis_bridge_write_fn)(void *context, const char *utf8, size_t size);
@@ -43,13 +43,21 @@ typedef int (*swmmvis_bridge_call_fn)(void *context, const char *method, const c
                                       size_t arguments_size, swmmvis_bridge_reply_fn reply,
                                       void *reply_context);
 
+/** @brief Runs `function(payload)` on the application's GUI thread and returns when it has run.
+ * @details Called by `_swmmvis.run_on_gui()` with the GIL released; the function takes the GIL
+ * itself. @return 0 once the function ran, nonzero when it could not be run. */
+typedef int (*swmmvis_bridge_run_on_gui_fn)(void *context, void (*function)(void *payload),
+                                            void *payload);
+
 /** @brief Values the plugin passes when it starts the interpreter. */
 typedef struct swmmvis_bridge_host {
     int version;                   /**< SWMMVIS_BRIDGE_VERSION. */
     const char *python_home;       /**< UTF-8 runtime root holding bin/ and lib/. */
-    void *context;                 /**< Passed back to write and call. */
+    void *context;                 /**< Passed back to write, call and run_on_gui. */
     swmmvis_bridge_write_fn write; /**< Receiver of `_swmmvis.write()` text; may be null. */
     swmmvis_bridge_call_fn call;   /**< Handler of `_swmmvis.call()`; may be null. */
+    swmmvis_bridge_run_on_gui_fn
+        run_on_gui; /**< Handler of `_swmmvis.run_on_gui()`; may be null. */
 } swmmvis_bridge_host;
 
 /** @brief Start the interpreter on first call, or replace the host callbacks on later calls.
@@ -77,6 +85,14 @@ SWMMVIS_BRIDGE_EXPORT int swmmvis_bridge_engine_abi_tag(char *tag, size_t tag_si
  * @param[in] source UTF-8 source. @param[out] error Exception text on failure.
  * @param[in] error_size Capacity of error. @return 0 on success. */
 SWMMVIS_BRIDGE_EXPORT int swmmvis_bridge_run(const char *source, char *error, size_t error_size);
+/** @brief Identity of the calling thread as Python names it (`threading.get_ident()`). */
+SWMMVIS_BRIDGE_EXPORT unsigned long swmmvis_bridge_thread_ident(void);
+/** @brief Raise KeyboardInterrupt in the Python code running on one thread, at its next bytecode.
+ * @param[in] thread_ident Thread from swmmvis_bridge_thread_ident() on that thread.
+ * @return Number of threads it was raised in: 0 when that thread runs no Python. */
+SWMMVIS_BRIDGE_EXPORT int swmmvis_bridge_interrupt(unsigned long thread_ident);
+/** @brief The interpreter's version text (`sys.version`). */
+SWMMVIS_BRIDGE_EXPORT const char *swmmvis_bridge_python_version(void);
 /** @brief Drop the host callbacks, so no call reaches a plugin that is being unloaded. */
 SWMMVIS_BRIDGE_EXPORT void swmmvis_bridge_detach(void);
 
@@ -86,6 +102,9 @@ typedef int (*swmmvis_bridge_marker_abi_tag_fn)(char *, size_t, char *, size_t);
 typedef int (*swmmvis_bridge_engine_abi_tag_fn)(char *, size_t, char *, size_t);
 typedef int (*swmmvis_bridge_run_fn)(const char *, char *, size_t);
 typedef void (*swmmvis_bridge_detach_fn)(void);
+typedef unsigned long (*swmmvis_bridge_thread_ident_fn)(void);
+typedef int (*swmmvis_bridge_interrupt_fn)(unsigned long);
+typedef const char *(*swmmvis_bridge_python_version_fn)(void);
 
 #ifdef __cplusplus
 }

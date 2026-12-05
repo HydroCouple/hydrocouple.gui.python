@@ -1,10 +1,11 @@
 /**
  * @file Extension.cpp
  * @brief SWMMVis Automation: Python scripting for SWMMVis, built against the installed SDK only.
- * @details Registers two commands on an Automation ribbon tab. "Check Python" starts the bundled
+ * @details Registers commands on an Automation ribbon tab. "Check Python" starts the bundled
  * interpreter if needed, checks that Python uses the application's own engine, and has Python
- * print `openswmm.engine.abi_tag()` to this plugin's Output. "Run Script" runs a Python file on
- * the GUI thread with `swmmvis` available. Loading the plugin loads no Python.
+ * print `openswmm.engine.abi_tag()` to this plugin's Output. "Run Script" runs a Python file as a
+ * job, "Run Interactive" on the GUI thread and "Run Isolated" in a child process; "Stop" stops a
+ * job or isolated run. Loading the plugin loads no Python.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -12,6 +13,7 @@
  */
 #include "HostApi.hpp"
 #include "PythonSession.hpp"
+#include "RunController.hpp"
 #include "RuntimeLayout.hpp"
 
 #include <sdk/ExtensionHost.hpp>
@@ -59,22 +61,56 @@ public:
         auto *check = new QAction(tr("Check Python"), host->lifetime());
         check->setToolTip(tr("Start Python if needed and print the engine ABI tag to Output"));
         connect(check, &QAction::triggered, mSession, &PythonSession::printEngineAbiTag);
-        auto *run = new QAction(tr("Run Script"), host->lifetime());
-        run->setToolTip(tr("Run a Python file in SWMMVis; it can read and edit the open models"));
-        connect(run, &QAction::triggered, mSession, [host, session = mSession]() {
-            const auto path = QFileDialog::getOpenFileName(
-                host->ui()->mainWindow(), tr("Run Python Script"), {}, tr("Python files (*.py)"));
-            if (!path.isEmpty() && session)
-                session->runFile(path);
+        auto *runs = new RunController(host, mSession, api, host->lifetime());
+        runs->setObjectName("ext." + info().id + ".runs");
+        const auto runCommand = [host, runs](const QString &text, const QString &tip,
+                                             const QString &mode) {
+            auto *action = new QAction(text, host->lifetime());
+            action->setToolTip(tip);
+            connect(action, &QAction::triggered, runs, [host, runs, mode]() {
+                const auto path =
+                    QFileDialog::getOpenFileName(host->ui()->mainWindow(), tr("Run Python Script"),
+                                                 {}, tr("Python files (*.py)"));
+                if (!path.isEmpty())
+                    runs->start(path, mode);
+            });
+            return action;
+        };
+        auto *job =
+            runCommand(tr("Run Script"),
+                       tr("Run a Python file on a worker; it edits models with inst.apply"), "job");
+        auto *interactive = runCommand(
+            tr("Run Interactive"),
+            tr("Run a Python file on the GUI thread; it can read and edit the open models"),
+            "interactive");
+        auto *isolated =
+            runCommand(tr("Run Isolated"),
+                       tr("Run a Python file in its own process on a model snapshot"), "isolated");
+        auto *stop = new QAction(tr("Stop"), host->lifetime());
+        stop->setToolTip(tr("Stop the running script"));
+        stop->setEnabled(false);
+        connect(stop, &QAction::triggered, runs, &RunController::stop);
+        connect(runs, &RunController::changed, stop, [runs, stop, job, interactive, isolated]() {
+            const bool idle = runs->state() == "idle";
+            stop->setEnabled(runs->state() == "running" && runs->mode() != "interactive");
+            for (auto *action : {job, interactive, isolated})
+                action->setEnabled(idle);
         });
         const RibbonTabSpec tab{
-            "automation", tr("Automation"), false, {{tr("Python"), {"check", "run-script"}}}};
+            "automation",
+            tr("Automation"),
+            false,
+            {{tr("Python"), {"check", "run-script", "run-interactive", "run-isolated", "stop"}}}};
         if (!host->ui()->registerAction("check", check) ||
-            !host->ui()->registerAction("run-script", run) || !host->ui()->registerRibbonTab(tab)) {
+            !host->ui()->registerAction("run-script", job) ||
+            !host->ui()->registerAction("run-interactive", interactive) ||
+            !host->ui()->registerAction("run-isolated", isolated) ||
+            !host->ui()->registerAction("stop", stop) || !host->ui()->registerRibbonTab(tab)) {
             if (error)
                 *error = tr("The Automation commands could not be registered.");
             return false;
         }
+        runs->recoverCrashedRun();
         const auto missing = layout.missing();
         if (!missing.isEmpty())
             host->console()->append("warning", tr("The bundled Python runtime is incomplete; "

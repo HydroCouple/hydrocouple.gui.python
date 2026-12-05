@@ -3,7 +3,7 @@
 # @details Each run gets its own folder under EVIDENCE/runs with isolated settings, the
 # application log, stdout, stderr and the driver's report.json. SCENARIO selects the driver's
 # scenario; MODEL, when given, is copied into the run folder and opened at startup; SCRIPT is the
-# script the scenario runs. The test fails unless the application exits 0 and the report says ok.
+# script the scenario runs and SCRIPTS the folder of scripts it runs. The test fails unless the application exits 0 and the report says ok.
 # @author Caleb Buahin <caleb.buahin@gmail.com>
 # @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -29,6 +29,10 @@ file(WRITE "${_run}/settings-scope.json" "{\"defaults\":{\"outDir\":\"${_run}\"}
 if(NOT SCENARIO)
     set(SCENARIO first-use)
 endif()
+if(NOT TIMEOUT)
+    set(TIMEOUT 120)
+endif()
+set(_timeout ${TIMEOUT})
 set(_open "")
 if(MODEL)
     file(COPY "${MODEL}" DESTINATION "${_run}")
@@ -60,9 +64,10 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -E env
     "AUTOMATION_TEST_REPORT=${_run}/report.json"
     "AUTOMATION_TEST_SCENARIO=${SCENARIO}"
     "AUTOMATION_TEST_SCRIPT=${SCRIPT}"
+    "AUTOMATION_TEST_SCRIPTS=${SCRIPTS}"
     ${_open}
     "${APP}"
-    RESULT_VARIABLE _result TIMEOUT 120
+    RESULT_VARIABLE _result TIMEOUT ${_timeout}
     OUTPUT_FILE "${_run}/stdout.log" ERROR_FILE "${_run}/stderr.log")
 file(WRITE "${_run}/exit.txt" "${_result}\n")
 if(RUNTIME_DIR)

@@ -79,13 +79,50 @@ HostApi::~HostApi() = default;
 
 int HostApi::call(const QString &method, const QByteArray &arguments, QByteArray *reply)
 {
-    if (QThread::currentThread() != thread()) {
-        *reply = tr("%1() works only on the SWMMVis GUI thread; this call came from another "
-                    "thread.")
-                     .arg(method)
-                     .toUtf8();
+    const bool gui = QThread::currentThread() == thread();
+    if (method == "Host.on_gui_thread") {
+        *reply = gui ? R"({"result":true})" : R"({"result":false})";
+        return Ok;
+    }
+    if (method == "Run.progress") {
+        const auto values = QJsonDocument::fromJson(arguments).object();
+        if (mProgress)
+            mProgress(values["fraction"].toDouble(), values["text"].toString());
+        *reply = R"({"result":null})";
+        return Ok;
+    }
+    if (gui)
+        return answer(method, arguments, reply);
+    if (method == "Instance.solver" || method == "Instance.native_edit" || method == "Scope.end") {
+        *reply =
+            tr("%1() lends the live engine and works only on the SWMMVis GUI thread; this call "
+               "came from another thread (a job). From a job, change the model with "
+               "inst.apply(label, fn), which runs fn on the GUI thread inside one undoable "
+               "edit.")
+                .arg(method)
+                .toUtf8();
         return WrongThread;
     }
+    if (method == "Run.wait") {
+        *reply = tr("Run.wait() runs on the GUI thread only.").toUtf8();
+        return WrongThread;
+    }
+    // Everything else is answered by the GUI thread while this thread waits.
+    int status = Refused;
+    const bool posted = QMetaObject::invokeMethod(
+        this, [&]() { status = answer(method, arguments, reply); }, Qt::BlockingQueuedConnection);
+    if (!posted)
+        *reply = tr("SWMMVis could not answer %1 on its GUI thread.").arg(method).toUtf8();
+    return posted ? status : int(Refused);
+}
+
+void HostApi::setProgressSink(std::function<void(double, const QString &)> sink)
+{
+    mProgress = std::move(sink);
+}
+
+int HostApi::answer(const QString &method, const QByteArray &arguments, QByteArray *reply)
+{
     try {
         const auto document = QJsonDocument::fromJson(arguments);
         if (!document.isObject())

@@ -2,17 +2,18 @@
 # Copyright (c) 2026 Caleb Buahin. All rights reserved.
 """The application, its open models, snapshots and runs.
 
-Every call that reaches the live model or the GUI runs on SWMMVis's GUI thread; from another
-thread it raises GuiThreadError. ``inst.solver(read=True)`` and ``inst.native_edit(label)`` lend
-the live model's engine to the calling thread for the ``with`` block only: do not wait for runs,
-dialogs or other events inside the block.
+Every call that reaches the live model or the GUI runs on SWMMVis's GUI thread.
+``inst.solver(read=True)`` and ``inst.native_edit(label)`` lend the live model's engine to the
+calling thread for the ``with`` block only: do not wait for runs, dialogs or other events inside the
+block. From another thread (a job) they raise GuiThreadError; a job changes the model with
+``inst.apply(label, fn)``, which runs ``fn`` on the GUI thread.
 """
 import os
 import time
 from dataclasses import dataclass
 
 from ._guard import ReadOnlyView
-from ._host import call
+from ._host import call, on_gui_thread, run_on_gui
 
 _CATEGORIES = ("nodes", "links", "subcatchments", "gages")
 
@@ -84,6 +85,18 @@ class Instance:
         property panels and tables; an exception rolls it back.
         """
         return _Borrow(self, label)
+
+    def apply(self, label, fn):
+        """Call ``fn(solver)`` inside ``native_edit(label)`` on the GUI thread; return its result.
+
+        Works from any thread: a job waits while the GUI thread applies the edit. ``fn`` should
+        only change the model: the GUI waits for it.
+        """
+        def edit():
+            with self.native_edit(label) as s:
+                return fn(s)
+
+        return run_on_gui(edit)
 
     def snapshot(self):
         """Write a reviewable copy of the model's input and return it as a Snapshot."""
@@ -175,8 +188,17 @@ class Run:
         Raises TimeoutError after ``timeout`` seconds.
         """
         started = time.monotonic()
-        phase = call("Run.wait", operation=self.id,
-                     timeout=-1 if timeout is None else float(timeout))["phase"]
+        if on_gui_thread():
+            phase = call("Run.wait", operation=self.id,
+                         timeout=-1 if timeout is None else float(timeout))["phase"]
+        else:  # a job: the GUI thread keeps running, so poll
+            while True:
+                phase = self.phase
+                if phase not in ("queued", "running"):
+                    break
+                if timeout is not None and time.monotonic() - started >= timeout:
+                    break
+                time.sleep(0.1)
         if phase in ("queued", "running"):
             raise TimeoutError(f"Run {self.id} is still {phase} after "
                                f"{time.monotonic() - started:.1f} s")

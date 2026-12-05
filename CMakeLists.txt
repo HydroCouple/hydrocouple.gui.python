@@ -33,14 +33,15 @@ openswmmvis_add_extension(swmmvis_python
     ID org.hydrocouple.swmmvis.python CAPTION "SWMMVis Automation" VERSION ${PROJECT_VERSION}
     VENDOR "HydroCouple" LICENSE "GPL-3.0-or-later" REQUIRES_ENGINE_ABI
     SOURCES src/Extension.cpp src/PythonSession.cpp src/PythonSession.hpp
-            src/HostApi.cpp src/HostApi.hpp
+            src/HostApi.cpp src/HostApi.hpp src/RunController.cpp src/RunController.hpp
             src/Preflight.cpp src/Preflight.hpp src/RuntimeLayout.cpp src/RuntimeLayout.hpp
             src/bridge/swmmvis_bridge.h)
 target_compile_features(swmmvis_python PRIVATE cxx_std_20)
 target_compile_definitions(swmmvis_python PRIVATE
     SWMMVIS_PYTHON_VERSION="${PROJECT_VERSION}"
     SWMMVIS_BRIDGE_FILE_NAME="$<TARGET_FILE_NAME:swmmvis_python_bridge>"
-    SWMMVIS_LIBPYTHON_RELATIVE="${SWMMVIS_PYTHON_LIBRARY_RELATIVE}")
+    SWMMVIS_LIBPYTHON_RELATIVE="${SWMMVIS_PYTHON_LIBRARY_RELATIVE}"
+    SWMMVIS_SITE_RELATIVE="${SWMMVIS_PYTHON_SITE_RELATIVE}")
 target_link_libraries(swmmvis_python PRIVATE ${CMAKE_DL_LIBS})
 set_target_properties(swmmvis_python PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${SWMMVIS_PYTHON_PLUGIN_DIR}"
@@ -112,5 +113,17 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPT=${PROJECT_SOURCE_DIR}/tests/scripts/section4_example.py"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_section4_in_app PROPERTIES TIMEOUT 150)
+        add_test(NAME automation_modes_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${_evidence_2a}/modes"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=modes -DTIMEOUT=240
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_modes_in_app PROPERTIES TIMEOUT 270)
     endif()
 endif()

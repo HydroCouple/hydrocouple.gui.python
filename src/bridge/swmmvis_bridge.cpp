@@ -4,9 +4,10 @@
  * @details The interpreter runs isolated (no environment variables, no user site) from the bundled
  * runtime and installs no signal handlers. After it starts, the starting thread releases the GIL;
  * every later call takes it with PyGILState_Ensure, so calls may come from any thread. The
- * interpreter is never finalized. `_swmmvis` has two functions: `write(text)` appends text to the
- * plugin's Output, and `call(method, arguments)` passes a JSON call to the plugin with the GIL
- * released and returns `(status, text)`.
+ * interpreter is never finalized. `_swmmvis` has three functions: `write(text)` appends text to the
+ * plugin's Output; `call(method, arguments)` passes a JSON call to the plugin with the GIL released
+ * and returns `(status, text)`; `run_on_gui(function)` runs a callable on the application's GUI
+ * thread and returns its result or raises its exception.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -96,12 +97,53 @@ PyObject *call(PyObject *, PyObject *args)
     PyEval_RestoreThread(saved);
     return Py_BuildValue("(is#)", status, reply.data(), Py_ssize_t(reply.size()));
 }
+/** @brief A callable to run on the GUI thread, and what it gave. */
+struct GuiCall {
+    PyObject *callable = nullptr;
+    PyObject *result = nullptr;
+    PyObject *exception = nullptr;
+};
+void runGuiCall(void *payload)
+{
+    Gil gil;
+    auto *call = static_cast<GuiCall *>(payload);
+    call->result = PyObject_CallNoArgs(call->callable);
+    if (!call->result)
+        call->exception = PyErr_GetRaisedException();
+}
+PyObject *runOnGui(PyObject *, PyObject *callable)
+{
+    const auto handler = gHost.run_on_gui;
+    void *const context = gHost.context;
+    if (!handler) {
+        PyErr_SetString(PyExc_RuntimeError, "SWMMVis Automation is not attached");
+        return nullptr;
+    }
+    GuiCall call;
+    call.callable = Py_NewRef(callable);
+    PyThreadState *saved = PyEval_SaveThread();
+    const int status = handler(context, &runGuiCall, &call);
+    PyEval_RestoreThread(saved);
+    Py_DECREF(call.callable);
+    if (status != 0) {
+        PyErr_SetString(PyExc_RuntimeError, "SWMMVis could not run the call on its GUI thread");
+        return nullptr;
+    }
+    if (call.exception) {
+        PyErr_SetRaisedException(call.exception);
+        return nullptr;
+    }
+    return call.result;
+}
 PyMethodDef methods[] = {
     {"write", write, METH_VARARGS,
      PyDoc_STR("write(text)\n--\n\nAppend text to SWMMVis Automation's Output.")},
     {"call", call, METH_VARARGS,
      PyDoc_STR("call(method, arguments)\n--\n\nCall SWMMVis with JSON arguments; return "
                "(status, text): 0 and a JSON result, or an error status and its text.")},
+    {"run_on_gui", runOnGui, METH_O,
+     PyDoc_STR("run_on_gui(function)\n--\n\nCall function() on SWMMVis's GUI thread and return "
+               "its result, or raise its exception.")},
     {nullptr, nullptr, 0, nullptr}};
 PyModuleDef moduleDefinition = {PyModuleDef_HEAD_INIT,
                                 "_swmmvis",
@@ -245,6 +287,24 @@ int swmmvis_bridge_run(const char *source, char *error, size_t errorSize)
     return 0;
 }
 
+unsigned long swmmvis_bridge_thread_ident(void)
+{
+    return PyThread_get_thread_ident();
+}
+
+int swmmvis_bridge_interrupt(unsigned long threadIdent)
+{
+    if (!gStarted || !threadIdent)
+        return 0;
+    Gil gil;
+    return PyThreadState_SetAsyncExc(threadIdent, PyExc_KeyboardInterrupt);
+}
+
+const char *swmmvis_bridge_python_version(void)
+{
+    return Py_GetVersion();
+}
+
 void swmmvis_bridge_detach(void)
 {
     if (!gStarted) {
@@ -254,6 +314,7 @@ void swmmvis_bridge_detach(void)
     Gil gil;
     gHost.write = nullptr;
     gHost.call = nullptr;
+    gHost.run_on_gui = nullptr;
     gHost.context = nullptr;
 }
 }
