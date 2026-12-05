@@ -75,6 +75,8 @@ public:
      * @param[in] source UTF-8 source. @param[out] error Exception text on failure.
      * @return True without an exception. */
     bool runSource(const QByteArray &source, QString *error) const;
+    /** @brief A Python string literal of text, for source passed to runSource(). */
+    static QByteArray literal(const QString &text);
     /** @brief Python's identity of the calling thread, for interrupt(). */
     unsigned long threadIdent() const;
     /** @brief Raise KeyboardInterrupt in the Python code on one thread.

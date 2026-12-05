@@ -215,6 +215,8 @@ int swmmvis_bridge_start(const swmmvis_bridge_host *host, int *startedNow, char 
 #endif
     PyConfig config;
     PyConfig_InitIsolatedConfig(&config);
+    // The runtime may be signed or read-only: never write bytecode into it (or beside scripts).
+    config.write_bytecode = 0;
     PyStatus status = PyConfig_SetBytesString(&config, &config.home, home.c_str());
     if (!PyStatus_Exception(status))
         status = PyConfig_SetBytesString(&config, &config.executable, executable.c_str());

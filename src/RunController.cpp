@@ -7,6 +7,7 @@
  * @license GPL-3.0-or-later
  */
 #include "RunController.hpp"
+#include "ConsoleModel.hpp"
 #include "HostApi.hpp"
 #include "PythonSession.hpp"
 
@@ -46,12 +47,6 @@ QString now()
 {
     const auto time = QDateTime::currentDateTime();
     return time.toOffsetFromUtc(time.offsetFromUtc()).toString(Qt::ISODateWithMs);
-}
-QByteArray literal(const QString &text)
-{
-    // A JSON string is a Python string literal.
-    const auto array = QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact);
-    return array.mid(1, array.size() - 2);
 }
 QJsonObject readJson(const QString &path)
 {
@@ -108,8 +103,8 @@ struct RunController::Run {
 };
 
 RunController::RunController(ExtensionHost *host, PythonSession *session, HostApi *api,
-                             QObject *parent)
-    : QObject(parent), mHost(host), mSession(session), mApi(api)
+                             ConsoleModel *console, QObject *parent)
+    : QObject(parent), mHost(host), mSession(session), mApi(api), mConsole(console)
 {
     // Called on the Python thread that reports progress; the run outlives its worker.
     mApi->setProgressSink([this](double fraction, const QString &text) {
@@ -169,6 +164,11 @@ QString RunController::start(const QString &script, const QString &mode)
             tr("Cannot create a run folder beside %1.").arg(QDir::toNativeSeparators(run->script)));
         return {};
     }
+    // The run's console channel; Python and the isolated run's reader name it after the folder.
+    mConsole->addChannel(
+        QFileInfo(run->folder).fileName(),
+        tr("%1 (%2, %3)")
+            .arg(file.fileName(), mode, QDateTime::currentDateTime().toString("HH:mm:ss")));
     run->record = newRecord(run->script, mode);
     run->record["folder"] = run->folder;
     if (mode == "isolated") {
@@ -325,8 +325,9 @@ QJsonObject RunController::newRecord(const QString &script, const QString &mode)
 
 QByteArray RunController::bootstrap(const QString &script) const
 {
-    return "import swmmvis._runner\nswmmvis._runner.run_file(" + literal(script) + ", " +
-           literal(mRun->folder) + ", " + literal(mRun->mode) + ")\n";
+    return "import swmmvis._runner\nswmmvis._runner.run_file(" + PythonSession::literal(script) +
+           ", " + PythonSession::literal(mRun->folder) + ", " + PythonSession::literal(mRun->mode) +
+           ")\n";
 }
 
 void RunController::startJob()
@@ -365,6 +366,8 @@ void RunController::startIsolated()
 {
     auto run = mRun;
     auto *session = mSession;
+    auto *console = mConsole;
+    auto *output = mHost->console();
 #if defined(_WIN32)
     const auto python = session->layout().pythonHome + "/python.exe";
 #else
@@ -372,8 +375,9 @@ void RunController::startIsolated()
 #endif
     run->job = mHost->runJob(
         tr("Python (isolated): %1").arg(QFileInfo(run->script).fileName()),
-        [run, session, python](IJobContext &context) {
+        [run, console, output, python](IJobContext &context) {
             run->context = &context;
+            const auto channel = QFileInfo(run->folder).fileName();
             QFile log(run->folder + "/stdout.log");
             log.open(QIODevice::WriteOnly | QIODevice::Append);
             const auto handle = [&](QByteArray line) {
@@ -383,17 +387,22 @@ void RunController::startIsolated()
                     const auto values =
                         QJsonDocument::fromJson(line.mid(qsizetype(strlen(progressPrefix))))
                             .object();
-                    run->setProgress(values["progress"].toDouble(), values["text"].toString());
+                    if (values.contains("traceback"))
+                        output->appendLocation("error", values["traceback"].toString(),
+                                               values["path"].toString(), values["line"].toInt());
+                    else
+                        run->setProgress(values["progress"].toDouble(), values["text"].toString());
                     return;
                 }
                 log.write(line + "\n");
                 log.flush();
-                session->writeLine("info", QString::fromUtf8(line));
+                console->append(channel, QString::fromUtf8(line));
             };
             QProcess process;
             process.setProgram(python);
             // -u: unbuffered, so what it printed survives a crash and progress arrives at once.
-            process.setArguments({"-I", "-u", "-m", "swmmvis._isolated", run->folder});
+            // -B: never write bytecode into the runtime.
+            process.setArguments({"-I", "-B", "-u", "-m", "swmmvis._isolated", run->folder});
             process.setWorkingDirectory(run->folder + "/outputs");
             process.setProcessChannelMode(QProcess::MergedChannels);
             process.start();

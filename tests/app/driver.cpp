@@ -14,6 +14,11 @@
  *   refused the live engine and edits it with inst.apply, a job and an isolated run that are
  *   stopped (timed), an isolated run of the handed-over snapshot, an isolated run that crashes,
  *   and a simulated run left behind by an application crash. Each run's record is checked.
+ * - `console`: waits for the model and types into the plugin's Python Console: an import of a
+ *   stdlib module without bytecode (none may be written), a single line, a multi-line definition
+ *   and a failing line. It then runs AUTOMATION_TEST_SCRIPTS/console_run.py
+ *   in each mode and checks that its print lands in the run's channel and stdout.log, and that its
+ *   traceback reaches Output located at the failing line.
  * Only the installed SDK and Qt are used.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
@@ -36,11 +41,15 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QMdiArea>
 #include <QMdiSubWindow>
 #include <QCryptographicHash>
 #include <QPlainTextEdit>
 #include <QSettings>
+#include <QTextBlock>
+#include <QTextDocument>
 #include <QThread>
 #include <QTimer>
 #include <QUndoStack>
@@ -102,7 +111,7 @@ public:
         mReport["imagesAtDriverLoad"] = images();
         const auto scenario = qEnvironmentVariable("AUTOMATION_TEST_SCENARIO", "first-use");
         mReport["scenario"] = scenario;
-        if (scenario == "section4" || scenario == "modes") {
+        if (scenario == "section4" || scenario == "modes" || scenario == "console") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -246,6 +255,8 @@ private:
             // Let the window finish its own start-up work first.
             if (mReport["scenario"] == "modes")
                 QTimer::singleShot(500, this, &AutomationDriver::driveModes);
+            else if (mReport["scenario"] == "console")
+                QTimer::singleShot(500, this, &AutomationDriver::driveConsole);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -633,6 +644,145 @@ private:
             checks["leftBehindRunMarkedAndReported"] = allTrue(c);
         }
         mReport["runs"] = runsReport;
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    /** @brief Output blocks the host located at path:line (its link tooltip names both). */
+    static QStringList locatedOutput(const QString &path, int line)
+    {
+        const auto where = path + ":" + QString::number(line);
+        QStringList located;
+        for (auto *widget : QApplication::allWidgets()) {
+            auto *text = qobject_cast<QPlainTextEdit *>(widget);
+            if (!text || text->objectName() != "ext." + pluginId + ".output")
+                continue;
+            for (auto block = text->document()->begin(); block.isValid(); block = block.next())
+                for (auto it = block.begin(); !it.atEnd(); ++it)
+                    if (it.fragment().charFormat().toolTip().endsWith(where)) {
+                        located.append(block.text());
+                        break;
+                    }
+        }
+        return located;
+    }
+    void driveConsole()
+    {
+        QJsonObject checks;
+        auto *action = findAction();
+        auto *root = action ? action->parent() : nullptr;
+        auto *runs = root ? root->findChild<QObject *>("ext." + pluginId + ".runs") : nullptr;
+        auto *console =
+            root ? root->findChild<QObject *>("ext." + pluginId + ".console.model") : nullptr;
+        QLineEdit *input = nullptr;
+        for (auto *widget : QApplication::allWidgets())
+            if (widget->objectName() == "ext." + pluginId + ".console.input")
+                input = qobject_cast<QLineEdit *>(widget);
+        checks["consoleFound"] = runs && console && input;
+        if (!checks["consoleFound"].toBool()) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto lines = [console](const QString &channel) {
+            QStringList result;
+            QMetaObject::invokeMethod(console, "lines", Qt::DirectConnection,
+                                      Q_RETURN_ARG(QStringList, result), Q_ARG(QString, channel));
+            return result;
+        };
+        // Type a line and press Return, as a user does.
+        const auto enter = [input](const QString &text) {
+            input->setFocus();
+            input->setText(text);
+            QKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QKeyEvent release(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(input, &press);
+            QApplication::sendEvent(input, &release);
+        };
+        const auto prompt = [console]() { return console->property("prompt").toString(); };
+
+        // REPL: one line, a multi-line definition, an error.
+        QJsonObject repl;
+        enter(
+            "import graphlib, os; print('graphlib bytecode:', os.path.exists(graphlib.__cached__))");
+        repl["noBytecodeWritten"] =
+            waitFor([&] { return lines("repl").contains("graphlib bytecode: False"); }, 30000);
+        enter("print(6 * 7)");
+        repl["singleLine"] = waitFor([&] { return lines("repl").contains("42"); }, 10000);
+        repl["echoed"] = lines("repl").contains(">>> print(6 * 7)");
+        enter("def twice(x):");
+        repl["promptAfterDef"] = prompt();
+        enter("    return 2 * x");
+        repl["promptInBody"] = prompt();
+        enter("");
+        repl["promptAfterBlank"] = prompt();
+        enter("twice(50)");
+        repl["multiLine"] = waitFor([&] { return lines("repl").contains("100"); }, 10000) &&
+                            repl["promptAfterDef"] == "... " && repl["promptInBody"] == "... " &&
+                            repl["promptAfterBlank"] == ">>> ";
+        enter("1 / 0");
+        repl["errorShown"] =
+            waitFor([&] { return lines("repl").join('\n').contains("ZeroDivisionError"); }, 10000);
+        enter("print('still here')");
+        repl["survivesError"] =
+            waitFor([&] { return lines("repl").contains("still here"); }, 10000);
+        repl["lines"] = QJsonArray::fromStringList(lines("repl"));
+        mReport["repl"] = repl;
+        checks["replSingleLine"] = repl["singleLine"].toBool() && repl["echoed"].toBool();
+        checks["replWritesNoBytecode"] = repl["noBytecodeWritten"].toBool();
+        checks["replMultiLine"] = repl["multiLine"].toBool();
+        checks["replError"] = repl["errorShown"].toBool() && repl["survivesError"].toBool();
+
+        // Runs: each mode's print goes to its own channel and stdout.log; the traceback is
+        // located in Output at the failing line.
+        const auto scripts = QDir(
+            QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir().filePath("scripts"));
+        QDir().mkpath(scripts.path());
+        const auto script = scripts.filePath("console_run.py");
+        QFile::copy(
+            QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS")).filePath("console_run.py"),
+            script);
+        const auto source = readText(script).split('\n');
+        int failingLine = 0;
+        for (int i = 0; i < source.size() && !failingLine; ++i)
+            if (source[i].trimmed().startsWith("raise ValueError"))
+                failingLine = i + 1;
+        mReport["failingLine"] = failingLine;
+        QJsonObject runsReport;
+        for (const QString mode : {"interactive", "job", "isolated"}) {
+            const auto locatedBefore = locatedOutput(script, failingLine).size();
+            const auto folder = startRun(runs, script, mode);
+            const bool finished = waitFor([runs] { return idle(runs); }, 60000);
+            auto c = record(folder, mode, "failed", script);
+            const auto channel = QFileInfo(folder).fileName();
+            const auto channelLines = lines(channel);
+            const auto printed = "console: " + mode;
+            c["finished"] = finished;
+            c["channel"] = channel;
+            c["channelLines"] = QJsonArray::fromStringList(channelLines);
+            c["printInChannel"] = channelLines.contains(printed);
+            c["printInLog"] = readText(folder + "/stdout.log").contains(printed);
+            c["tracebackInChannel"] =
+                channelLines.join('\n').contains("ValueError: console: failing on purpose");
+            c["notInRepl"] = !lines("repl").contains(printed);
+            c["noBytecodeWritten"] = channelLines.contains("graphlib bytecode: False");
+            const auto located = locatedOutput(script, failingLine);
+            c["located"] = QJsonArray::fromStringList(located);
+            c["tracebackLocatedInOutput"] =
+                located.size() > locatedBefore &&
+                located.mid(locatedBefore).join('\n').contains("ValueError");
+            runsReport[mode] = c;
+            checks[mode + "RunChannelAndLocation"] = allTrue(c);
+        }
+        mReport["runs"] = runsReport;
+        QStringList channels;
+        QMetaObject::invokeMethod(console, "channels", Qt::DirectConnection,
+                                  Q_RETURN_ARG(QStringList, channels));
+        mReport["channels"] = QJsonArray::fromStringList(channels);
         mReport["output"] = output();
         bool ok = true;
         for (const auto &value : checks)

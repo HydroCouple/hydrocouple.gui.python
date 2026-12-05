@@ -7,6 +7,9 @@
  * - `isolated`: the runtime's own `python3` in a child process, watched by a runJob() worker; it
  *   gets a snapshot of the active model and reports progress as JSON lines.
  *
+ * Each run prints to its own Python Console channel, named after its run folder, and to
+ * `stdout.log`; a traceback also goes to Output, located at the script line it came from.
+ *
  * Every run writes `<script folder>/.swmmvis/runs/<UTC time>-<script name>/` with `run.json`
  * (script and its SHA-256, mode, times, status, exit, Python and package versions, engine ABI
  * tag, application version, autosaves, snapshot), `stdout.log`, `outputs/` and, for isolated runs,
@@ -36,6 +39,7 @@ class ExtensionHost;
 
 namespace SwmmvisAutomation
 {
+class ConsoleModel;
 class HostApi;
 class PythonSession;
 
@@ -51,9 +55,10 @@ class RunController final : public QObject
     Q_PROPERTY(QString mode READ mode NOTIFY changed)
 public:
     /** @brief Create the controller. @param[in] host Borrowed host. @param[in] session Python.
-     * @param[in] api Python's calls into the application. @param[in] parent Owner. */
+     * @param[in] api Python's calls into the application. @param[in] console Run channels.
+     * @param[in] parent Owner. */
     RunController(OpenSWMM::Sdk::ExtensionHost *host, PythonSession *session, HostApi *api,
-                  QObject *parent = nullptr);
+                  ConsoleModel *console, QObject *parent = nullptr);
     ~RunController() override;
     QString state() const;
     QString folder() const;
@@ -85,6 +90,7 @@ private:
     OpenSWMM::Sdk::ExtensionHost *mHost = nullptr;
     PythonSession *mSession = nullptr;
     HostApi *mApi = nullptr;
+    ConsoleModel *mConsole = nullptr;
     std::shared_ptr<Run> mRun;           ///< The current run; null when idle.
     std::shared_ptr<Run> mLast;          ///< The last run, for folder() and mode().
     std::atomic<Run *> mActive{nullptr}; ///< mRun for other threads; cleared after its worker.

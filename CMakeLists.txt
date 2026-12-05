@@ -34,6 +34,7 @@ openswmmvis_add_extension(swmmvis_python
     VENDOR "HydroCouple" LICENSE "GPL-3.0-or-later" REQUIRES_ENGINE_ABI
     SOURCES src/Extension.cpp src/PythonSession.cpp src/PythonSession.hpp
             src/HostApi.cpp src/HostApi.hpp src/RunController.cpp src/RunController.hpp
+            src/ConsoleModel.cpp src/ConsoleModel.hpp src/ConsolePanel.cpp src/ConsolePanel.hpp
             src/Preflight.cpp src/Preflight.hpp src/RuntimeLayout.cpp src/RuntimeLayout.hpp
             src/bridge/swmmvis_bridge.h)
 target_compile_features(swmmvis_python PRIVATE cxx_std_20)
@@ -125,5 +126,17 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_modes_in_app PROPERTIES TIMEOUT 270)
+        add_test(NAME automation_console_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${_evidence_2a}/console"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=console -DTIMEOUT=180
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_console_in_app PROPERTIES TIMEOUT 210)
     endif()
 endif()

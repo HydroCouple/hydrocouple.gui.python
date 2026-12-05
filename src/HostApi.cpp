@@ -91,6 +91,19 @@ int HostApi::call(const QString &method, const QByteArray &arguments, QByteArray
         *reply = R"({"result":null})";
         return Ok;
     }
+    if (method.startsWith(QLatin1String("Console."))) {
+        if (mConsole)
+            mConsole(method, QJsonDocument::fromJson(arguments).object());
+        *reply = R"({"result":null})";
+        return Ok;
+    }
+    if (method == "Output.location") {
+        const auto values = QJsonDocument::fromJson(arguments).object();
+        mHost->console()->appendLocation(values["level"].toString(), values["text"].toString(),
+                                         values["path"].toString(), values["line"].toInt());
+        *reply = R"({"result":null})";
+        return Ok;
+    }
     if (gui)
         return answer(method, arguments, reply);
     if (method == "Instance.solver" || method == "Instance.native_edit" || method == "Scope.end") {
@@ -119,6 +132,11 @@ int HostApi::call(const QString &method, const QByteArray &arguments, QByteArray
 void HostApi::setProgressSink(std::function<void(double, const QString &)> sink)
 {
     mProgress = std::move(sink);
+}
+
+void HostApi::setConsoleSink(std::function<void(const QString &, const QJsonObject &)> sink)
+{
+    mConsole = std::move(sink);
 }
 
 int HostApi::answer(const QString &method, const QByteArray &arguments, QByteArray *reply)

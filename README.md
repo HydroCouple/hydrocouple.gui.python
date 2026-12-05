@@ -9,8 +9,8 @@ Python scripting for SWMMVis, as a plugin built against the installed SWMMVis GU
 ## What it does today
 
 The plugin adds an **Automation** ribbon tab with **Check Python**, **Run Script**, **Run
-Interactive**, **Run Isolated** and **Stop**. Loading the plugin loads no Python. The first use of
-a command:
+Interactive**, **Run Isolated** and **Stop**, and a **Python Console** dock. Loading the plugin
+loads no Python. The first use of a command or of the console:
 
 1. loads the bundled `libpython` and the bridge library beside the plugin;
 2. starts the interpreter, isolated from the user's environment;
@@ -24,10 +24,13 @@ a command:
 5. has Python call `_swmmvis.write()` to print `openswmm.engine.abi_tag()` to the plugin's Output.
 
 If the preflight fails, Python stays disabled for the session and Output names both values. The
-interpreter starts once and is never finalized; later uses reuse it.
+interpreter starts once and is never finalized; later uses reuse it. Python never writes bytecode
+into the bundled runtime, which may be signed or read-only: the embedded interpreter has
+`write_bytecode` off and isolated runs use `python3 -B`.
 
-Scripts run in one of three modes, one run at a time; what they print, and any traceback, goes to
-the plugin's Output:
+Scripts run in one of three modes, one run at a time. Each run prints to its own channel of the
+Python Console and to its `stdout.log`; a traceback also goes to the plugin's Output, located at
+the script line it came from (Stop's `KeyboardInterrupt` is not):
 
 | Command | Mode | Where it runs | Stop |
 |---|---|---|---|
@@ -44,6 +47,10 @@ interactive or job run, every project with an open model is autosaved. While a r
 next start marks the run `crashed` and says so in Output. A script reaches its run with
 `swmmvis.current_run()`: `.folder`, `.outputs`, `.mode`, `.snapshot` and `.progress(fraction,
 text)`.
+
+The **Python Console** dock shows one channel per run and a REPL (`code.InteractiveConsole`, on
+the GUI thread): type a statement and press Return; a statement that needs more lines shows the
+`... ` prompt, and Up and Down walk the input history. REPL input keeps no run record.
 
 Scripts use `swmmvis`:
 
@@ -141,5 +148,6 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_read_guard` | The read guard on a real borrowed solver (the application's engine image, `tests/data/weir_model.inp`): reads, catalog read methods and container reads pass; property sets, write, structural and file methods, uncatalogued and private members, and item assignment are refused; views go stale when the borrow ends. |
 | `automation_section4_in_app` | The real SWMMVis opens `tests/data/weir_model.inp`; the driver selects W1 and runs `tests/scripts/section4_example.py` as an interactive run. Checks the script's record (read, edit, snapshot run, run in Simulation Status, results, plot), the model's attributes and revisions after the edit, that the edit is one undo step and that undoing it restores the crest. |
 | `automation_modes_in_app` | The real SWMMVis runs the scripts in `tests/scripts/` through the run controller: an interactive run; a job that is refused the live engine, edits with `inst.apply` (one undo step) and reports progress; Stop of a busy job and of a busy isolated run within 1 s; an isolated run on the snapshot; an isolated run that aborts, leaving SWMMVis running and a complete run folder; a left-behind run marked crashed at start. Every run's record is checked. |
+| `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

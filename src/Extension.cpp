@@ -5,12 +5,15 @@
  * interpreter if needed, checks that Python uses the application's own engine, and has Python
  * print `openswmm.engine.abi_tag()` to this plugin's Output. "Run Script" runs a Python file as a
  * job, "Run Interactive" on the GUI thread and "Run Isolated" in a child process; "Stop" stops a
- * job or isolated run. Loading the plugin loads no Python.
+ * job or isolated run. The "Python Console" dock shows each run's output and has a REPL. Loading
+ * the plugin loads no Python.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
  * @license GPL-3.0-or-later
  */
+#include "ConsoleModel.hpp"
+#include "ConsolePanel.hpp"
 #include "HostApi.hpp"
 #include "PythonSession.hpp"
 #include "RunController.hpp"
@@ -22,6 +25,8 @@
 #include <QAction>
 #include <QFileDialog>
 #include <QPointer>
+
+#include <memory>
 
 using namespace OpenSWMM::Sdk;
 using namespace SwmmvisAutomation;
@@ -61,7 +66,15 @@ public:
         auto *check = new QAction(tr("Check Python"), host->lifetime());
         check->setToolTip(tr("Start Python if needed and print the engine ABI tag to Output"));
         connect(check, &QAction::triggered, mSession, &PythonSession::printEngineAbiTag);
-        auto *runs = new RunController(host, mSession, api, host->lifetime());
+        auto *console = new ConsoleModel(host->lifetime());
+        console->setObjectName("ext." + info().id + ".console.model");
+        api->setConsoleSink([console](const QString &method, const QJsonObject &arguments) {
+            if (method == "Console.write")
+                console->append(arguments["channel"].toString(), arguments["text"].toString());
+            else if (method == "Console.prompt")
+                console->setMore(arguments["more"].toBool());
+        });
+        auto *runs = new RunController(host, mSession, api, console, host->lifetime());
         runs->setObjectName("ext." + info().id + ".runs");
         const auto runCommand = [host, runs](const QString &text, const QString &tip,
                                              const QString &mode) {
@@ -110,6 +123,13 @@ public:
                 *error = tr("The Automation commands could not be registered.");
             return false;
         }
+        mConsoleFactory = std::make_unique<ConsolePanelFactory>(console, mSession,
+                                                                "ext." + info().id + ".console");
+        if (!host->ui()->registerDockPanelFactory(mConsoleFactory.get())) {
+            if (error)
+                *error = tr("The Python Console could not be registered.");
+            return false;
+        }
         runs->recoverCrashedRun();
         const auto missing = layout.missing();
         if (!missing.isEmpty())
@@ -124,10 +144,11 @@ public:
         if (mSession)
             mSession->detach();
     }
-    QStringList contributions() const override { return {"ribbon"}; }
+    QStringList contributions() const override { return {"ribbon", "dock"}; }
 
 private:
     QPointer<PythonSession> mSession;
+    std::unique_ptr<ConsolePanelFactory> mConsoleFactory; ///< Borrowed by the host.
 };
 
 #include "Extension.moc"

@@ -13,6 +13,8 @@
 
 #include <sdk/ExtensionHost.hpp>
 
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QDir>
 #include <QFile>
 #include <QThread>
@@ -82,6 +84,13 @@ bool PythonSession::runSource(const QByteArray &source, QString *error) const
     if (!ok && error)
         *error = QString::fromUtf8(text);
     return ok;
+}
+
+QByteArray PythonSession::literal(const QString &text)
+{
+    // A JSON string is a Python string literal.
+    const auto array = QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact);
+    return array.mid(1, array.size() - 2);
 }
 
 unsigned long PythonSession::threadIdent() const

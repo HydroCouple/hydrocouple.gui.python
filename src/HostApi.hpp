@@ -5,8 +5,9 @@
  * Methods use SDK objects, so they run on the GUI thread: a call from another thread (a job) waits
  * while the GUI thread answers it. The calls that lend the live engine (`Instance.solver`,
  * `Instance.native_edit`, `Scope.end`) and `Run.wait` are refused off the GUI thread with status
- * WrongThread; a job edits the model with `inst.apply`, which runs on the GUI thread. Two calls
- * answer on any thread: `Host.on_gui_thread` and `Run.progress`. `Instance.solver` and
+ * WrongThread; a job edits the model with `inst.apply`, which runs on the GUI thread. Some calls
+ * answer on any thread: `Host.on_gui_thread`, `Run.progress`, `Output.location` (a located line
+ * in the plugin's Output) and every `Console.` call (to the console sink). `Instance.solver` and
  * `Instance.native_edit` open a scope that Python ends with `Scope.end`; `Run.wait` refuses to
  * wait while a scope is open, because the SDK forbids an event loop inside one.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
@@ -58,6 +59,8 @@ public:
     int closeScopes();
     /** @brief Receiver of `Run.progress`, called on the calling Python thread. */
     void setProgressSink(std::function<void(double, const QString &)> sink);
+    /** @brief Receiver of `Console.` calls (method, arguments), called on the calling thread. */
+    void setConsoleSink(std::function<void(const QString &, const QJsonObject &)> sink);
 
 private:
     struct Scope;
@@ -77,5 +80,6 @@ private:
     std::map<qint64, std::unique_ptr<Scope>> mScopes;
     qint64 mNextScope = 1;
     std::function<void(double, const QString &)> mProgress;
+    std::function<void(const QString &, const QJsonObject &)> mConsole;
 };
 }
