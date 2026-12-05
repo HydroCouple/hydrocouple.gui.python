@@ -1,0 +1,9 @@
+build/
+build-*/
+cmake-build*/
+workplans/
+plans/
+tests/verification/
+.DS_Store
+.vscode/
+.idea/

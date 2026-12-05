@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Caleb Buahin. All rights reserved.
+# SWMMVis Automation: an SDK-only SWMMVis plugin that embeds a bundled CPython.
+cmake_minimum_required(VERSION 3.21)
+project(SwmmvisAutomation VERSION 0.1.0 LANGUAGES C CXX)
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build configuration" FORCE)
+endif()
+find_package(OpenSWMMVisSdk 1.13 CONFIG REQUIRED)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+include(cmake/BaseRuntime.cmake)
+
+# The bridge is the only target that links CPython. It sits in the runtime folder and finds
+# libpython beside it; the plugin loads it on first use.
+add_library(swmmvis_python_bridge SHARED src/bridge/swmmvis_bridge.cpp src/bridge/swmmvis_bridge.h)
+target_compile_features(swmmvis_python_bridge PRIVATE cxx_std_20)
+target_include_directories(swmmvis_python_bridge PRIVATE "${SWMMVIS_PYTHON_INCLUDE_DIR}")
+target_link_libraries(swmmvis_python_bridge PRIVATE "${SWMMVIS_PYTHON_LIBRARY}")
+set_target_properties(swmmvis_python_bridge PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${SWMMVIS_PYTHON_RUNTIME_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${SWMMVIS_PYTHON_RUNTIME_DIR}"
+    C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+if(APPLE)
+    # Only the runtime beside the bridge, never the build machine's paths.
+    set_target_properties(swmmvis_python_bridge PROPERTIES BUILD_WITH_INSTALL_RPATH YES
+        INSTALL_RPATH "@loader_path/python/lib")
+endif()
+add_dependencies(swmmvis_python_bridge swmmvis_python_runtime)
+
+# REQUIRES_ENGINE_ABI: the bundled bindings are compiled against one engine ABI, so a host with
+# another engine refuses this plugin at load.
+openswmmvis_add_extension(swmmvis_python
+    ID org.hydrocouple.swmmvis.python CAPTION "SWMMVis Automation" VERSION ${PROJECT_VERSION}
+    VENDOR "HydroCouple" LICENSE "GPL-3.0-or-later" REQUIRES_ENGINE_ABI
+    SOURCES src/Extension.cpp src/PythonSession.cpp src/PythonSession.hpp
+            src/Preflight.cpp src/Preflight.hpp src/RuntimeLayout.cpp src/RuntimeLayout.hpp
+            src/bridge/swmmvis_bridge.h)
+target_compile_features(swmmvis_python PRIVATE cxx_std_20)
+target_compile_definitions(swmmvis_python PRIVATE
+    SWMMVIS_PYTHON_VERSION="${PROJECT_VERSION}"
+    SWMMVIS_BRIDGE_FILE_NAME="$<TARGET_FILE_NAME:swmmvis_python_bridge>"
+    SWMMVIS_LIBPYTHON_RELATIVE="${SWMMVIS_PYTHON_LIBRARY_RELATIVE}")
+target_link_libraries(swmmvis_python PRIVATE ${CMAKE_DL_LIBS})
+set_target_properties(swmmvis_python PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${SWMMVIS_PYTHON_PLUGIN_DIR}"
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+add_dependencies(swmmvis_python swmmvis_python_bridge)
+
+option(SWMMVIS_PYTHON_BUILD_TESTS "Build the plugin's tests" ${PROJECT_IS_TOP_LEVEL})
+if(SWMMVIS_PYTHON_BUILD_TESTS)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    enable_testing()
+    set(_evidence "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2-p0")
+    file(MAKE_DIRECTORY "${_evidence}")
+
+    add_executable(test_preflight tests/test_preflight.cpp src/Preflight.cpp src/RuntimeLayout.cpp)
+    set_target_properties(test_preflight PROPERTIES AUTOMOC ON)
+    target_compile_features(test_preflight PRIVATE cxx_std_20)
+    target_include_directories(test_preflight PRIVATE src)
+    target_link_libraries(test_preflight PRIVATE Qt6::Test ${CMAKE_DL_LIBS})
+    target_compile_definitions(test_preflight PRIVATE
+        SWMMVIS_TEST_VERIFICATION_DIRECTORY="${_evidence}/preflight")
+    add_test(NAME automation_preflight COMMAND test_preflight)
+
+    add_test(NAME automation_includes COMMAND "${CMAKE_COMMAND}"
+        "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_includes.cmake")
+
+    # The real application with this plugin and a test driver beside it.
+    openswmmvis_add_extension(automation_test_driver
+        ID org.hydrocouple.swmmvis.python.test-driver CAPTION "Automation test driver"
+        VERSION ${PROJECT_VERSION} VENDOR "HydroCouple" LICENSE "GPL-3.0-or-later"
+        SOURCES tests/app/driver.cpp)
+    target_compile_features(automation_test_driver PRIVATE cxx_std_20)
+    set_target_properties(automation_test_driver PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-plugins")
+    set(SWMMVIS_APP "" CACHE FILEPATH "SWMMVis executable for the in-application tests")
+    set(SWMMVIS_QT_PLATFORM_PLUGINS "" CACHE PATH "Qt platforms plugin folder for offscreen runs")
+    if(SWMMVIS_APP)
+        add_test(NAME automation_first_use_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${_evidence}/app"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_first_use_in_app PROPERTIES TIMEOUT 150)
+    endif()
+endif()

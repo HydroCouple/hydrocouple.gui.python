@@ -1,0 +1,189 @@
+/**
+ * @file swmmvis_bridge.cpp
+ * @brief The embedded interpreter and the built-in `_swmmvis` module.
+ * @details The interpreter runs isolated (no environment variables, no user site) from the bundled
+ * runtime and installs no signal handlers. After it starts, the starting thread releases the GIL;
+ * every later call takes it with PyGILState_Ensure, so calls may come from any thread. The
+ * interpreter is never finalized. `_swmmvis` has one call, `write(text)`, which appends text to the
+ * plugin's Output.
+ * @author Caleb Buahin <caleb.buahin@gmail.com>
+ * @date 2026
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license GPL-3.0-or-later
+ */
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+
+#include "swmmvis_bridge.h"
+
+#include <algorithm>
+#include <cstring>
+#include <string>
+
+namespace
+{
+swmmvis_bridge_host gHost{}; ///< Host callbacks; read and replaced with the GIL held.
+bool gStarted = false;
+
+void copyText(const std::string &text, char *out, size_t size)
+{
+    if (out && size) {
+        const size_t n = std::min(text.size(), size - 1);
+        std::memcpy(out, text.data(), n);
+        out[n] = '\0';
+    }
+}
+int fail(const std::string &text, char *error, size_t size)
+{
+    copyText(text, error, size);
+    return 1;
+}
+/** @brief Take the pending exception as "Type: message". The GIL must be held. */
+std::string takeException()
+{
+    PyObject *exception = PyErr_GetRaisedException();
+    if (!exception)
+        return "unknown Python error";
+    std::string text = Py_TYPE(exception)->tp_name;
+    if (PyObject *message = PyObject_Str(exception)) {
+        const char *utf8 = PyUnicode_AsUTF8(message);
+        if (utf8 && *utf8)
+            text += std::string(": ") + utf8;
+        Py_DECREF(message);
+    }
+    PyErr_Clear();
+    Py_DECREF(exception);
+    return text;
+}
+/** @brief Holds the GIL for its scope. */
+struct Gil {
+    PyGILState_STATE state = PyGILState_Ensure();
+    ~Gil() { PyGILState_Release(state); }
+};
+
+PyObject *write(PyObject *, PyObject *args)
+{
+    const char *text = nullptr;
+    Py_ssize_t size = 0;
+    if (!PyArg_ParseTuple(args, "s#:write", &text, &size))
+        return nullptr;
+    if (gHost.write)
+        gHost.write(gHost.context, text, size_t(size));
+    Py_RETURN_NONE;
+}
+PyMethodDef methods[] = {
+    {"write", write, METH_VARARGS,
+     PyDoc_STR("write(text)\n--\n\nAppend text to SWMMVis Automation's Output.")},
+    {nullptr, nullptr, 0, nullptr}};
+PyModuleDef moduleDefinition = {PyModuleDef_HEAD_INIT,
+                                "_swmmvis",
+                                PyDoc_STR("SWMMVis host bridge."),
+                                -1,
+                                methods,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                nullptr};
+PyObject *initModule()
+{
+    return PyModule_Create(&moduleDefinition);
+}
+}
+
+extern "C" {
+int swmmvis_bridge_start(const swmmvis_bridge_host *host, int *startedNow, char *error,
+                         size_t errorSize)
+{
+    if (startedNow)
+        *startedNow = 0;
+    if (!host || host->version != SWMMVIS_BRIDGE_VERSION || !host->python_home)
+        return fail("Unsupported bridge host description", error, errorSize);
+    if (gStarted) {
+        Gil gil;
+        gHost = *host;
+        gHost.python_home = nullptr;
+        return 0;
+    }
+    if (PyImport_AppendInittab("_swmmvis", &initModule) == -1)
+        return fail("Cannot register the _swmmvis module", error, errorSize);
+    const std::string home = host->python_home;
+#if defined(_WIN32)
+    const std::string executable = home + "\\python.exe";
+#else
+    const std::string executable = home + "/bin/python3";
+#endif
+    PyConfig config;
+    PyConfig_InitIsolatedConfig(&config);
+    PyStatus status = PyConfig_SetBytesString(&config, &config.home, home.c_str());
+    if (!PyStatus_Exception(status))
+        status = PyConfig_SetBytesString(&config, &config.executable, executable.c_str());
+    if (!PyStatus_Exception(status))
+        status = Py_InitializeFromConfig(&config);
+    PyConfig_Clear(&config);
+    if (PyStatus_Exception(status))
+        return fail(std::string("Python did not start: ") + (status.func ? status.func : "") +
+                        (status.func ? ": " : "") + (status.err_msg ? status.err_msg : ""),
+                    error, errorSize);
+    gHost = *host;
+    gHost.python_home = nullptr;
+    gStarted = true;
+    if (startedNow)
+        *startedNow = 1;
+    PyEval_SaveThread();
+    return 0;
+}
+
+int swmmvis_bridge_engine_abi_tag(char *tag, size_t tagSize, char *error, size_t errorSize)
+{
+    if (!gStarted)
+        return fail("Python has not started", error, errorSize);
+    Gil gil;
+    PyObject *module = PyImport_ImportModule("openswmm.engine");
+    if (!module)
+        return fail("import openswmm.engine failed: " + takeException(), error, errorSize);
+    PyObject *value = PyObject_CallMethod(module, "abi_tag", nullptr);
+    Py_DECREF(module);
+    if (!value)
+        return fail("openswmm.engine.abi_tag() failed: " + takeException(), error, errorSize);
+    Py_ssize_t size = 0;
+    const char *utf8 = PyUnicode_Check(value) ? PyUnicode_AsUTF8AndSize(value, &size) : nullptr;
+    if (!utf8) {
+        PyErr_Clear();
+        Py_DECREF(value);
+        return fail("openswmm.engine.abi_tag() did not return text", error, errorSize);
+    }
+    const std::string text(utf8, size_t(size));
+    Py_DECREF(value);
+    copyText(text, tag, tagSize);
+    return 0;
+}
+
+int swmmvis_bridge_run(const char *source, char *error, size_t errorSize)
+{
+    if (!gStarted)
+        return fail("Python has not started", error, errorSize);
+    if (!source)
+        return fail("No source", error, errorSize);
+    Gil gil;
+    PyObject *main = PyImport_AddModule("__main__");
+    PyObject *globals = main ? PyModule_GetDict(main) : nullptr;
+    if (!globals)
+        return fail(takeException(), error, errorSize);
+    PyObject *result = PyRun_String(source, Py_file_input, globals, globals);
+    if (!result)
+        return fail(takeException(), error, errorSize);
+    Py_DECREF(result);
+    return 0;
+}
+
+void swmmvis_bridge_detach(void)
+{
+    if (!gStarted) {
+        gHost = {};
+        return;
+    }
+    Gil gil;
+    gHost.write = nullptr;
+    gHost.context = nullptr;
+}
+}
