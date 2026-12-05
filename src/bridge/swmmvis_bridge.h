@@ -44,6 +44,14 @@ typedef struct swmmvis_bridge_host {
  * @return 0 on success. */
 SWMMVIS_BRIDGE_EXPORT int swmmvis_bridge_start(const swmmvis_bridge_host *host, int *started_now,
                                                char *error, size_t error_size);
+/** @brief Return `ENGINE_ABI_TAG` from `openswmm/_external_engine.py` without importing openswmm.
+ * @details Reads and executes that one file, so neither the package nor its extensions load. A
+ * missing file means a self-contained build that carries its own engine; that is an error.
+ * @param[out] tag Tag, NUL-terminated. @param[in] tag_size Capacity of tag.
+ * @param[out] error Reason on failure. @param[in] error_size Capacity of error.
+ * @return 0 on success. */
+SWMMVIS_BRIDGE_EXPORT int swmmvis_bridge_marker_abi_tag(char *tag, size_t tag_size, char *error,
+                                                        size_t error_size);
 /** @brief Return `openswmm.engine.abi_tag()`, importing the bindings if needed.
  * @param[out] tag Tag, NUL-terminated. @param[in] tag_size Capacity of tag.
  * @param[out] error Reason on failure. @param[in] error_size Capacity of error.
@@ -59,6 +67,7 @@ SWMMVIS_BRIDGE_EXPORT void swmmvis_bridge_detach(void);
 
 /** @brief Function-pointer types the plugin resolves with dlsym or GetProcAddress. */
 typedef int (*swmmvis_bridge_start_fn)(const swmmvis_bridge_host *, int *, char *, size_t);
+typedef int (*swmmvis_bridge_marker_abi_tag_fn)(char *, size_t, char *, size_t);
 typedef int (*swmmvis_bridge_engine_abi_tag_fn)(char *, size_t, char *, size_t);
 typedef int (*swmmvis_bridge_run_fn)(const char *, char *, size_t);
 typedef void (*swmmvis_bridge_detach_fn)(void);

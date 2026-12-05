@@ -88,6 +88,37 @@ PyObject *initModule()
 {
     return PyModule_Create(&moduleDefinition);
 }
+/** @brief Reads the marker the way the build's StageRuntime.cmake does: find the package without
+ * importing it, then execute only `_external_engine.py`. */
+const char *const markerSource =
+    "def _marker_abi_tag():\n"
+    "    import importlib.util, os\n"
+    "    spec = importlib.util.find_spec('openswmm')\n"
+    "    if spec is None or not spec.submodule_search_locations:\n"
+    "        raise ImportError('openswmm is not installed in the bundled runtime')\n"
+    "    path = os.path.join(spec.submodule_search_locations[0], '_external_engine.py')\n"
+    "    if not os.path.isfile(path):\n"
+    "        raise ImportError(path + ' is missing: this openswmm carries its own engine')\n"
+    "    scope = {}\n"
+    "    with open(path, encoding='utf-8') as file:\n"
+    "        exec(compile(file.read(), path, 'exec'), scope)\n"
+    "    return scope['ENGINE_ABI_TAG']\n";
+/** @brief Copy a str result into tag; consumes value. The GIL must be held. */
+int takeText(PyObject *value, const char *what, char *tag, size_t tagSize, char *error,
+             size_t errorSize)
+{
+    Py_ssize_t size = 0;
+    const char *utf8 = PyUnicode_Check(value) ? PyUnicode_AsUTF8AndSize(value, &size) : nullptr;
+    if (!utf8) {
+        PyErr_Clear();
+        Py_DECREF(value);
+        return fail(std::string(what) + " did not return text", error, errorSize);
+    }
+    const std::string text(utf8, size_t(size));
+    Py_DECREF(value);
+    copyText(text, tag, tagSize);
+    return 0;
+}
 }
 
 extern "C" {
@@ -133,6 +164,26 @@ int swmmvis_bridge_start(const swmmvis_bridge_host *host, int *startedNow, char 
     return 0;
 }
 
+int swmmvis_bridge_marker_abi_tag(char *tag, size_t tagSize, char *error, size_t errorSize)
+{
+    if (!gStarted)
+        return fail("Python has not started", error, errorSize);
+    Gil gil;
+    PyObject *scope = PyDict_New();
+    if (!scope)
+        return fail(takeException(), error, errorSize);
+    // PyRun_String adds __builtins__ to a globals dict that has none.
+    PyObject *defined = PyRun_String(markerSource, Py_file_input, scope, scope);
+    PyObject *function = defined ? PyDict_GetItemString(scope, "_marker_abi_tag") : nullptr;
+    PyObject *value = function ? PyObject_CallNoArgs(function) : nullptr;
+    Py_XDECREF(defined);
+    Py_DECREF(scope);
+    if (!value)
+        return fail("Cannot read openswmm/_external_engine.py: " + takeException(), error,
+                    errorSize);
+    return takeText(value, "ENGINE_ABI_TAG", tag, tagSize, error, errorSize);
+}
+
 int swmmvis_bridge_engine_abi_tag(char *tag, size_t tagSize, char *error, size_t errorSize)
 {
     if (!gStarted)
@@ -145,17 +196,7 @@ int swmmvis_bridge_engine_abi_tag(char *tag, size_t tagSize, char *error, size_t
     Py_DECREF(module);
     if (!value)
         return fail("openswmm.engine.abi_tag() failed: " + takeException(), error, errorSize);
-    Py_ssize_t size = 0;
-    const char *utf8 = PyUnicode_Check(value) ? PyUnicode_AsUTF8AndSize(value, &size) : nullptr;
-    if (!utf8) {
-        PyErr_Clear();
-        Py_DECREF(value);
-        return fail("openswmm.engine.abi_tag() did not return text", error, errorSize);
-    }
-    const std::string text(utf8, size_t(size));
-    Py_DECREF(value);
-    copyText(text, tag, tagSize);
-    return 0;
+    return takeText(value, "openswmm.engine.abi_tag()", tag, tagSize, error, errorSize);
 }
 
 int swmmvis_bridge_run(const char *source, char *error, size_t errorSize)

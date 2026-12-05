@@ -106,11 +106,13 @@ bool PythonSession::start()
     }
     const auto startPython =
         reinterpret_cast<swmmvis_bridge_start_fn>(symbol(bridge, "swmmvis_bridge_start"));
+    const auto markerAbiTag = reinterpret_cast<swmmvis_bridge_marker_abi_tag_fn>(
+        symbol(bridge, "swmmvis_bridge_marker_abi_tag"));
     const auto engineAbiTag = reinterpret_cast<swmmvis_bridge_engine_abi_tag_fn>(
         symbol(bridge, "swmmvis_bridge_engine_abi_tag"));
     mRun = symbol(bridge, "swmmvis_bridge_run");
     mDetach = symbol(bridge, "swmmvis_bridge_detach");
-    if (!startPython || !engineAbiTag || !mRun || !mDetach) {
+    if (!startPython || !markerAbiTag || !engineAbiTag || !mRun || !mDetach) {
         disable(tr("The bridge library %1 is incomplete.").arg(mLayout.bridge));
         return false;
     }
@@ -125,15 +127,24 @@ bool PythonSession::start()
     }
     mStarts += startedNow;
     char tag[1024] = {};
-    if (engineAbiTag(tag, sizeof tag, error, sizeof error) != 0) {
-        disable(tr("The engine bindings did not load: %1").arg(QString::fromUtf8(error)));
+    if (markerAbiTag(tag, sizeof tag, error, sizeof error) != 0) {
+        disable(QString::fromUtf8(error));
         return false;
     }
-    mPythonAbiTag = QString::fromUtf8(tag);
+    mMarkerAbiTag = QString::fromUtf8(tag);
+    // Import the bindings only for a matching marker, so bindings built for another engine never
+    // load their extensions into this process.
+    if (mMarkerAbiTag == mHostAbiTag) {
+        if (engineAbiTag(tag, sizeof tag, error, sizeof error) != 0) {
+            disable(tr("The engine bindings did not load: %1").arg(QString::fromUtf8(error)));
+            return false;
+        }
+        mPythonAbiTag = QString::fromUtf8(tag);
+    }
     const auto images = loadedImages();
     mEngineImages = images.counted ? int(images.engine.size()) : -1;
     mOpenMpImages = images.counted ? int(images.openMp.size()) : -1;
-    const auto result = evaluatePreflight(mHostAbiTag, mPythonAbiTag, images);
+    const auto result = evaluatePreflight(mHostAbiTag, mMarkerAbiTag, mPythonAbiTag, images);
     if (!result.passed) {
         disable(result.message);
         return false;

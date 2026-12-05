@@ -27,9 +27,16 @@ namespace SwmmvisAutomation
 {
 bool isEngineImage(const QString &fileName)
 {
-    const auto name = QFileInfo(fileName).fileName().toLower();
-    return name.startsWith(QLatin1String("libopenswmm.engine.")) ||
-           name.startsWith(QLatin1String("openswmm.engine."));
+    // R1's conformance test (engineImageCount in the GUI's tests/extensions/modelconformance.cpp):
+    // the file name starts with "libopenswmm.engine.". R1 does not count on Windows, where the
+    // engine is openswmm.engine.dll.
+    const auto name = QFileInfo(fileName).fileName();
+#if defined(_WIN32)
+    return name.startsWith(QLatin1String("openswmm.engine."), Qt::CaseInsensitive) ||
+           name.startsWith(QLatin1String("libopenswmm.engine."), Qt::CaseInsensitive);
+#else
+    return name.startsWith(QLatin1String("libopenswmm.engine."));
+#endif
 }
 bool isOpenMpImage(const QString &fileName)
 {
@@ -94,13 +101,17 @@ LoadedImages loadedImages()
     return images;
 }
 
-PreflightResult evaluatePreflight(const QString &hostAbiTag, const QString &pythonAbiTag,
-                                  const LoadedImages &images)
+PreflightResult evaluatePreflight(const QString &hostAbiTag, const QString &markerAbiTag,
+                                  const QString &pythonAbiTag, const LoadedImages &images)
 {
     if (hostAbiTag.isEmpty())
         return {false, QStringLiteral("The application's manifest has no engine ABI tag; Python "
-                                      "openswmm reports '%1'.")
-                           .arg(pythonAbiTag)};
+                                      "openswmm was built for '%1'.")
+                           .arg(markerAbiTag)};
+    if (markerAbiTag != hostAbiTag)
+        return {false, QStringLiteral("Engine ABI tags differ: the application uses '%1', Python "
+                                      "openswmm was built for '%2' (openswmm/_external_engine.py).")
+                           .arg(hostAbiTag, markerAbiTag)};
     if (pythonAbiTag != hostAbiTag)
         return {false, QStringLiteral("Engine ABI tags differ: the application uses '%1', Python "
                                       "openswmm uses '%2'.")
@@ -115,8 +126,9 @@ PreflightResult evaluatePreflight(const QString &hostAbiTag, const QString &pyth
         return {false, QStringLiteral("%1 OpenMP runtimes are loaded, expected at most 1: %2")
                            .arg(images.openMp.size())
                            .arg(images.openMp.join(QStringLiteral(", ")))};
-    return {true, QStringLiteral("Engine ABI tag '%1' in the application and in Python; one "
-                                 "engine image: %2")
+    return {true, QStringLiteral("Engine ABI tag '%1' in the application, in Python's "
+                                 "_external_engine marker and in openswmm.engine; one engine "
+                                 "image: %2")
                       .arg(hostAbiTag, images.engine.constFirst())};
 }
 }

@@ -4,7 +4,8 @@
  * @details The single source of truth for Python in this window's process; commands and views read
  * it. The interpreter starts on first use and is never finalized or started again (plan C2). On
  * start it loads the bundled libpython with global symbol visibility, then the bridge library,
- * starts the interpreter, imports the engine bindings and runs the preflight. A failed preflight
+ * starts the interpreter, reads the bindings' external-engine marker, imports the engine bindings
+ * if the marker names the application's engine, and runs the preflight. A failed preflight
  * disables Python for the rest of the session and names the values it compared.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
@@ -34,6 +35,8 @@ class PythonSession final : public QObject
     Q_PROPERTY(QString reason READ reason NOTIFY changed)
     /** @brief Engine ABI tag from the application's manifest. */
     Q_PROPERTY(QString hostAbiTag READ hostAbiTag CONSTANT)
+    /** @brief `ENGINE_ABI_TAG` from the bindings' `openswmm/_external_engine.py`, once read. */
+    Q_PROPERTY(QString markerAbiTag READ markerAbiTag NOTIFY changed)
     /** @brief `openswmm.engine.abi_tag()` once the bindings are imported. */
     Q_PROPERTY(QString pythonAbiTag READ pythonAbiTag NOTIFY changed)
     /** @brief Engine images counted by the preflight; -1 before it runs. */
@@ -53,6 +56,7 @@ public:
     QString state() const { return mState; }
     QString reason() const { return mReason; }
     QString hostAbiTag() const { return mHostAbiTag; }
+    QString markerAbiTag() const { return mMarkerAbiTag; }
     QString pythonAbiTag() const { return mPythonAbiTag; }
     int engineImages() const { return mEngineImages; }
     int openMpImages() const { return mOpenMpImages; }
@@ -78,6 +82,7 @@ private:
     OpenSWMM::Sdk::IConsole *mConsole = nullptr;
     QString mState = QStringLiteral("not-started");
     QString mReason;
+    QString mMarkerAbiTag;
     QString mPythonAbiTag;
     int mEngineImages = -1;
     int mOpenMpImages = -1;

@@ -13,10 +13,14 @@ plugin loads no Python. The first use of the command:
 
 1. loads the bundled `libpython` and the bridge library beside the plugin;
 2. starts the interpreter, isolated from the user's environment;
-3. imports `openswmm.engine` and runs the preflight: `openswmm.engine.abi_tag()` must equal the
-   engine ABI tag in the application's manifest, and the process must hold exactly one engine
-   image and at most one OpenMP runtime;
-4. has Python call `_swmmvis.write()` to print `openswmm.engine.abi_tag()` to the plugin's Output.
+3. reads `ENGINE_ABI_TAG` from `openswmm/_external_engine.py` without importing `openswmm`;
+   only if it equals the engine ABI tag in the application's manifest does it import
+   `openswmm.engine`;
+4. runs the preflight: the marker and `openswmm.engine.abi_tag()` must both equal the manifest's
+   tag, and the process must hold exactly one engine image and at most one OpenMP runtime. Engine
+   images are counted as the SWMMVis extension conformance test counts them: loaded files whose
+   name starts with `libopenswmm.engine.`;
+5. has Python call `_swmmvis.write()` to print `openswmm.engine.abi_tag()` to the plugin's Output.
 
 If the preflight fails, Python stays disabled for the session and Output names both values. The
 interpreter starts once and is never finalized; later uses reuse it.
@@ -69,8 +73,8 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 
 | Test | What it checks |
 |---|---|
-| `automation_preflight` | The preflight's tag and image-count rules, image-name matching, the runtime layout. |
+| `automation_preflight` | The preflight's marker, tag and image-count rules, image-name matching, the runtime layout. |
 | `automation_includes` | Code includes only the SDK, Qt, CPython, engine public C headers, the standard library, loader headers and this repository's headers. |
-| `automation_first_use_in_app` | The real SWMMVis (`SWMMVIS_APP`) with this plugin and a test driver: no Python before first use; first use starts it, passes the preflight and prints the tag to Output; one engine image; a second use does not restart Python; the run leaves the bundled runtime unchanged. |
+| `automation_first_use_in_app` | The real SWMMVis (`SWMMVIS_APP`) with this plugin and a test driver: no Python before first use; first use starts it, reads the marker, passes the preflight and prints the tag to Output; one engine image, counted the same way by the preflight and by the conformance test's rule; a second use does not restart Python; the run leaves the bundled runtime unchanged. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

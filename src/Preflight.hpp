@@ -1,9 +1,11 @@
 /**
  * @file Preflight.hpp
  * @brief Checks that the embedded Python uses the application's own engine.
- * @details Run when the interpreter starts: the engine ABI tag that `openswmm.engine.abi_tag()`
- * returns must equal the tag in the application's manifest, and the process must hold exactly one
- * engine image and at most one OpenMP runtime. A failure disables Python and names both values.
+ * @details Run when the interpreter starts: the `ENGINE_ABI_TAG` marker in
+ * `openswmm/_external_engine.py` and `openswmm.engine.abi_tag()` must both equal the tag in the
+ * application's manifest, and the process must hold exactly one engine image and at most one
+ * OpenMP runtime. Engine images are counted as the GUI's extension conformance test counts them.
+ * A failure disables Python and names both values.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -39,8 +41,10 @@ bool isPythonImage(const QString &fileName);
 LoadedImages loadedImages();
 /** @brief Compare the tags and image counts.
  * @param[in] hostAbiTag ExtensionHost::manifest().engineAbiTag.
- * @param[in] pythonAbiTag `openswmm.engine.abi_tag()` in the embedded interpreter.
+ * @param[in] markerAbiTag `ENGINE_ABI_TAG` in `openswmm/_external_engine.py`.
+ * @param[in] pythonAbiTag `openswmm.engine.abi_tag()` in the embedded interpreter; empty when
+ * the bindings were not imported.
  * @param[in] images Images loaded after the bindings were imported. */
-PreflightResult evaluatePreflight(const QString &hostAbiTag, const QString &pythonAbiTag,
-                                  const LoadedImages &images);
+PreflightResult evaluatePreflight(const QString &hostAbiTag, const QString &markerAbiTag,
+                                  const QString &pythonAbiTag, const LoadedImages &images);
 }

@@ -105,8 +105,8 @@ private:
         QJsonObject state;
         if (!session)
             return state;
-        for (const char *name : {"state", "reason", "hostAbiTag", "pythonAbiTag", "engineImages",
-                                 "openMpImages", "starts"})
+        for (const char *name : {"state", "reason", "hostAbiTag", "markerAbiTag", "pythonAbiTag",
+                                 "engineImages", "openMpImages", "starts"})
             state[name] = QJsonValue::fromVariant(session->property(name));
         return state;
     }
@@ -155,8 +155,14 @@ private:
             !hostTag.isEmpty() && session &&
             session->property("pythonAbiTag").toString() == hostTag &&
             session->property("hostAbiTag").toString() == hostTag;
+        checks["markerTagEqualsHostTag"] = !hostTag.isEmpty() && session &&
+                                           session->property("markerAbiTag").toString() == hostTag;
         checks["oneEngineImage"] =
             after["engine"].toArray().size() == 1 && after["engine"] == before["engine"];
+        // images() counts engine images as R1's conformance test does (engineImageCount in
+        // tests/extensions/modelconformance.cpp); the preflight must count the same.
+        checks["preflightCountsAsR1"] = session && session->property("engineImages").toInt() ==
+                                                       after["engine"].toArray().size();
         checks["openMpUnchanged"] =
             after["openMp"].toArray().size() <= 1 && after["openMp"] == before["openMp"];
         checks["onePythonImage"] = after["python"].toArray().size() == 1;
