@@ -1,0 +1,105 @@
+/**
+ * @file EditorController.hpp
+ * @brief Opens files in editor tabs, saves them with ruff, and runs them, their cells and
+ * selections.
+ * @details objectName `ext.<id>.editor`. A file opens in a tab of the model of the project whose
+ * workspace holds it, else of the active model, else of none; the host saves a tab with its
+ * model's project and returns it when the project opens. A file already open shows its tab.
+ *
+ * Save writes the file. Before writing, `ruff format` formats it (plugin setting `formatOnSave`,
+ * default on) as one undo step that keeps the cursor. After writing, `ruff check` finds its
+ * problems (`lintOnSave`, default on) for the tab and the Python Console's Problems channel.
+ * ruff is the base runtime's own binary, run in the file's folder so the workspace's ruff
+ * configuration applies; it runs no project code, so it also runs for untrusted workspaces.
+ *
+ * Run, Run Interactive and Run Isolated save a changed file first and go to RunController. Run
+ * Cell (the `# %%` block around the cursor) and Run Selection run in the Python Console's
+ * namespace through RunController::startCell(). Before an in-process run of a workspace's file
+ * whose environment is not the one Python runs in, a message box (`<prefix>.editor.mismatch`)
+ * offers Run Isolated (for whole files), running in Python's environment, or Cancel.
+ *
+ * Double-clicking a located line in Output opens its file at that line. Colors follow the host's
+ * theme.
+ * @author Caleb Buahin <caleb.buahin@gmail.com>
+ * @date 2026
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license GPL-3.0-or-later
+ */
+#pragma once
+#include <QJsonObject>
+#include <QList>
+#include <QObject>
+#include <QPointer>
+#include <QString>
+
+namespace OpenSWMM::Sdk
+{
+class ExtensionHost;
+class IModelInstance;
+}
+
+namespace SwmmvisAutomation
+{
+class ConsoleModel;
+class DocumentRegistry;
+class EditorView;
+class PythonSession;
+class RunController;
+class ScriptDocument;
+class WorkspaceModel;
+
+/** @brief The editor's commands; GUI thread. */
+class EditorController final : public QObject
+{
+    Q_OBJECT
+public:
+    /** @brief Create the controller. All pointers are borrowed and outlive it.
+     * @param[in] prefix `ext.<plugin id>`. @param[in] parent Owner. */
+    EditorController(OpenSWMM::Sdk::ExtensionHost *host, DocumentRegistry *documents,
+                     RunController *runs, WorkspaceModel *workspaces, PythonSession *session,
+                     ConsoleModel *console, QString prefix, QObject *parent = nullptr);
+    /** @brief Open a file in its tab, or show its tab. @param[in] line One-based line to go to;
+     * 0 keeps the cursor. @param[in] column One-based column. @return False if it cannot be
+     * read or no tab can be made (Output says why). */
+    Q_INVOKABLE bool open(const QString &path, int line = 0, int column = 0);
+    /** @brief Save an open file as the Save command does. @return False if it is not open or
+     * cannot be written. */
+    Q_INVOKABLE bool save(const QString &path);
+    RunController *runs() const { return mRuns; }
+
+    /** @brief A new tab for the factory: the file open() is opening, or empty for a restore. */
+    EditorView *createView();
+    /** @brief Show a saved tab's file again. */
+    void restore(EditorView *view, const QJsonObject &state);
+    /** @brief A tab is going away. */
+    void closed(EditorView *view);
+    /** @brief Save the tab's file. */
+    bool save(EditorView *view);
+    /** @brief Run the tab's file. @param[in] mode `job`, `interactive` or `isolated`. */
+    void run(EditorView *view, const QString &mode);
+    /** @brief Run the cell around the cursor, or the selection (the cursor's line if none). */
+    void runCode(EditorView *view, bool selection);
+
+private:
+    enum class Choice { Proceed, Isolated, Cancel };
+    bool saveDocument(ScriptDocument *document);
+    void format(ScriptDocument *document);
+    void lint(ScriptDocument *document);
+    bool ruff(const QStringList &arguments, const QString &path, const QByteArray &input,
+              QByteArray *output, QString *error) const;
+    void problem(const QString &text);
+    Choice confirmEnvironment(const QString &path, bool offerIsolated);
+    EditorView *viewOf(const ScriptDocument *document) const;
+    OpenSWMM::Sdk::IModelInstance *instanceFor(const QString &path) const;
+
+    OpenSWMM::Sdk::ExtensionHost *mHost = nullptr;
+    DocumentRegistry *mDocuments = nullptr;
+    RunController *mRuns = nullptr;
+    WorkspaceModel *mWorkspaces = nullptr;
+    PythonSession *mSession = nullptr;
+    ConsoleModel *mConsole = nullptr;
+    QString mPrefix;
+    QString mPending; ///< The file open() is making a tab for.
+    QList<QPointer<EditorView>> mViews;
+};
+}

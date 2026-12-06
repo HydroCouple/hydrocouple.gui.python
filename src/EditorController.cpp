@@ -1,0 +1,403 @@
+/**
+ * @file EditorController.cpp
+ * @brief The editor's commands; see EditorController.hpp.
+ * @author Caleb Buahin <caleb.buahin@gmail.com>
+ * @date 2026
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license GPL-3.0-or-later
+ */
+#include "EditorController.hpp"
+#include "CodeEdit.hpp"
+#include "ConsoleModel.hpp"
+#include "EditorView.hpp"
+#include "EnvironmentModel.hpp"
+#include "PythonSession.hpp"
+#include "RunController.hpp"
+#include "ScriptDocument.hpp"
+#include "WorkspaceModel.hpp"
+
+#include <sdk/ExtensionHost.hpp>
+#include <sdk/IModelInstance.hpp>
+#include <sdk/IProject.hpp>
+#include <sdk/ISettings.hpp>
+
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMdiArea>
+#include <QMdiSubWindow>
+#include <QMessageBox>
+#include <QProcess>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QTextBlock>
+#include <QTextDocument>
+
+using namespace OpenSWMM::Sdk;
+
+namespace SwmmvisAutomation
+{
+namespace
+{
+const char *const problemsChannel = "problems";
+
+bool isCellMarker(const QTextBlock &block)
+{
+    static const QRegularExpression marker(QStringLiteral(R"(^\s*#\s*%%)"));
+    return marker.match(block.text()).hasMatch();
+}
+QString environmentName(const QString &name)
+{
+    return name == EnvironmentModel::base()
+               ? EditorController::tr("SWMMVis's own Python (%1)").arg(name)
+               : name;
+}
+}
+
+EditorController::EditorController(ExtensionHost *host, DocumentRegistry *documents,
+                                   RunController *runs, WorkspaceModel *workspaces,
+                                   PythonSession *session, ConsoleModel *console, QString prefix,
+                                   QObject *parent)
+    : QObject(parent), mHost(host), mDocuments(documents), mRuns(runs), mWorkspaces(workspaces),
+      mSession(session), mConsole(console), mPrefix(std::move(prefix))
+{
+    setObjectName(mPrefix + ".editor");
+    host->observe(this, [this](const QString &event, const QVariantMap &) {
+        if (event != "themeChanged")
+            return;
+        const auto colors = EditorColors::from(mHost);
+        for (const auto &view : mViews)
+            if (view)
+                view->editor()->setColors(colors);
+    });
+    host->console()->setLocationHandler(
+        this, [this](const QString &path, int line) { open(path, line); });
+}
+
+bool EditorController::open(const QString &path, int line, int column)
+{
+    QString error;
+    auto *document = mDocuments->open(path, &error);
+    if (!document) {
+        mHost->console()->append(
+            "error", tr("Cannot open %1: %2").arg(QDir::toNativeSeparators(path), error));
+        return false;
+    }
+    auto *view = viewOf(document);
+    if (!view) {
+        mPending = document->path();
+        view = qobject_cast<EditorView *>(
+            mHost->ui()->openDocumentView(QStringLiteral("editor"), instanceFor(path)));
+        mPending.clear();
+        if (!view) {
+            mHost->console()->append(
+                "error",
+                tr("No editor tab could be opened for %1.").arg(QDir::toNativeSeparators(path)));
+            return false;
+        }
+    }
+    for (auto *widget = view->parentWidget(); widget; widget = widget->parentWidget())
+        if (auto *window = qobject_cast<QMdiSubWindow *>(widget)) {
+            if (window->mdiArea())
+                window->mdiArea()->setActiveSubWindow(window);
+            break;
+        }
+    view->editor()->setFocus();
+    if (line > 0)
+        view->editor()->goTo(line, std::max(column, 1));
+    return true;
+}
+
+bool EditorController::save(const QString &path)
+{
+    auto *document = mDocuments->find(path);
+    return document && saveDocument(document);
+}
+
+EditorView *EditorController::createView()
+{
+    auto *view = new EditorView(this, mPrefix);
+    view->editor()->setColors(EditorColors::from(mHost));
+    if (auto *document = mPending.isEmpty() ? nullptr : mDocuments->find(mPending))
+        view->setScriptDocument(document);
+    mViews << view;
+    return view;
+}
+
+void EditorController::restore(EditorView *view, const QJsonObject &state)
+{
+    const auto path = state["path"].toString();
+    QString error = tr("the project names no file");
+    auto *document = path.isEmpty() ? nullptr : mDocuments->open(path, &error);
+    if (!document) {
+        mHost->console()->append(
+            "warning",
+            tr("The editor of %1 did not return: %2").arg(QDir::toNativeSeparators(path), error));
+        return;
+    }
+    view->setScriptDocument(document);
+    view->restoreCursor(state["line"].toInt(1), state["column"].toInt(1),
+                        state["firstVisibleLine"].toInt(1));
+}
+
+void EditorController::closed(EditorView *view)
+{
+    mViews.removeAll(view);
+    // The document stays: opening the file again shows the unsaved text.
+    auto *document = view->scriptDocument();
+    if (document && document->isDirty() && !viewOf(document))
+        mHost->console()->append("warning",
+                                 tr("The editor of %1 closed with unsaved changes; they are kept "
+                                    "until SWMMVis ends. Open the file again to save them.")
+                                     .arg(QDir::toNativeSeparators(document->path())));
+}
+
+bool EditorController::save(EditorView *view)
+{
+    return view->scriptDocument() && saveDocument(view->scriptDocument());
+}
+
+void EditorController::run(EditorView *view, const QString &mode)
+{
+    auto *document = view->scriptDocument();
+    if (!document || (document->isDirty() && !saveDocument(document)))
+        return;
+    auto chosen = mode;
+    if (mode != "isolated") {
+        const auto choice = confirmEnvironment(document->path(), true);
+        if (choice == Choice::Cancel)
+            return;
+        if (choice == Choice::Isolated)
+            chosen = "isolated";
+    }
+    mRuns->start(document->path(), chosen);
+}
+
+void EditorController::runCode(EditorView *view, bool selection)
+{
+    auto *document = view->scriptDocument();
+    if (!document)
+        return;
+    const auto cursor = view->editor()->textCursor();
+    QString code;
+    int firstLine = 0;
+    if (selection && cursor.hasSelection()) {
+        firstLine = document->document()->findBlock(cursor.selectionStart()).blockNumber() + 1;
+        code = cursor.selectedText().replace(QChar::ParagraphSeparator, '\n');
+    } else if (selection) {
+        firstLine = cursor.blockNumber() + 1;
+        code = cursor.block().text();
+    } else {
+        // The cell: after the marker at or above the cursor, up to the next marker.
+        auto block = cursor.block();
+        if (isCellMarker(block))
+            block = block.next();
+        else
+            while (block.previous().isValid() && !isCellMarker(block.previous()))
+                block = block.previous();
+        if (block.isValid())
+            firstLine = block.blockNumber() + 1;
+        QStringList lines;
+        for (; block.isValid() && !isCellMarker(block); block = block.next())
+            lines << block.text();
+        code = lines.join('\n');
+    }
+    if (code.trimmed().isEmpty()) {
+        mHost->ui()->statusMessage(selection ? tr("Nothing selected to run.")
+                                             : tr("The cell is empty."));
+        return;
+    }
+    if (confirmEnvironment(document->path(), false) == Choice::Cancel)
+        return;
+    mRuns->startCell(document->path(), code + '\n', firstLine);
+}
+
+bool EditorController::saveDocument(ScriptDocument *document)
+{
+    auto *settings = mHost->settings();
+    if (settings->value("formatOnSave", true).toBool())
+        format(document);
+    QString error;
+    if (!document->save(&error)) {
+        mHost->console()->append(
+            "error",
+            tr("Cannot save %1: %2").arg(QDir::toNativeSeparators(document->path()), error));
+        return false;
+    }
+    if (settings->value("lintOnSave", true).toBool())
+        lint(document);
+    return true;
+}
+
+void EditorController::format(ScriptDocument *document)
+{
+    const auto path = document->path();
+    QByteArray output;
+    QString error;
+    if (!ruff({"format", "--no-cache", "--stdin-filename", path, "-"}, path,
+              document->document()->toPlainText().toUtf8(), &output, &error)) {
+        problem(
+            tr("%1 was saved without formatting: %2").arg(QDir::toNativeSeparators(path), error));
+        return;
+    }
+    const auto text = QString::fromUtf8(output);
+    if (text == document->document()->toPlainText())
+        return;
+    // One undo step; the cursor stays on its line and column.
+    auto *view = viewOf(document);
+    const auto state = view ? view->state() : QJsonObject{};
+    QTextCursor edit(document->document());
+    edit.beginEditBlock();
+    edit.select(QTextCursor::Document);
+    edit.insertText(text);
+    edit.endEditBlock();
+    if (view)
+        view->restoreCursor(state["line"].toInt(), state["column"].toInt(),
+                            state["firstVisibleLine"].toInt());
+}
+
+void EditorController::lint(ScriptDocument *document)
+{
+    const auto path = document->path();
+    QByteArray output;
+    QString error;
+    if (!ruff({"check", "--no-cache", "--output-format", "json", "--exit-zero", "--stdin-filename",
+               path, "-"},
+              path, document->document()->toPlainText().toUtf8(), &output, &error)) {
+        problem(tr("%1 was not checked: %2").arg(QDir::toNativeSeparators(path), error));
+        return;
+    }
+    QVariantList diagnostics;
+    QStringList lines;
+    for (const auto &value : QJsonDocument::fromJson(output).array()) {
+        const auto item = value.toObject();
+        const auto start = item["location"].toObject();
+        const auto end = item["end_location"].toObject();
+        const auto code = item["code"].toString();
+        const auto message = item["message"].toString();
+        diagnostics.append(QVariantMap{{"line", start["row"].toInt()},
+                                       {"column", start["column"].toInt()},
+                                       {"endLine", end["row"].toInt()},
+                                       {"endColumn", end["column"].toInt()},
+                                       {"code", code},
+                                       {"message", message}});
+        lines << tr("%1:%2:%3: %4 %5")
+                     .arg(QDir::toNativeSeparators(path))
+                     .arg(start["row"].toInt())
+                     .arg(start["column"].toInt())
+                     .arg(code, message);
+    }
+    document->setDiagnostics(diagnostics);
+    problem(
+        lines.isEmpty()
+            ? tr("%1: no problems.").arg(QFileInfo(path).fileName())
+            : tr("%1: %n problem(s).", nullptr, int(lines.size())).arg(QFileInfo(path).fileName()));
+    for (const auto &line : lines)
+        problem(line);
+}
+
+bool EditorController::ruff(const QStringList &arguments, const QString &path,
+                            const QByteArray &input, QByteArray *output, QString *error) const
+{
+    const auto home = mSession->layout().pythonHome;
+#ifdef Q_OS_WIN
+    const auto program = home + "/Scripts/ruff.exe";
+#else
+    const auto program = home + "/bin/ruff";
+#endif
+    QProcess process;
+    process.setProgram(program);
+    process.setArguments(arguments);
+    process.setWorkingDirectory(QFileInfo(path).path());
+    process.start();
+    if (!process.waitForStarted(10000)) {
+        *error = tr("ruff did not start (%1): %2")
+                     .arg(QDir::toNativeSeparators(program), process.errorString());
+        return false;
+    }
+    process.write(input);
+    process.closeWriteChannel();
+    if (!process.waitForFinished(30000)) {
+        process.kill();
+        process.waitForFinished();
+        *error = tr("ruff did not finish in 30 s");
+        return false;
+    }
+    *output = process.readAllStandardOutput();
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        *error = QString::fromUtf8(process.readAllStandardError()).trimmed();
+        if (error->isEmpty())
+            *error = tr("ruff exited with code %1").arg(process.exitCode());
+        return false;
+    }
+    return true;
+}
+
+void EditorController::problem(const QString &text)
+{
+    mConsole->addChannel(problemsChannel, tr("Problems"));
+    mConsole->append(problemsChannel, text);
+}
+
+EditorController::Choice EditorController::confirmEnvironment(const QString &path,
+                                                              bool offerIsolated)
+{
+    // Refusals (untrusted workspaces) are RunController's; Python does not start for them.
+    QString environment, why;
+    if (!mWorkspaces->checkRun(path, &environment, &why) || environment.isEmpty())
+        return Choice::Proceed;
+    if (!mSession->ensureStarted())
+        return Choice::Cancel;
+    const auto running =
+        mSession->environment().isEmpty() ? EnvironmentModel::base() : mSession->environment();
+    if (running == environment)
+        return Choice::Proceed;
+    const auto name = QFileInfo(path).fileName();
+    QMessageBox box(QMessageBox::Question, tr("Run %1").arg(name),
+                    tr("%1 is in a workspace that uses the environment %2, but Python runs in %3.")
+                        .arg(name, environmentName(environment), environmentName(running)),
+                    QMessageBox::NoButton, mHost->ui()->mainWindow());
+    box.setObjectName(mPrefix + ".editor.mismatch");
+    box.setInformativeText(
+        offerIsolated
+            ? tr("Run Isolated runs it in %1, in its own process. Python runs in one environment "
+                 "per session: the project's, else the default; another takes effect when "
+                 "SWMMVis starts again.")
+                  .arg(environmentName(environment))
+            : tr("Python runs in one environment per session: the project's, else the default; "
+                 "another takes effect when SWMMVis starts again."));
+    auto *isolated =
+        offerIsolated ? box.addButton(tr("Run Isolated"), QMessageBox::AcceptRole) : nullptr;
+    auto *inProcess =
+        box.addButton(tr("Run in %1").arg(environmentName(running)), QMessageBox::AcceptRole);
+    auto *cancel = box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(isolated ? isolated : cancel);
+    box.setEscapeButton(cancel);
+    box.exec();
+    if (isolated && box.clickedButton() == isolated)
+        return Choice::Isolated;
+    return box.clickedButton() == inProcess ? Choice::Proceed : Choice::Cancel;
+}
+
+EditorView *EditorController::viewOf(const ScriptDocument *document) const
+{
+    for (const auto &view : mViews)
+        if (view && view->scriptDocument() == document)
+            return view;
+    return nullptr;
+}
+
+IModelInstance *EditorController::instanceFor(const QString &path) const
+{
+    // The model of the project whose workspace holds the file, else the active model.
+    const auto folder = mWorkspaces->workspaceOf(path);
+    const auto project = folder.isEmpty() ? QUuid() : mWorkspaces->projectOf(folder);
+    if (!project.isNull())
+        for (auto *instance : mHost->instances())
+            if (instance->isOpen() && instance->project() && instance->project()->id() == project)
+                return instance;
+    auto *active = mHost->activeInstance();
+    return active && active->isOpen() ? active : nullptr;
+}
+}

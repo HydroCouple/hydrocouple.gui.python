@@ -3,7 +3,8 @@
  * @brief The Workspace dock: a view of WorkspaceModel and the environment a workspace uses.
  * @details A workspace chooser (Add Folder, Remove, Stop Trusting, Refresh). A banner while the
  * workspace is not trusted, with Trust. The workspace's environment, its status, Check and Sync.
- * The folder's files, with Run, Run Interactive and Run Isolated for a Python file. The run
+ * The folder's files: a Python file opens in the editor (double-click or Open) and has Run, Run
+ * Interactive and Run Isolated. The run
  * configurations of `swmmvis-workspace.json`, with Run. Runs go through RunController, which
  * refuses an untrusted workspace's scripts itself.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
@@ -27,6 +28,7 @@ class QTreeView;
 
 namespace SwmmvisAutomation
 {
+class EditorController;
 class EnvironmentController;
 class EnvironmentModel;
 class PythonSession;
@@ -40,10 +42,11 @@ class WorkspacePanel final : public QWidget
 public:
     /** @brief Create the view. @param[in] workspaces Workspaces. @param[in] controller
      * Environment operations. @param[in] runs Script runs. @param[in] session Python.
-     * @param[in] name Object-name prefix of the panel's controls. @param[in] parent Owner. */
+     * @param[in] editor Opens files. @param[in] name Object-name prefix of the panel's controls.
+     * @param[in] parent Owner. */
     WorkspacePanel(WorkspaceModel *workspaces, EnvironmentController *controller,
-                   RunController *runs, PythonSession *session, const QString &name,
-                   QWidget *parent = nullptr);
+                   RunController *runs, PythonSession *session, EditorController *editor,
+                   const QString &name, QWidget *parent = nullptr);
 
 private:
     QString current() const;
@@ -56,6 +59,7 @@ private:
     QPointer<EnvironmentController> mController;
     QPointer<RunController> mRuns;
     QPointer<PythonSession> mSession;
+    QPointer<EditorController> mEditor;
     QString mFolder;         ///< The chosen workspace, kept across model resets.
     bool mResetting = false; ///< The model is being reset; the combo box's own choice is ignored.
     QComboBox *mChoice = nullptr;
@@ -79,7 +83,8 @@ class WorkspacePanelFactory final : public OpenSWMM::Sdk::IDockPanelFactory
 public:
     /** @brief Create the factory; arguments as WorkspacePanel's. */
     WorkspacePanelFactory(WorkspaceModel *workspaces, EnvironmentController *controller,
-                          RunController *runs, PythonSession *session, QString name);
+                          RunController *runs, PythonSession *session, EditorController *editor,
+                          QString name);
     QString id() const override;
     QString title() const override;
     Qt::DockWidgetArea defaultArea() const override;
@@ -90,6 +95,7 @@ private:
     QPointer<EnvironmentController> mController;
     QPointer<RunController> mRuns;
     QPointer<PythonSession> mSession;
+    QPointer<EditorController> mEditor;
     QString mName;
 };
 }

@@ -82,6 +82,7 @@ struct RunController::Run {
     QString folder;
     QStringList arguments;
     QString python;                              ///< The isolated run's interpreter.
+    int cellLine = 0;                            ///< A cell's first line in script; 0 for files.
     QJsonObject record;                          ///< GUI thread only.
     IJob *job = nullptr;                         ///< Host-owned; job and isolated runs.
     std::atomic<bool> stopRequested{false};      ///< Set by stop().
@@ -216,48 +217,107 @@ QString RunController::start(const QString &script, const QString &mode,
             run->record["snapshotError"] = error;
         }
         run->record["engineImage"] = mSession->engineImage();
-    } else {
-        // An in-process run can crash the application: save every project with a model first.
-        QJsonArray saved, failures;
-        QSet<IProject *> projects;
-        for (auto *instance : mHost->instances())
-            if (instance->isOpen() && instance->project())
-                projects.insert(instance->project());
-        for (auto *project : projects) {
-            QString error;
-            const auto path = project->autosave(&error);
-            if (path.isEmpty())
-                failures.append(error);
-            else
-                saved.append(path);
-        }
-        run->record["autosave"] = saved;
-        if (!failures.isEmpty())
-            run->record["autosaveErrors"] = failures;
     }
+    return launch(run);
+}
+
+QString RunController::startCell(const QString &origin, const QString &code, int firstLine)
+{
+    const QFileInfo file(origin);
+    if (mRun) {
+        mSession->writeLine("error", tr("%1 is running; the cell of %2 did not start.")
+                                         .arg(QFileInfo(mRun->script).fileName(), file.fileName()));
+        return {};
+    }
+    // Before Python starts: an untrusted workspace's code runs no code at all.
+    QString environment, why;
+    if (mWorkspaces && !mWorkspaces->checkRun(file.absoluteFilePath(), &environment, &why)) {
+        mSession->writeLine("error", why);
+        return {};
+    }
+    if (!mSession->ensureStarted())
+        return {};
+    auto run = std::make_shared<Run>();
+    run->script = file.absoluteFilePath();
+    run->mode = "interactive";
+    run->cellLine = std::max(firstLine, 1);
+    run->python = mSession->pythonExecutable();
+    run->folder = makeFolder(run->script, WorkspaceModel::userFolder());
+    QFile cell(run->folder + "/cell.py");
+    if (run->folder.isEmpty() || !QDir(run->folder).mkpath("outputs") ||
+        !cell.open(QIODevice::WriteOnly) || cell.write(code.toUtf8()) < 0) {
+        mSession->writeLine("error", tr("Cannot create a run folder for the cell of %1.")
+                                         .arg(QDir::toNativeSeparators(run->script)));
+        return {};
+    }
+    cell.close();
+    mConsole->addChannel(QFileInfo(run->folder).fileName(),
+                         tr("%1:%2 (cell, %3)")
+                             .arg(file.fileName())
+                             .arg(run->cellLine)
+                             .arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+    run->record =
+        newRecord(run->script, run->mode, mSession->environment(), mSession->environmentFolder());
+    run->record["cell"] = QJsonObject{
+        {"origin", run->script},
+        {"firstLine", run->cellLine},
+        {"sha256",
+         QString::fromLatin1(
+             QCryptographicHash::hash(code.toUtf8(), QCryptographicHash::Sha256).toHex())}};
+    run->record["folder"] = run->folder;
+    return launch(run);
+}
+
+QString RunController::launch(const std::shared_ptr<Run> &run)
+{
+    if (run->mode != "isolated")
+        autosave(*run);
     mRun = run;
     mLast = run;
     mActive = run.get();
     writeRecord();
     QFile marker(run->folder + "/RUNNING");
     if (marker.open(QIODevice::WriteOnly))
-        marker.write(mode.toUtf8() + "\n");
+        marker.write(run->mode.toUtf8() + "\n");
     marker.close();
     mHost->settings()->setValue(activeRunKey, run->folder);
     emit changed();
-    mSession->writeLine("info",
-                        tr("Running %1 (%2). Record: %3")
-                            .arg(file.fileName(), mode, QDir::toNativeSeparators(run->folder)));
-    if (mode == "interactive") {
+    const auto name = QFileInfo(run->script).fileName();
+    mSession->writeLine(
+        "info", tr("Running %1 (%2). Record: %3")
+                    .arg(run->cellLine ? tr("%1:%2, cell").arg(name).arg(run->cellLine) : name,
+                         run->mode, QDir::toNativeSeparators(run->folder)));
+    if (run->mode == "interactive") {
         QString error;
-        const bool ok = mSession->runSource(bootstrap(run->script), &error);
+        const bool ok = mSession->runSource(bootstrap(), &error);
         finish(ok ? "succeeded" : "failed", ok ? QJsonObject{} : QJsonObject{{"error", error}});
-    } else if (mode == "job") {
+    } else if (run->mode == "job") {
         startJob();
     } else {
         startIsolated();
     }
     return run->folder;
+}
+
+void RunController::autosave(Run &run)
+{
+    // An in-process run can crash the application: save every project with a model first.
+    QJsonArray saved, failures;
+    QSet<IProject *> projects;
+    for (auto *instance : mHost->instances())
+        if (instance->isOpen() && instance->project())
+            projects.insert(instance->project());
+    for (auto *project : projects) {
+        QString error;
+        const auto path = project->autosave(&error);
+        if (path.isEmpty())
+            failures.append(error);
+        else
+            saved.append(path);
+    }
+    run.record["autosave"] = saved;
+    if (!failures.isEmpty())
+        run.record["autosaveErrors"] = failures;
 }
 
 void RunController::stop()
@@ -311,12 +371,16 @@ void RunController::recoverCrashedRun()
                                        .arg(QDir::toNativeSeparators(folder)));
 }
 
-QString RunController::makeFolder(const QString &script) const
+QString RunController::makeFolder(const QString &script, const QString &outside) const
 {
-    // A workspace's scripts record in the workspace; any other script beside itself (A8).
+    // A workspace's scripts record in the workspace; any other script in outside, else beside
+    // itself (A8).
     const QFileInfo file(script);
     const auto workspace = mWorkspaces ? mWorkspaces->workspaceOf(script) : QString();
-    const QDir runs((workspace.isEmpty() ? file.path() : workspace) + "/.swmmvis/runs");
+    const QDir runs((!workspace.isEmpty() ? workspace
+                     : !outside.isEmpty() ? outside
+                                          : file.path()) +
+                    "/.swmmvis/runs");
     const auto base = QDateTime::currentDateTimeUtc().toString("yyyyMMdd'T'HHmmss'Z'") + "-" +
                       file.completeBaseName();
     auto name = base;
@@ -366,8 +430,13 @@ QJsonObject RunController::newRecord(const QString &script, const QString &mode,
         {"plugin", QJsonObject{{"id", mHost->pluginId()}, {"version", SWMMVIS_PYTHON_VERSION}}}};
 }
 
-QByteArray RunController::bootstrap(const QString &script) const
+QByteArray RunController::bootstrap() const
 {
+    const auto &script = mRun->script;
+    if (mRun->cellLine > 0)
+        return "import swmmvis._runner\nswmmvis._runner.run_cell(" +
+               PythonSession::literal(script) + ", " + PythonSession::literal(mRun->folder) + ", " +
+               QByteArray::number(mRun->cellLine) + ")\n";
     QByteArray arguments = "[";
     for (const auto &argument : mRun->arguments)
         arguments += PythonSession::literal(argument) + ", ";
@@ -380,7 +449,7 @@ void RunController::startJob()
 {
     auto run = mRun;
     auto *session = mSession;
-    const auto source = bootstrap(run->script);
+    const auto source = bootstrap();
     run->job = mHost->runJob(
         tr("Python: %1").arg(QFileInfo(run->script).fileName()),
         [run, session, source](IJobContext &context) {

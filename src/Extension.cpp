@@ -9,7 +9,9 @@
  * Preferences ▸ Python manages environments made from the bundled Python. Python starts in the
  * environment the first open project's workspace names, else in the default one, or in the base
  * when that cannot be used. The "Workspace" dock shows the folders scripts live in; a workspace's
- * scripts run only once the user trusts it. Loading the plugin loads no Python.
+ * scripts run only once the user trusts it. "Open Script" and the Workspace dock open Python files
+ * in editor tabs, which save with the project and format and check with ruff on save; an editor
+ * runs its file, a `# %%` cell or a selection. Loading the plugin loads no Python.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -17,6 +19,8 @@
  */
 #include "ConsoleModel.hpp"
 #include "ConsolePanel.hpp"
+#include "EditorController.hpp"
+#include "EditorView.hpp"
 #include "EnvironmentController.hpp"
 #include "EnvironmentModel.hpp"
 #include "EnvironmentPreferences.hpp"
@@ -24,6 +28,7 @@
 #include "PythonSession.hpp"
 #include "RunController.hpp"
 #include "RuntimeLayout.hpp"
+#include "ScriptDocument.hpp"
 #include "WorkspaceModel.hpp"
 #include "WorkspacePanel.hpp"
 
@@ -156,6 +161,18 @@ public:
         auto *isolated =
             runCommand(tr("Run Isolated"),
                        tr("Run a Python file in its own process on a model snapshot"), "isolated");
+        auto *documents = new DocumentRegistry(host->lifetime());
+        documents->setObjectName("ext." + info().id + ".documents");
+        auto *editor = new EditorController(host, documents, runs, workspaces, mSession, console,
+                                            "ext." + info().id, host->lifetime());
+        auto *open = new QAction(tr("Open Script"), host->lifetime());
+        open->setToolTip(tr("Open a Python file in an editor tab"));
+        connect(open, &QAction::triggered, editor, [host, editor]() {
+            const auto path = QFileDialog::getOpenFileName(
+                host->ui()->mainWindow(), tr("Open Python Script"), {}, tr("Python files (*.py)"));
+            if (!path.isEmpty())
+                editor->open(path);
+        });
         auto *stop = new QAction(tr("Stop"), host->lifetime());
         stop->setToolTip(tr("Stop the running script"));
         stop->setEnabled(false);
@@ -170,8 +187,10 @@ public:
             "automation",
             tr("Automation"),
             false,
-            {{tr("Python"), {"check", "run-script", "run-interactive", "run-isolated", "stop"}}}};
+            {{tr("Python"),
+              {"check", "open-script", "run-script", "run-interactive", "run-isolated", "stop"}}}};
         if (!host->ui()->registerAction("check", check) ||
+            !host->ui()->registerAction("open-script", open) ||
             !host->ui()->registerAction("run-script", job) ||
             !host->ui()->registerAction("run-interactive", interactive) ||
             !host->ui()->registerAction("run-isolated", isolated) ||
@@ -187,8 +206,14 @@ public:
                 *error = tr("The Python Console could not be registered.");
             return false;
         }
+        mEditorFactory = std::make_unique<EditorViewFactory>(editor);
+        if (!host->ui()->registerDocumentViewFactory(mEditorFactory.get())) {
+            if (error)
+                *error = tr("The editor could not be registered.");
+            return false;
+        }
         mWorkspaceFactory = std::make_unique<WorkspacePanelFactory>(
-            workspaces, environmentJobs, runs, mSession, "ext." + info().id + ".workspace");
+            workspaces, environmentJobs, runs, mSession, editor, "ext." + info().id + ".workspace");
         if (!host->ui()->registerDockPanelFactory(mWorkspaceFactory.get())) {
             if (error)
                 *error = tr("The Workspace dock could not be registered.");
@@ -215,11 +240,15 @@ public:
         if (mSession)
             mSession->detach();
     }
-    QStringList contributions() const override { return {"ribbon", "dock", "preferences"}; }
+    QStringList contributions() const override
+    {
+        return {"ribbon", "dock", "document-view", "preferences"};
+    }
 
 private:
     QPointer<PythonSession> mSession;
     std::unique_ptr<ConsolePanelFactory> mConsoleFactory; ///< Borrowed by the host.
+    std::unique_ptr<EditorViewFactory> mEditorFactory;    ///< Borrowed by the host.
     std::unique_ptr<WorkspacePanelFactory> mWorkspaceFactory;    ///< Borrowed by the host.
     std::unique_ptr<EnvironmentPreferencesFactory> mPreferences; ///< Borrowed by the host.
 };

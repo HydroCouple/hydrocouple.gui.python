@@ -13,6 +13,12 @@
  * (WorkspaceModel::effectiveEnvironment); in-process runs use the environment Python runs in.
  * Arguments reach the script as `sys.argv[1:]` in every mode.
  *
+ * startCell() runs code from a file (an editor's cell or selection) on the GUI thread in the
+ * Python Console's namespace, so cells share names as in a notebook. Its traceback gives the
+ * file's line numbers. Its record is an interactive run's, with `cell.py` (the code) and `cell`
+ * (`origin`, `firstLine`, `sha256` of the code) in `run.json`; it is kept in the file's workspace,
+ * or in the user workspace for a file outside every workspace.
+ *
  * Each run prints to its own Python Console channel, named after its run folder, and to
  * `stdout.log`; a traceback also goes to Output, located at the script line it came from.
  *
@@ -81,6 +87,11 @@ public:
      * @return The run folder, or empty when the run was refused (Output says why). */
     Q_INVOKABLE QString start(const QString &script, const QString &mode,
                               const QStringList &arguments = {});
+    /** @brief Run code from a file in the Python Console's namespace; it has ended when this
+     * returns. @param[in] origin The file. @param[in] code Its lines from firstLine on.
+     * @param[in] firstLine One-based line of origin the code starts at.
+     * @return The run folder, or empty when the run was refused (Output says why). */
+    QString startCell(const QString &origin, const QString &code, int firstLine);
     /** @brief Stop the job or isolated run in progress. */
     Q_INVOKABLE void stop();
     /** @brief Mark the run named by the `activeRun` setting as crashed and report it. Called at
@@ -93,10 +104,12 @@ signals:
 
 private:
     struct Run;
-    QString makeFolder(const QString &script) const;
+    QString makeFolder(const QString &script, const QString &outside = {}) const;
+    QString launch(const std::shared_ptr<Run> &run);
+    void autosave(Run &run);
     QJsonObject newRecord(const QString &script, const QString &mode, const QString &environment,
                           const QString &environmentFolder) const;
-    QByteArray bootstrap(const QString &script) const;
+    QByteArray bootstrap() const;
     void startJob();
     void startIsolated();
     void finish(const QString &status, const QJsonObject &exit);

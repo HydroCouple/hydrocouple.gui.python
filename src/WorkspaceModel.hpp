@@ -87,6 +87,8 @@ public:
     Q_INVOKABLE bool removeFolder(const QString &folder);
     /** @brief Read the projects, settings and every `swmmvis-workspace.json` again. */
     Q_INVOKABLE void refresh();
+    /** @brief The project of a project workspace; null for other workspaces. */
+    QUuid projectOf(const QString &folder) const;
     /** @brief The binding of the first open project's workspace; empty when it has none. */
     QString projectEnvironment() const;
     /** @brief Whether script may run, and in which environment when it runs in a child process.

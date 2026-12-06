@@ -10,6 +10,9 @@
 #include "EnvironmentController.hpp"
 #include "EnvironmentModel.hpp"
 
+#include <sdk/ISettings.hpp>
+
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
@@ -109,8 +112,9 @@ QString EnvironmentPreferencesFactory::title() const
     return text("Python");
 }
 
-QWidget *EnvironmentPreferencesFactory::create(ISettings *)
+QWidget *EnvironmentPreferencesFactory::create(ISettings *settings)
 {
+    mSettings = settings;
     auto *model = mModel;
     auto *controller = mController;
     auto *page = new QWidget;
@@ -162,6 +166,16 @@ QWidget *EnvironmentPreferencesFactory::create(ISettings *)
     auto *choice = new QComboBox;
     choice->setObjectName(mPrefix + ".preferences.default");
     form->addRow(text("Start Python in:"), choice);
+    auto *format = new QCheckBox(text("Format a file with ruff when the editor saves it"));
+    format->setObjectName(mPrefix + ".preferences.format-on-save");
+    format->setChecked(settings->value("formatOnSave", true).toBool());
+    auto *lint = new QCheckBox(text("Check a file with ruff when the editor saves it"));
+    lint->setObjectName(mPrefix + ".preferences.lint-on-save");
+    lint->setChecked(settings->value("lintOnSave", true).toBool());
+    form->addRow(text("Editor:"), format);
+    form->addRow(QString(), lint);
+    mFormat = format;
+    mLint = lint;
     layout->addLayout(form);
     for (const auto *note :
          {"Python starts once per session; once it has started, another choice takes effect when "
@@ -262,11 +276,18 @@ void EnvironmentPreferencesFactory::apply()
 {
     if (mDefault)
         mModel->setDefaultEnvironment(mDefault->currentData().toString());
+    if (mFormat && mLint && mSettings) {
+        mSettings->setValue("formatOnSave", mFormat->isChecked());
+        mSettings->setValue("lintOnSave", mLint->isChecked());
+    }
 }
 
 void EnvironmentPreferencesFactory::reset()
 {
     if (mDefault)
         mDefault->setCurrentIndex(0);
+    for (auto *box : {mFormat.data(), mLint.data()})
+        if (box)
+            box->setChecked(true);
 }
 }

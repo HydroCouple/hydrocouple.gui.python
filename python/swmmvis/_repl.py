@@ -10,11 +10,20 @@ _console = None
 _channel = Channel("repl")
 
 
-def push(line):
-    """Push one input line, printing to the ``repl`` channel; the prompt shows if more is needed."""
+def _session():
     global _console
     if _console is None:
         _console = code.InteractiveConsole({"__name__": "__console__", "__doc__": None})
+    return _console
+
+
+def namespace():
+    """The console's names; an editor's cells and selections run in them, as the REPL's lines do."""
+    return _session().locals
+
+
+def push(line):
+    """Push one input line, printing to the ``repl`` channel; the prompt shows if more is needed."""
     with bound(_channel):
-        more = _console.push(line)
+        more = _session().push(line)
     call("Console.prompt", more=more)

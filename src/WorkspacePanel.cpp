@@ -7,6 +7,7 @@
  * @license GPL-3.0-or-later
  */
 #include "WorkspacePanel.hpp"
+#include "EditorController.hpp"
 #include "EnvironmentController.hpp"
 #include "EnvironmentModel.hpp"
 #include "PythonSession.hpp"
@@ -51,10 +52,10 @@ QToolButton *toolButton(const QString &label, const QString &tip)
 }
 
 WorkspacePanel::WorkspacePanel(WorkspaceModel *workspaces, EnvironmentController *controller,
-                               RunController *runs, PythonSession *session, const QString &name,
-                               QWidget *parent)
+                               RunController *runs, PythonSession *session,
+                               EditorController *editor, const QString &name, QWidget *parent)
     : QWidget(parent), mWorkspaces(workspaces), mEnvironments(workspaces->environments()),
-      mController(controller), mRuns(runs), mSession(session)
+      mController(controller), mRuns(runs), mSession(session), mEditor(editor)
 {
     setObjectName(name);
     auto *layout = new QVBoxLayout(this);
@@ -179,12 +180,19 @@ WorkspacePanel::WorkspacePanel(WorkspaceModel *workspaces, EnvironmentController
         if (!path.endsWith(".py") || !QFileInfo(path).isFile())
             return;
         QMenu menu;
+        menu.addAction(text("Open"), this, [this, path]() { mEditor->open(path); });
+        menu.addSeparator();
         menu.addAction(text("Run"), this, [this, path]() { mRuns->start(path, "job"); });
         menu.addAction(text("Run Interactive"), this,
                        [this, path]() { mRuns->start(path, "interactive"); });
         menu.addAction(text("Run Isolated"), this,
                        [this, path]() { mRuns->start(path, "isolated"); });
         menu.exec(mTree->viewport()->mapToGlobal(point));
+    });
+    connect(mTree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
+        const auto path = mFiles->filePath(index);
+        if (path.endsWith(".py") && QFileInfo(path).isFile())
+            mEditor->open(path);
     });
     const auto runConfiguration = [this]() {
         auto *item = mConfigurations->currentItem();
@@ -293,9 +301,10 @@ void WorkspacePanel::showEnvironment()
 
 WorkspacePanelFactory::WorkspacePanelFactory(WorkspaceModel *workspaces,
                                              EnvironmentController *controller, RunController *runs,
-                                             PythonSession *session, QString name)
+                                             PythonSession *session, EditorController *editor,
+                                             QString name)
     : mWorkspaces(workspaces), mController(controller), mRuns(runs), mSession(session),
-      mName(std::move(name))
+      mEditor(editor), mName(std::move(name))
 {
 }
 
@@ -316,8 +325,8 @@ Qt::DockWidgetArea WorkspacePanelFactory::defaultArea() const
 
 QWidget *WorkspacePanelFactory::create(ExtensionHost *)
 {
-    return mWorkspaces && mController && mRuns && mSession
-               ? new WorkspacePanel(mWorkspaces, mController, mRuns, mSession, mName)
+    return mWorkspaces && mController && mRuns && mSession && mEditor
+               ? new WorkspacePanel(mWorkspaces, mController, mRuns, mSession, mEditor, mName)
                : nullptr;
 }
 }

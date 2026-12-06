@@ -32,6 +32,14 @@
  *   the workspace's runs folder; saves the project.
  * - `workspaces-reopen` (launch 2, the saved `.oswp` opened): the workspace, its binding and
  *   trust come back, and Python starts in `ws` because of the project.
+ * - `editor` (launch 1 of 2): waits for the model; opens `<run>/scripts/cells.py` in the plugin's
+ *   editor, types, saves (ruff formats it and its lint reaches the document and the Problems
+ *   channel); Run Cell and Run Selection run only their lines in the console's namespace, and a
+ *   cell's traceback is located at the file's line; comment toggle and go to line; a file of an
+ *   untrusted folder does not run; a file whose workspace names another environment than Python's
+ *   gets the mismatch box; a dark palette on the main window changes the keyword color; moves the
+ *   cursor and saves the project.
+ * - `editor-reopen` (launch 2): the editor returns with its file and cursor.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -147,7 +155,7 @@ public:
         settings.beginGroup("extensions/" + pluginId);
         for (const auto &key : settings.allKeys())
             mSettingsBefore.insert(key, settings.value(key));
-        if (scenario == "workspaces-reopen") {
+        if (scenario.endsWith("-reopen")) {
             // The plugin's settings as launch 1 ended, before the plugin loads and reads them.
             QSettings saved(settingsFile(), QSettings::IniFormat);
             mSettingsCarried = saved.value("saved").toBool() && !findAction();
@@ -157,7 +165,8 @@ public:
         }
         if (scenario == "section4" || scenario == "modes" || scenario == "console" ||
             scenario == "environments" || scenario == "workspaces" ||
-            scenario == "workspaces-reopen") {
+            scenario == "workspaces-reopen" || scenario == "editor" ||
+            scenario == "editor-reopen") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -280,7 +289,7 @@ private:
             if (!mSettingsBefore.contains(key))
                 left[key] = QJsonValue::fromVariant(settings.value(key));
         mReport["settingsLeftByTest"] = left;
-        if (ok && mReport["scenario"] == "workspaces") {
+        if (ok && (mReport["scenario"] == "workspaces" || mReport["scenario"] == "editor")) {
             // What the next start of the application would find; workspaces-reopen reads it.
             QSettings saved(settingsFile(), QSettings::IniFormat);
             saved.clear();
@@ -331,6 +340,10 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveWorkspaces);
             else if (mReport["scenario"] == "workspaces-reopen")
                 QTimer::singleShot(500, this, &AutomationDriver::driveWorkspacesReopen);
+            else if (mReport["scenario"] == "editor")
+                QTimer::singleShot(500, this, &AutomationDriver::driveEditor);
+            else if (mReport["scenario"] == "editor-reopen")
+                QTimer::singleShot(500, this, &AutomationDriver::driveEditorReopen);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -1478,6 +1491,307 @@ private:
         mReport["started"] = started;
         checks["pythonStartsInTheProjectEnvironment"] = allTrue(started);
 
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    /** @brief The editor's text widget showing path, if one is open. */
+    static QPlainTextEdit *editorText(const QString &path)
+    {
+        for (auto *widget : QApplication::allWidgets())
+            if (widget->objectName() == "ext." + pluginId + ".editor.text" &&
+                widget->property("path").toString() == path)
+                return qobject_cast<QPlainTextEdit *>(widget);
+        return nullptr;
+    }
+    /** @brief Trigger the editor action ext.<id>.editor.<name> of the view holding text. */
+    static bool triggerEditor(QPlainTextEdit *text, const QString &name)
+    {
+        QWidget *view = text;
+        while (view && view->objectName() != "ext." + pluginId + ".editor.view")
+            view = view->parentWidget();
+        auto *action =
+            view ? view->findChild<QAction *>("ext." + pluginId + ".editor." + name) : nullptr;
+        if (action)
+            action->trigger();
+        return action != nullptr;
+    }
+    /** @brief Put the cursor of text at the start of the first line equal to line. @return Its
+     * one-based number, or 0. */
+    static int moveTo(QPlainTextEdit *text, const QString &line)
+    {
+        for (auto block = text->document()->begin(); block.isValid(); block = block.next())
+            if (block.text() == line) {
+                QTextCursor cursor(block);
+                text->setTextCursor(cursor);
+                return block.blockNumber() + 1;
+            }
+        return 0;
+    }
+
+    void driveEditor()
+    {
+        QJsonObject checks;
+        auto *runs = pluginObject("runs");
+        auto *console = pluginObject("console.model");
+        auto *workspaces = pluginObject("workspaces");
+        auto *editor = pluginObject("editor");
+        auto *documents = pluginObject("documents");
+        auto *environments = pluginObject("environments");
+        auto *controller = pluginObject("environments.controller");
+        checks["editorFound"] =
+            runs && console && workspaces && editor && documents && environments && controller;
+        if (!checks["editorFound"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto folder = run.filePath("scripts");
+        const auto path = folder + "/cells.py";
+        const auto lines = [console](const QString &channel) {
+            return invoke<QStringList>(console, "lines", channel);
+        };
+        const auto lastRun = [runs]() { return runs->property("folder").toString(); };
+        const auto settle = [runs]() { return waitFor([runs] { return idle(runs); }, 120000); };
+        QDir().mkpath(folder);
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, folder);
+        writeText(path, "x=( 1,2 )\nimport os\n\n# %%\nshared = 41\nprint(\"selection ran\")\n\n"
+                        "# %%\nfrom swmmvis import current_run\n"
+                        "(current_run().outputs / \"cell.txt\").write_text(str(shared + 1))\n\n"
+                        "# %%\nraise ValueError(\"cell three failed\")\n");
+
+        // Open, type, save: ruff formats the file and its lint reaches the document.
+        QJsonObject saved;
+        saved["opened"] = invoke<bool>(editor, "open", path, 0);
+        auto *text = editorText(path);
+        saved["view"] = text != nullptr;
+        if (!text) {
+            mReport["save"] = saved;
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        text->moveCursor(QTextCursor::End);
+        text->insertPlainText("print( \"typed\" )\n");
+        saved["dirtyAfterTyping"] = invoke<bool>(documents, "isDirty", path);
+        saved["saveAction"] = triggerEditor(text, "save");
+        const auto onDisk = readText(path);
+        saved["onDisk"] = onDisk;
+        saved["formatted"] =
+            onDisk.startsWith("x = (1, 2)\n") && onDisk.contains("print(\"typed\")\n");
+        saved["bufferMatchesDisk"] = text->toPlainText() == onDisk;
+        saved["cleanAfterSave"] = !invoke<bool>(documents, "isDirty", path);
+        const auto diagnostics = invoke<QVariantList>(documents, "diagnostics", path);
+        saved["diagnostics"] = QJsonArray::fromVariantList(diagnostics);
+        bool unusedImport = false;
+        for (const auto &value : diagnostics) {
+            const auto diagnostic = value.toMap();
+            unusedImport =
+                unusedImport || (diagnostic["code"] == "F401" && diagnostic["line"].toInt() == 2);
+        }
+        saved["unusedImportAtLine2"] = unusedImport;
+        saved["problemsChannel"] = lines("problems").join('\n').contains("F401");
+        mReport["save"] = saved;
+        checks["saveFormatsAndLints"] = allTrue(saved);
+
+        // Run Cell: the cell around the cursor, in the console's namespace (cells share it).
+        QJsonObject cells;
+        const int first = moveTo(text, "shared = 41");
+        triggerEditor(text, "run-cell");
+        cells["firstFinished"] = settle();
+        const auto firstFolder = lastRun();
+        cells["firstCellRecord"] = readJson(firstFolder + "/run.json")["cell"].toObject();
+        cells["firstCellLine"] =
+            readJson(firstFolder + "/run.json")["cell"].toObject()["firstLine"].toInt() == first;
+        moveTo(text, "from swmmvis import current_run");
+        triggerEditor(text, "run-cell");
+        cells["secondFinished"] = settle();
+        const auto secondFolder = lastRun();
+        cells["secondCell"] = readText(secondFolder + "/outputs/cell.txt");
+        cells["sharedNamespace"] = readText(secondFolder + "/outputs/cell.txt") == "42";
+        cells["codeKept"] = QFileInfo::exists(secondFolder + "/cell.py");
+        cells["inWorkspaceRuns"] = secondFolder.startsWith(folder + "/.swmmvis/runs/");
+        // A failing cell is located at the file's line.
+        const int raiseLine = moveTo(text, "raise ValueError(\"cell three failed\")");
+        triggerEditor(text, "run-cell");
+        cells["thirdFinished"] = settle();
+        cells["thirdFailed"] = readJson(lastRun() + "/run.json")["status"] == "failed";
+        cells["located"] = QJsonArray::fromStringList(locatedOutput(path, raiseLine));
+        cells["tracebackAtFileLine"] = !locatedOutput(path, raiseLine).isEmpty();
+        // Run Selection: only the selected line.
+        const int selected = moveTo(text, "print(\"selection ran\")");
+        auto cursor = text->textCursor();
+        cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        text->setTextCursor(cursor);
+        triggerEditor(text, "run-selection");
+        cells["selectionFinished"] = settle();
+        const auto selectionFolder = lastRun();
+        cells["selectionLog"] = readText(selectionFolder + "/stdout.log");
+        cells["selectionOnly"] = readText(selectionFolder + "/stdout.log") == "selection ran\n";
+        cells["selectionLine"] =
+            readJson(selectionFolder + "/run.json")["cell"].toObject()["firstLine"].toInt() ==
+            selected;
+        mReport["cells"] = cells;
+        checks["cellsAndSelectionRunTheirLines"] = allTrue(cells);
+
+        // Comment toggle and go to line.
+        QJsonObject editing;
+        moveTo(text, "x = (1, 2)");
+        triggerEditor(text, "comment");
+        editing["commented"] = text->textCursor().block().text() == "# x = (1, 2)";
+        triggerEditor(text, "comment");
+        editing["uncommented"] = text->textCursor().block().text() == "x = (1, 2)";
+        invoke<bool>(editor, "open", path, 5);
+        editing["wentToLine5"] = text->textCursor().blockNumber() == 4;
+        mReport["editing"] = editing;
+        checks["commentToggleAndGoToLine"] = allTrue(editing);
+
+        // A file of an untrusted folder does not run.
+        QJsonObject untrusted;
+        const auto stranger = run.filePath("untrusted");
+        QDir().mkpath(stranger);
+        writeText(stranger + "/u.py", "# %%\nprint(\"should not run\")\n");
+        invoke<bool>(workspaces, "addFolder", stranger);
+        invoke<bool>(editor, "open", stranger + "/u.py", 2);
+        auto *strangerText = editorText(stranger + "/u.py");
+        untrusted["opened"] = strangerText != nullptr;
+        const auto before = lastRun();
+        if (strangerText)
+            triggerEditor(strangerText, "run-cell");
+        settle();
+        untrusted["noRun"] = lastRun() == before && !QFileInfo::exists(stranger + "/.swmmvis");
+        untrusted["outputSaysWhy"] = output().contains("u.py did not run");
+        mReport["untrusted"] = untrusted;
+        checks["untrustedFileDoesNotRun"] = allTrue(untrusted);
+
+        // A workspace naming another environment than Python's: the mismatch box, then Cancel.
+        QJsonObject mismatch;
+        const auto other = run.filePath("other");
+        QDir().mkpath(other);
+        writeText(other + "/o.py", "print(\"other\")\n");
+        invoke<bool>(controller, "create", QString("other"), run.filePath("envs/other"));
+        mismatch["created"] = waitFor(
+            [&] {
+                return !controller->property("busy").toBool() &&
+                       invoke<QString>(environments, "status", QString("other")) == "Ready";
+            },
+            120000);
+        invoke<bool>(workspaces, "addFolder", other);
+        invoke<bool>(workspaces, "setEnvironment", other, QString("other"));
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, other);
+        invoke<bool>(editor, "open", other + "/o.py", 1);
+        auto *otherText = editorText(other + "/o.py");
+        QJsonObject box;
+        QTimer::singleShot(500, this, [&box]() {
+            auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            box["objectName"] = dialog ? dialog->objectName() : QString();
+            box["text"] = dialog ? dialog->text() : QString();
+            QJsonArray buttons;
+            for (auto *button : dialog ? dialog->buttons() : QList<QAbstractButton *>())
+                buttons.append(button->text());
+            box["buttons"] = buttons;
+            if (dialog)
+                dialog->reject();
+        });
+        const auto beforeMismatch = lastRun();
+        if (otherText)
+            triggerEditor(otherText, "run");
+        settle();
+        mismatch["box"] = box;
+        mismatch["shown"] = box["objectName"] == "ext." + pluginId + ".editor.mismatch";
+        mismatch["namesBoth"] = box["text"].toString().contains("other") &&
+                                box["text"].toString().contains(
+                                    findSession(findAction())->property("environment").toString());
+        mismatch["offersIsolated"] = box["buttons"].toArray().contains("Run Isolated");
+        mismatch["cancelRunsNothing"] = lastRun() == beforeMismatch;
+        mReport["mismatch"] = mismatch;
+        checks["mismatchOffered"] = allTrue(mismatch);
+
+        // Theme: the opposite palette on the main window changes the keyword color and the text's.
+        QJsonObject theme;
+        auto *window = mHost->ui()->mainWindow();
+        const auto keyword = [text]() { return text->property("keywordColor").value<QColor>(); };
+        const auto initial = keyword();
+        const auto oldPalette = window->palette();
+        const bool wasDark = oldPalette.color(QPalette::Base).lightness() <
+                             oldPalette.color(QPalette::Text).lightness();
+        const QColor back = wasDark ? QColor(250, 250, 250) : QColor(30, 30, 30);
+        const QColor fore = wasDark ? QColor(20, 20, 20) : QColor(220, 220, 220);
+        QPalette opposite(back);
+        for (const auto role : {QPalette::Base, QPalette::Window})
+            opposite.setColor(role, back);
+        for (const auto role : {QPalette::Text, QPalette::WindowText})
+            opposite.setColor(role, fore);
+        window->setPalette(opposite);
+        waitFor([&] { return keyword() != initial; }, 3000);
+        theme["startedIn"] = wasDark ? "dark" : "light";
+        theme["before"] = initial.name();
+        theme["after"] = keyword().name();
+        theme["keywordColorChanged"] = keyword().isValid() && keyword() != initial;
+        const int importLine = moveTo(text, "import os");
+        bool applied = false;
+        const auto block = text->document()->findBlockByNumber(importLine - 1);
+        for (const auto &range : block.layout()->formats())
+            applied =
+                applied || (range.start == 0 && range.format.foreground().color() == keyword());
+        theme["textUsesIt"] = applied;
+        window->setPalette(oldPalette);
+        mReport["theme"] = theme;
+        checks["themeSwitchFollowed"] = allTrue(theme);
+
+        // Cursor at line 5, column 3; Save writes the editor into the project.
+        QJsonObject project;
+        auto place = text->textCursor();
+        place.setPosition(text->document()->findBlockByNumber(4).position() + 2);
+        text->setTextCursor(place);
+        auto *save = window->findChild<QAction *>("actionSave");
+        if (save)
+            save->trigger();
+        const auto projectFile = run.filePath("weir_model.oswp");
+        waitFor([&] { return QFileInfo::exists(projectFile); }, 10000);
+        QJsonObject state;
+        for (const auto &sessionValue : readJson(projectFile)["sessions"].toArray())
+            for (const auto &view : sessionValue.toObject()["views"].toArray())
+                if (view.toObject()["state"].toObject()["path"] == path)
+                    state = view.toObject()["state"].toObject();
+        project["state"] = state;
+        project["savedWithTheProject"] = state["line"].toInt() == 5 && state["column"].toInt() == 3;
+        mReport["project"] = project;
+        checks["editorSavedInTheProject"] = allTrue(project);
+
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    void driveEditorReopen()
+    {
+        QJsonObject checks;
+        auto *documents = pluginObject("documents");
+        checks["settingsCarriedOver"] = mSettingsCarried;
+        const auto path = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT"))
+                              .dir()
+                              .filePath("scripts/cells.py");
+        auto *text = editorText(path);
+        QJsonObject returned;
+        returned["view"] = text != nullptr;
+        returned["line"] = text ? text->textCursor().blockNumber() + 1 : 0;
+        returned["column"] = text ? text->textCursor().positionInBlock() + 1 : 0;
+        returned["cursorReturned"] = returned["line"] == 5 && returned["column"] == 3;
+        returned["textIsTheFile"] = text && text->toPlainText() == readText(path);
+        returned["clean"] = documents && !invoke<bool>(documents, "isDirty", path);
+        mReport["returned"] = returned;
+        checks["editorReturnsWithItsCursor"] = allTrue(returned);
         mReport["output"] = output();
         bool ok = true;
         for (const auto &value : checks)

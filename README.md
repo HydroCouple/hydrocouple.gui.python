@@ -8,9 +8,10 @@ Python scripting for SWMMVis, as a plugin built against the installed SWMMVis GU
 
 ## What it does today
 
-The plugin adds an **Automation** ribbon tab with **Check Python**, **Run Script**, **Run
-Interactive**, **Run Isolated** and **Stop**, a **Python Console** dock and a **Python** page in
-Preferences for environments (see [Environments](#environments)). Loading the plugin loads no
+The plugin adds an **Automation** ribbon tab with **Check Python**, **Open Script**, **Run
+Script**, **Run Interactive**, **Run Isolated** and **Stop**, a **Python Console** dock, a
+**Workspace** dock, editor tabs (see [Editor](#editor)) and a **Python** page in Preferences for
+environments (see [Environments](#environments)). Loading the plugin loads no
 Python. The first use of a command or of the console:
 
 1. loads the bundled `libpython` and the bridge library beside the plugin;
@@ -157,8 +158,9 @@ A workspace is a folder of scripts. The **Workspace** dock lists:
 - the user's own, `<application data>/python/workspace`;
 - folders added with **Add Folder…**.
 
-It shows the chosen workspace's files (a Python file has Run, Run Interactive and Run Isolated in
-its context menu) and its run configurations. It also shows its environment with its status, and
+It shows the chosen workspace's files and its run configurations. A Python file opens in the
+editor on a double-click or **Open**, and has Run, Run Interactive and Run Isolated in its context
+menu. It also shows its environment with its status, and
 **Check** and **Sync** (Sync installs the workspace's `requirements.txt`).
 
 A workspace's optional `swmmvis-workspace.json` holds:
@@ -175,6 +177,48 @@ A workspace's optional `swmmvis-workspace.json` holds:
 - Trust is the plugin setting `trustedWorkspaces`, a list of canonical folder paths. It is kept by the user, never by the project, so a project from elsewhere arrives untrusted.
 - The user workspace is always trusted.
 - A script outside every workspace runs as before, because the user chose that file.
+
+## Editor
+
+A Python file opens in an editor tab from **Open Script**, the Workspace dock, or a double-click on
+a located line in Output (it opens at that line). The tab belongs to the model of the project
+whose workspace holds the file, else to the active model. The project saves the tab with the
+file, the cursor and the scroll, and the tab returns when the project opens. A file already open
+shows its tab. If a model closes with unsaved changes in a tab, Output says so, and opening the
+file again shows the unsaved text.
+
+The editor has line numbers, the current line, bracket matching, auto-indent, Tab as four spaces,
+comment toggle (Ctrl+/), find and replace (Ctrl+F) and go to line (Ctrl+L). Highlighting covers
+keywords, builtins, strings, comments, numbers, decorators and `# %%` cell markers. Its colors
+follow the SWMMVis theme.
+
+**Save** (Ctrl+S in the editor):
+1. formats the file with `ruff format`, as one undo step;
+2. writes the file;
+3. checks it with `ruff check`. Problems are underlined, marked in the margin, and listed in the
+   Python Console's **Problems** channel.
+
+ruff is the base runtime's own binary, run in the file's folder, so the workspace's
+`ruff.toml` or `pyproject.toml` applies. Preferences ▸ Python turns formatting and checking on
+save off (plugin settings `formatOnSave` and `lintOnSave`).
+
+The editor's toolbar runs code:
+- **Run** (F5), **Run Interactive** and **Run Isolated** save the file first, then run it as the
+  ribbon's commands do.
+- **Run Cell** (Ctrl+Return) runs the `# %%` cell around the cursor.
+- **Run Selection** (Ctrl+Shift+Return) runs the selected lines, or the cursor's line.
+
+Cells and selections run on the GUI thread in the Python Console's namespace, so they share names
+with each other and with the REPL. A traceback gives the file's line numbers. Each one has a run
+record like a script's, with the code in `cell.py` and `cell` (`origin`, `firstLine`, `sha256`) in
+`run.json`. The record is kept in the file's workspace, or in the user workspace for a file outside
+every workspace. A file of an untrusted workspace does not run.
+
+Before an in-process run, the editor compares environments. When the file's workspace uses another
+environment than the one Python runs in, a message box offers:
+- **Run Isolated**, in the workspace's environment (whole files only);
+- running in Python's environment;
+- Cancel.
 
 ## Base runtime
 
@@ -221,6 +265,7 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_environments` | `swmmvis._envtool` on the base runtime, offline (`--no-index`, an unreachable proxy): a new environment is Ready and imports the base's openswmm; pip refuses another openswmm; the base's ruff is pinned, formats and lints from standard input without a cache folder, and pip refuses another ruff; numpy forced in with pip's configuration bypassed is Incompatible, as is an importable PyQt6; a moved base is Broken until repaired; clone, sync (Needs sync before), export, list, refusal to uninstall a protected package, remove only of environments; the base runtime is unchanged. |
 | `automation_environments_in_app` | The real SWMMVis with the plugin's environment model and controller: an environment made through the controller is Ready, with its output in its console channel and a `create` log; a wheel installs into it; before first use a new default asks for no restart; the first run, a job of `tests/scripts/env_probe.py`, runs in the environment (`sys.prefix`, a package only it has, a spawn pool of two workers) and `run.json` names it; a second environment with numpy forced in is Incompatible with the reason; a new default after first use shows the restart message, sets the restart flag and warns in Output, and going back clears it; with SWMMVis's own proxy set to an unreachable `127.0.0.1:9`, an install from the index goes through that proxy; with SWMMVis offline, the same install uses `--offline` and never tries the proxy, and a wheel file still installs; Preferences ▸ Python shows the three rows with their status; remove deletes the folder and the entry. The plugin's settings and the offline switch are put back afterwards. |
 | `automation_workspaces_in_app` | Two starts of the real SWMMVis in one run folder. First, with `tests/data/weir_model.inp`: the project's workspace `<run>/scripts` is listed and not trusted; `tests/scripts/workspace_probe.py` there is refused with the reason before Python starts and nothing is written; Sync is refused; the workspace is bound to a new environment `ws`; the dock shows the folder's files, the run configuration and `ws: Ready`, and its banner's Trust trusts it; Sync then installs a local wheel from `requirements.txt`; the run configuration runs from the dock in `ws` with its arguments, which `run.json` records; an added folder bound to the base runs isolated in the base while Python stays in `ws`; a script in a sub-folder records its run in the workspace's `.swmmvis/runs`; Save writes the binding, and not the trust, into the `.oswp`. Then the saved `.oswp` reopens with the settings the first start ended with (the application clears a test run's settings at each start, so the driver loads first and puts them back): the workspace, its binding and its trust return, and Python starts in `ws` because of the project. |
+| `automation_editor_in_app` | Two starts of the real SWMMVis in one run folder with `tests/data/weir_model.inp`. First: a file of the project's workspace opens in an editor tab. Typing makes it dirty. Save formats it with ruff, writes it, and puts ruff's F401 for its unused import at line 2 into the document's problems and the Problems channel. Run Cell runs two `# %%` cells in the console's namespace (the second reads the first's name and writes `42`), each with `cell.py` and `cell.firstLine` in the workspace's `.swmmvis/runs`. A failing cell's traceback is located in Output at the file's line. Run Selection runs only the selected line. Comment toggles twice, and `open(path, 5)` goes to line 5. A file of an untrusted added folder does not run, and Output says why. A file of a trusted folder bound to another environment gets the mismatch box (Run Isolated, Run in Python's environment, Cancel), and Cancel runs nothing. The opposite palette on the main window changes the keyword color, and the text uses it. Save writes the tab's path, line 5 and column 3 into the `.oswp`. Then the `.oswp` reopens: the tab returns with that file, cursor and clean text. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

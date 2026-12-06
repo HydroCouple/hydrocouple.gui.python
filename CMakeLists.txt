@@ -40,6 +40,8 @@ openswmmvis_add_extension(swmmvis_python
             src/EnvironmentController.hpp src/EnvironmentPreferences.cpp
             src/EnvironmentPreferences.hpp src/WorkspaceModel.cpp src/WorkspaceModel.hpp
             src/WorkspacePanel.cpp src/WorkspacePanel.hpp
+            src/ScriptDocument.cpp src/ScriptDocument.hpp src/CodeEdit.cpp src/CodeEdit.hpp
+            src/EditorView.cpp src/EditorView.hpp src/EditorController.cpp src/EditorController.hpp
             src/bridge/swmmvis_bridge.h)
 target_compile_features(swmmvis_python PRIVATE cxx_std_20)
 target_compile_definitions(swmmvis_python PRIVATE
@@ -171,5 +173,17 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_workspaces_in_app PROPERTIES TIMEOUT 660)
+        add_test(NAME automation_editor_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2c/editor-in-app"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=editor -DTIMEOUT=300 -DREOPEN=weir_model.oswp
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_editor_in_app PROPERTIES TIMEOUT 660)
     endif()
 endif()

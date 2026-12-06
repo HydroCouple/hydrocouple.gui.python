@@ -317,6 +317,12 @@ void WorkspaceModel::refresh()
     emit changed();
 }
 
+QUuid WorkspaceModel::projectOf(const QString &folder) const
+{
+    const int row = rowOf(folder);
+    return row < 0 ? QUuid() : mEntries[row].project;
+}
+
 QString WorkspaceModel::projectEnvironment() const
 {
     for (const auto &entry : mEntries)
