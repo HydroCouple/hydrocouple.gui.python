@@ -333,6 +333,26 @@ void WorkspaceModel::refresh()
                                 {"tool", "py.coupling." + workspaceSlug + "." + slug(name)}});
                 continue;
             }
+            if (run["kind"].toString() == "participant") {
+                // A driver whose participant(config) takes part in the active model's runs.
+                const auto driver = run["driver"].toString();
+                if (driver.isEmpty())
+                    continue;
+                const auto name = run["name"].toString(QFileInfo(driver).completeBaseName());
+                const auto workspaceSlug =
+                    entry.kind == "user" ? QStringLiteral("user") : slug(entry.name);
+                entry.runs.append(
+                    QVariantMap{{"name", name},
+                                {"kind", "participant"},
+                                {"script", QDir::cleanPath(base.absoluteFilePath(driver))},
+                                {"mode", "interactive"},
+                                {"arguments", QStringList()},
+                                {"interval", run["interval"].toDouble(0)},
+                                {"parameters", run["parameters"].toObject().toVariantMap()},
+                                {"workspace", entry.folder},
+                                {"tool", "py.participant." + workspaceSlug + "." + slug(name)}});
+                continue;
+            }
             const auto script = run["script"].toString();
             if (script.isEmpty())
                 continue;

@@ -45,6 +45,7 @@ class IModelInstance;
 namespace SwmmvisAutomation
 {
 class EditorController;
+class Participants;
 class RunController;
 class ToolCatalog;
 
@@ -83,6 +84,9 @@ public:
     ToolPanel(const QString &id, ToolCatalog *catalog, RunController *runs,
               EditorController *editor, OpenSWMM::Sdk::ExtensionHost *host, const QString &prefix,
               QWidget *parent = nullptr);
+    /** @brief Attach and detach participant run configurations through participants.
+     * @param[in] participants Borrowed; may be null. */
+    void setParticipants(Participants *participants) { mParticipants = participants; }
 
 private:
     void rebuild();
@@ -96,6 +100,7 @@ private:
     QString mId;
     QPointer<ToolCatalog> mCatalog;
     QPointer<RunController> mRuns;
+    QPointer<Participants> mParticipants;
     QPointer<EditorController> mEditor;
     OpenSWMM::Sdk::ExtensionHost *mHost = nullptr;
     QString mPrefix;

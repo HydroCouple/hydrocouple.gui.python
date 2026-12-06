@@ -26,14 +26,21 @@ A participant may define any of ``prepare(run)``, ``before_step(run)``, ``after_
 ``run.solver`` is the run's own engine, borrowed: read the model and use the engine's runtime
 setters (``forcing``, ``coupling``) during a call, and keep nothing from it between calls. An
 exception fails the run with its text. Inside a call, SWMMVis itself (``swmmvis.app``, plots,
-dialogs) is out of reach, because the GUI thread may be waiting for the run: ``print()`` and
-``run.log()`` write to Output, and anything else waits until the run has ended. Keep calls short;
-the run waits for them.
+dialogs) is out of reach, because the GUI thread may be waiting for the run: ``print()`` writes
+to Output, ``run.log()`` to the run's History record (or Output), and anything else waits until
+the run has ended. Keep calls short; the run waits for them.
 
 The attachment lasts until ``detach()``, the model's close, or SWMMVis stopping the plugin.
+
+A participant run configuration (``"kind": "participant"`` in ``swmmvis-workspace.json``) names a
+driver that defines ``participant(config)``; the Workspace dock's **Attach** runs it and attaches
+what it returns. Each run of the model then has a record in the Analysis Toolbox's History, with
+the participant's ``run.log()`` lines.
 """
 import json
+import runpy
 import traceback
+from dataclasses import dataclass, field
 
 from . import _console
 from ._errors import GuiThreadError, HostError
@@ -45,20 +52,31 @@ except ImportError:  # outside SWMMVis
     _swmmvis = None
 
 
+@dataclass(frozen=True)
+class ParticipantConfig:
+    """A participant run configuration, as its driver's ``participant(config)`` receives it."""
+
+    name: str
+    interval: float
+    parameters: dict = field(default_factory=dict)
+    workspace: str = ""
+
+
 class ParticipantRun:
     """The run calling a participant. Valid only during the call."""
 
-    def __init__(self, solver, operation, parameters):
+    def __init__(self, solver, operation, parameters, attachment=""):
         self.solver = solver  #: The run's engine, borrowed (openswmm.engine.Solver).
         self.operation = operation  #: The run's operation id (text).
         self.parameters = parameters  #: The attachment's parameters (dict).
         self.seconds = 0.0  #: Simulated seconds since the run's start.
         self.dt = 0.0  #: The step's length in seconds; 0 outside a step.
+        self._attachment = attachment
 
-    @staticmethod
-    def log(text):
-        """Write a line to SWMMVis Automation's Output."""
-        _swmmvis.write(f"{text}\n")
+    def log(self, text):
+        """Write a line to the run's History record, or to Output when it has none."""
+        _swmmvis.call("Participants.log", json.dumps(
+            {"id": self._attachment, "operation": self.operation, "text": str(text)}))
 
 
 class Attachment:
@@ -102,7 +120,20 @@ def attach(participant, *, interval=0.0, parameters=None):
         raise HostError(text)
     reply = json.loads(text)["result"]
     attachment = Attachment(reply["id"], reply["model"], participant)
+    adapter._id = attachment.id
     _attachments[attachment.id] = attachment
+    return attachment
+
+
+def _attach_configuration(driver, name, interval, parameters, tool, workspace):
+    """Attach a participant run configuration; SWMMVis calls this on the GUI thread."""
+    namespace = runpy.run_path(driver, run_name="__swmmvis_participant__")
+    factory = namespace.get("participant")
+    if not callable(factory):
+        raise HostError(f"{driver} defines no participant(config) function")
+    config = ParticipantConfig(name, float(interval), json.loads(parameters), workspace)
+    attachment = attach(factory(config), interval=config.interval, parameters=config.parameters)
+    call("Participants.configure", id=attachment.id, name=name, tool=tool)
     return attachment
 
 
@@ -131,6 +162,7 @@ class _Adapter:
         self._participant = participant
         self._parameters = parameters
         self._run = None
+        self._id = ""
 
     def _call(self, method, engine, seconds, dt, operation, outcome):
         """Call the participant's method; return None, or why prepare refused the run."""
@@ -147,7 +179,8 @@ class _Adapter:
         if method == "prepare":
             from openswmm.engine import Solver
 
-            self._run = ParticipantRun(Solver.from_handle(engine), operation, self._parameters)
+            self._run = ParticipantRun(Solver.from_handle(engine), operation, self._parameters,
+                                       self._id)
             function = getattr(self._participant, "prepare", None)
             if function is not None and function(self._run) is False:
                 self._close()

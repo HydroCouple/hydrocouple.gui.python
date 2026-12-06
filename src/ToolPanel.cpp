@@ -8,6 +8,7 @@
  */
 #include "ToolPanel.hpp"
 #include "EditorController.hpp"
+#include "Participants.hpp"
 #include "RunController.hpp"
 #include "ToolCatalog.hpp"
 
@@ -458,6 +459,24 @@ void ToolPanel::run()
     }
     if (const auto why = problem(); !why.isEmpty()) {
         mStatus->setText(why);
+        return;
+    }
+    if (tool["kind"] == "participant") {
+        // Attach to the active model, or detach.
+        const auto configuration = tool["configuration"].toMap();
+        const auto toolId = configuration["tool"].toString();
+        const auto model = mParticipants ? mParticipants->attachedModel(toolId) : QString();
+        QString why = tr("Run participants are unavailable.");
+        if (!model.isEmpty()) {
+            mParticipants->detachConfiguration(toolId);
+            mStatus->setText(tr("Detached from %1.").arg(model));
+        } else if (mParticipants && mParticipants->attachConfiguration(configuration, &why)) {
+            mStatus->setText(tr("Attached to %1: it takes part in each run you start. History "
+                                "has a record of each run.")
+                                 .arg(mParticipants->attachedModel(toolId)));
+        } else {
+            mStatus->setText(why);
+        }
         return;
     }
     QString session;

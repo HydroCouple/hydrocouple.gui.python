@@ -252,13 +252,42 @@ void ToolCatalog::updateCouplings()
         for (const auto &value : mWorkspaces->runConfigurations(folder)) {
             const auto configuration = value.toMap();
             const auto id = configuration["tool"].toString();
-            if (configuration["kind"].toString() != "coupling" || wanted.contains(id))
+            const auto kind = configuration["kind"].toString();
+            if ((kind != "coupling" && kind != "participant") || wanted.contains(id))
                 continue;
+            const auto driver = configuration["script"].toString();
+            if (kind == "participant") {
+                const auto interval = configuration["interval"].toDouble();
+                wanted.insert(
+                    id,
+                    QVariantMap{
+                        {"id", id},
+                        {"kind", "participant"},
+                        {"title", configuration["name"]},
+                        {"description",
+                         (interval > 0 ? tr("Takes part in every run of the active model, every %1 "
+                                            "simulated s; driver %2.")
+                                             .arg(interval)
+                                       : tr("Takes part in every step of the active model's runs; "
+                                            "driver %2."))
+                             .arg(QFileInfo(driver).fileName())},
+                        {"toolset", QStringList()},
+                        {"tags", QStringList{"coupling", "participant"}},
+                        {"parameters", QVariantList()},
+                        {"file", driver},
+                        {"line", 1},
+                        {"function", QString()},
+                        {"isolated", false},
+                        {"workspace", folder},
+                        {"source", "participant"},
+                        {"sourceTitle", tr("Participants")},
+                        {"configuration", configuration}});
+                continue;
+            }
             QStringList roles;
             const auto models = configuration["models"].toMap();
             for (auto it = models.cbegin(); it != models.cend(); ++it)
                 roles << tr("%1 (%2)").arg(it.key(), QFileInfo(it.value().toString()).fileName());
-            const auto driver = configuration["script"].toString();
             wanted.insert(id,
                           QVariantMap{{"id", id},
                                       {"kind", "coupling"},
@@ -282,7 +311,7 @@ void ToolCatalog::updateCouplings()
     }
     bool any = false;
     for (const auto &id : mTools.keys())
-        if (mTools[id].tool["kind"] == "coupling" &&
+        if ((mTools[id].tool["kind"] == "coupling" || mTools[id].tool["kind"] == "participant") &&
             (!wanted.contains(id) || mTools[id].tool != wanted[id])) {
             unregisterTool(id);
             any = true;
@@ -522,6 +551,8 @@ void ToolCatalog::registerTool(const QString &folder, const QVariantMap &tool)
     QList<ToolsetSpec> toolsets;
     if (tool["kind"] == "coupling")
         toolsets = {{"coupling", tr("Coupling")}};
+    else if (tool["kind"] == "participant")
+        toolsets = {{"participants", tr("Participants")}};
     else
         toolsets = {{mSources[folder].slug, mSources[folder].title}};
     for (const auto &name : tool["toolset"].toStringList()) {

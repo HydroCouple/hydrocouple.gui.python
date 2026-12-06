@@ -88,6 +88,11 @@
  *   a raising participant fails the run with its Python error; a call to the application from the
  *   run thread is refused; a detach mid-run returns within 2 s with no call after it; and the step
  *   loop's time with and without an idle participant, alternating runs of a 21,601-step variant.
+ * - `participant-dock` (2k mode B): a trusted folder's "Inflow" participant configuration is
+ *   listed under Python tools › Participants; the Workspace dock's button reads Attach, attaches
+ *   it, and a run gets one Succeeded History record with the participant's log line and a ledger
+ *   within 1e-6; Detach stops the records; attached again, closing the model ends it; Attach with
+ *   no model shows the refusal in the dock.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -235,7 +240,7 @@ public:
             scenario == "tools-run" || scenario == "tools-compose" ||
             scenario == "tools-compose-reopen" || scenario == "coupling" ||
             scenario == "coupling-templates" || scenario == "close-guard" ||
-            scenario == "participant") {
+            scenario == "participant" || scenario == "participant-dock") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -432,6 +437,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveCloseGuard);
             else if (mReport["scenario"] == "participant")
                 QTimer::singleShot(500, this, &AutomationDriver::driveParticipant);
+            else if (mReport["scenario"] == "participant-dock")
+                QTimer::singleShot(500, this, &AutomationDriver::driveParticipantDock);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -3390,6 +3397,180 @@ private:
         return closed;
     }
 
+    /** @brief The number of History entries of toolId. */
+    static int historyCount(const QString &toolId)
+    {
+        int count = 0;
+        auto *panel = history();
+        auto *selector = panel ? panel->findChild<QComboBox *>("toolRunSelector") : nullptr;
+        for (int i = 0; selector && i < selector->count(); ++i)
+            count += selector->itemText(i).contains(" · " + toolId + " · ") ? 1 : 0;
+        return count;
+    }
+    /** @brief 2k mode B: a participant run configuration from the Workspace dock (2k.B2). */
+    void driveParticipantDock()
+    {
+        QJsonObject checks;
+        auto *workspaces = pluginObject("workspaces");
+        auto *runs = pluginObject("runs");
+        auto *modelRuns = qobject_cast<IModelRuns *>(mHost->lifetime());
+        auto *choice = pluginWidget<QComboBox>("workspace.choice");
+        auto *configurations = pluginWidget<QAbstractItemView>("workspace.runs");
+        auto *button = pluginWidget<QAbstractButton>("workspace.runs.run");
+        auto *status = pluginWidget<QLabel>("workspace.runs.status");
+        checks["found"] = workspaces && runs && modelRuns && mActivity && choice &&
+                          configurations && button && status;
+        if (!checks["found"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto tests = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"));
+        const auto folder = run.filePath("dock");
+        const auto results = run.filePath("dock-results.json");
+        const QString toolId = "py.participant.dock.inflow";
+        QDir().mkpath(folder);
+        QJsonObject setup;
+        setup["driver"] =
+            QFile::copy(tests.filePath("participants/inflow_driver.py"), folder + "/inflow.py");
+        writeText(
+            folder + "/swmmvis-workspace.json",
+            QJsonDocument(
+                QJsonObject{{"name", "Dock"},
+                            {"runs", QJsonArray{QJsonObject{
+                                         {"name", "Inflow"},
+                                         {"kind", "participant"},
+                                         {"driver", "inflow.py"},
+                                         {"interval", 0},
+                                         {"parameters", QJsonObject{{"flow", 0.1},
+                                                                    {"node", "J1"},
+                                                                    {"results", results}}}}}}})
+                .toJson());
+        invoke<bool>(workspaces, "addFolder", folder);
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, folder);
+        setup["listed"] = waitFor([&] { return !toolboxPath("Inflow").isEmpty(); }, 30000);
+        setup["path"] = QJsonArray::fromStringList(toolboxPath("Inflow"));
+        setup["underParticipants"] =
+            toolboxPath("Inflow") == QStringList{"Python tools", "Participants", "Inflow"};
+        choice->setCurrentIndex(choice->findData(folder));
+        QCoreApplication::processEvents();
+        for (int row = 0; row < configurations->model()->rowCount(); ++row)
+            if (configurations->model()->index(row, 0).data().toString() == "Inflow")
+                configurations->setCurrentIndex(configurations->model()->index(row, 0));
+        QCoreApplication::processEvents();
+        setup["buttonReadsAttach"] = button->text() == "Attach";
+        mReport["setup"] = setup;
+        checks["setup"] = allTrue(setup);
+
+        auto finished = std::make_shared<QHash<QUuid, ProcessState>>();
+        auto *observer = new QObject(this);
+        mActivity->observeActivity(observer, {{ActivityEventKind::OperationFinished}, {}, {}},
+                                   [finished](const ActivityEvent &event) {
+                                       finished->insert(event.process.operationId, event.process);
+                                   });
+        const auto runModel = [&](const QString &label) {
+            const auto session = readySession();
+            RunRequest request;
+            request.sessionId = session.sessionId;
+            request.loadGeneration = session.loadGeneration;
+            request.outputDirectory = run.filePath("dock-runs/" + label);
+            request.label = label;
+            request.overwriteOutputs = true;
+            request.interactive = false;
+            request.attachResults = false;
+            QString error;
+            const auto id = modelRuns->startRun(request, &error);
+            waitFor([&] { return id.isNull() || finished->contains(id); }, 120000);
+            waitFor([] { return false; }, 300); // queued History posts land
+            return finished->value(id);
+        };
+
+        // Attach from the dock, run, and read History and the ledger.
+        QJsonObject attached;
+        button->click();
+        attached["buttonReadsDetach"] = waitFor([&] { return button->text() == "Detach"; }, 10000);
+        attached["statusAfterAttach"] = status->text();
+        attached["buttonText"] = button->text();
+        attached["tooltipNamesTheModel"] = button->toolTip().contains("weir_model");
+        const int before = historyCount(toolId);
+        const auto state = runModel("attached");
+        const auto record = historyRecord(toolId);
+        const auto ledger = readJson(results);
+        const double predicted = 0.1 * ledger["seconds"].toDouble();
+        attached["runSucceeded"] = state.phase == ProcessPhase::Succeeded;
+        attached["oneNewRecord"] = historyCount(toolId) == before + 1;
+        attached["record"] = record;
+        // History shows a Succeeded outcome as "Completed".
+        attached["recordSucceeded"] = record["status"].toString() == "Completed";
+        attached["recordHasTheLog"] =
+            record["messages"].toString().contains("Adding 0.1 m3/s at J1.");
+        attached["ledgerWithin1e-6"] =
+            predicted > 0 &&
+            std::abs(ledger["forcedM3"].toDouble() - predicted) / predicted <= 1e-6;
+        mReport["attached"] = attached;
+        checks["attached"] = allTrue(attached);
+
+        // Detach: the button reads Attach again, and a run adds no record.
+        QJsonObject detached;
+        button->click();
+        detached["buttonReadsAttach"] = waitFor([&] { return button->text() == "Attach"; }, 10000);
+        detached["statusAfterDetach"] = status->text();
+        const int count = historyCount(toolId);
+        const auto plain = runModel("detached");
+        detached["runSucceeded"] = plain.phase == ProcessPhase::Succeeded;
+        detached["noNewRecord"] = historyCount(toolId) == count;
+        mReport["detached"] = detached;
+        checks["detached"] = allTrue(detached);
+
+        // Attached again, then the model's window closed: the attachment ends.
+        QJsonObject closed;
+        button->click();
+        closed["attachedAgain"] = waitFor([&] { return button->text() == "Detach"; }, 10000);
+        auto *mdi = mHost->ui()->mainWindow()->findChild<QMdiArea *>();
+        closed["windowFound"] = mdi && mdi->activeSubWindow();
+        // A question on close (unsaved changes) is answered No, as a user keeping the file would.
+        QStringList dialogs;
+        QTimer dismiss;
+        dismiss.setInterval(20);
+        connect(&dismiss, &QTimer::timeout, this, [&dialogs] {
+            for (auto *widget : QApplication::topLevelWidgets())
+                if (auto *box = qobject_cast<QMessageBox *>(widget); box && box->isVisible()) {
+                    dialogs << box->text();
+                    if (auto *no = box->button(QMessageBox::No))
+                        no->click();
+                    else if (auto *discard = box->button(QMessageBox::Discard))
+                        discard->click();
+                    else
+                        box->reject();
+                }
+        });
+        dismiss.start();
+        if (mdi && mdi->activeSubWindow())
+            mdi->activeSubWindow()->close();
+        closed["modelClosed"] = waitFor([&] { return mHost->activeInstance() == nullptr; }, 30000);
+        closed["buttonReadsAttach"] = waitFor([&] { return button->text() == "Attach"; }, 30000);
+        dismiss.stop();
+        closed["dialogs"] = QJsonArray::fromStringList(dialogs);
+        mReport["closed"] = closed;
+        checks["closed"] = allTrue(closed);
+
+        // Attach with no model: the refusal is shown, and nothing is attached.
+        QJsonObject refused;
+        button->click();
+        QCoreApplication::processEvents();
+        refused["status"] = status->text();
+        refused["refusalShown"] = status->text().contains("Open a model first");
+        refused["buttonStillReadsAttach"] = button->text() == "Attach";
+        mReport["refused"] = refused;
+        checks["refused"] = allTrue(refused);
+
+        delete observer;
+        mReport["output"] = output();
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
+    }
     /** @brief 2k mode B: Python participants in the application's own runs (2k.B1). */
     void driveParticipant()
     {

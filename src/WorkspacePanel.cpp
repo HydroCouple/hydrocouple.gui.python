@@ -10,6 +10,7 @@
 #include "EditorController.hpp"
 #include "EnvironmentController.hpp"
 #include "EnvironmentModel.hpp"
+#include "Participants.hpp"
 #include "PythonSession.hpp"
 #include "RunController.hpp"
 #include "WorkspaceModel.hpp"
@@ -135,6 +136,10 @@ WorkspacePanel::WorkspacePanel(WorkspaceModel *workspaces, EnvironmentController
     mRun->setObjectName(name + ".runs.run");
     mRun->setToolTip(text("Run the selected run configuration"));
     layout->addWidget(mRun, 0, Qt::AlignRight);
+    mRunStatus = new QLabel;
+    mRunStatus->setObjectName(name + ".runs.status");
+    mRunStatus->setWordWrap(true);
+    layout->addWidget(mRunStatus);
 
     // The combo box picks a row of its own on a reset; choose the kept folder again after it.
     connect(workspaces, &QAbstractItemModel::modelAboutToBeReset, this,
@@ -199,7 +204,24 @@ WorkspacePanel::WorkspacePanel(WorkspaceModel *workspaces, EnvironmentController
         if (!item)
             return;
         const auto configuration = item->data(Qt::UserRole).toMap();
-        if (configuration["kind"] == "coupling")
+        if (configuration["kind"] == "participant") {
+            if (!mParticipants)
+                return;
+            const auto tool = configuration["tool"].toString();
+            const auto model = mParticipants->attachedModel(tool);
+            QString why;
+            if (!model.isEmpty()) {
+                mParticipants->detachConfiguration(tool);
+                mRunStatus->setText(text("Detached from %1.").arg(model));
+            } else if (mParticipants->attachConfiguration(configuration, &why)) {
+                mRunStatus->setText(text("Attached to %1: it takes part in each run you start.")
+                                        .arg(mParticipants->attachedModel(tool)));
+            } else {
+                mRunStatus->setText(why);
+                mSession->writeLine("error", why);
+            }
+            showRunButton();
+        } else if (configuration["kind"] == "coupling")
             mRuns->startCoupling(configuration, nullptr);
         else
             mRuns->start(configuration["script"].toString(), configuration["mode"].toString(),
@@ -209,6 +231,7 @@ WorkspacePanel::WorkspacePanel(WorkspaceModel *workspaces, EnvironmentController
     connect(mConfigurations, &QListWidget::itemActivated, this, runConfiguration);
     connect(mConfigurations, &QListWidget::currentRowChanged, this,
             &WorkspacePanel::showEnvironment);
+    connect(mConfigurations, &QListWidget::currentRowChanged, this, &WorkspacePanel::showRunButton);
 
     mFolder = mChoice->currentData().toString();
     showWorkspace();
@@ -247,6 +270,10 @@ void WorkspacePanel::showWorkspace()
     if (exists)
         mTree->setRootIndex(mFiles->setRootPath(folder));
 
+    // Keep the selected configuration across a rebuild (the model refreshes, for example when a
+    // participant attaches), so its button keeps reading Attach or Detach.
+    const auto selected =
+        mConfigurations->currentItem() ? mConfigurations->currentItem()->text() : QString();
     mConfigurations->clear();
     for (const auto &value : mWorkspaces->runConfigurations(folder)) {
         const auto configuration = value.toMap();
@@ -265,7 +292,13 @@ void WorkspacePanel::showWorkspace()
                       .arg(command.first(), configuration["mode"].toString())
                       .arg(configuration["interval"].toDouble())
                       .arg(models.join("\n"))
+            : configuration["kind"] == "participant"
+                ? text("Run participant: %1, every %2 simulated s (0: every step)")
+                      .arg(command.first())
+                      .arg(configuration["interval"].toDouble())
                 : text("%1 (%2)").arg(command.join(' '), configuration["mode"].toString()));
+        if (item->text() == selected)
+            mConfigurations->setCurrentItem(item);
     }
     showEnvironment();
 }
@@ -310,6 +343,33 @@ void WorkspacePanel::showEnvironment()
                       QFileInfo::exists(QDir(folder).filePath("requirements.txt")));
     mRun->setEnabled(trusted && mRuns && mRuns->state() == "idle" &&
                      mConfigurations->currentItem());
+    showRunButton();
+}
+
+void WorkspacePanel::setParticipants(Participants *participants)
+{
+    mParticipants = participants;
+    if (participants)
+        connect(participants, &Participants::changed, this, &WorkspacePanel::showRunButton);
+    showRunButton();
+}
+
+void WorkspacePanel::showRunButton()
+{
+    auto *item = mConfigurations->currentItem();
+    const auto configuration = item ? item->data(Qt::UserRole).toMap() : QVariantMap();
+    if (configuration["kind"] != "participant") {
+        mRun->setText(text("Run"));
+        mRun->setToolTip(text("Run the selected run configuration"));
+        return;
+    }
+    const auto model =
+        mParticipants ? mParticipants->attachedModel(configuration["tool"].toString()) : QString();
+    mRun->setText(model.isEmpty() ? text("Attach") : text("Detach"));
+    mRun->setToolTip(model.isEmpty()
+                         ? text("Attach it to the active model: it takes part in each run you "
+                                "start")
+                         : text("Attached to %1; Detach stops calling it").arg(model));
 }
 
 WorkspacePanelFactory::WorkspacePanelFactory(WorkspaceModel *workspaces,
@@ -338,8 +398,10 @@ Qt::DockWidgetArea WorkspacePanelFactory::defaultArea() const
 
 QWidget *WorkspacePanelFactory::create(ExtensionHost *)
 {
-    return mWorkspaces && mController && mRuns && mSession && mEditor
-               ? new WorkspacePanel(mWorkspaces, mController, mRuns, mSession, mEditor, mName)
-               : nullptr;
+    if (!mWorkspaces || !mController || !mRuns || !mSession || !mEditor)
+        return nullptr;
+    auto *panel = new WorkspacePanel(mWorkspaces, mController, mRuns, mSession, mEditor, mName);
+    panel->setParticipants(mParticipants);
+    return panel;
 }
 }

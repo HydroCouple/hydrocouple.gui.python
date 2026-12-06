@@ -230,9 +230,12 @@ public:
         language->setObjectName("ext." + info().id + ".language");
         auto *editor = new EditorController(host, documents, runs, workspaces, mSession, console,
                                             language, "ext." + info().id, host->lifetime());
-        tools->setPanelFactory([tools, runs, editor, host,
+        mParticipants->setServices(workspaces, mSession);
+        tools->setPanelFactory([tools, runs, editor, host, participants = mParticipants.data(),
                                 prefix = "ext." + info().id](const QString &id) -> QWidget * {
-            return new ToolPanel(id, tools, runs, editor, host, prefix);
+            auto *panel = new ToolPanel(id, tools, runs, editor, host, prefix);
+            panel->setParticipants(participants);
+            return panel;
         });
         // Unsaved script text is never lost to a close without asking (G-0017).
         editor->installCloseGuard(host->ui()->mainWindow());
@@ -318,6 +321,7 @@ public:
         }
         mWorkspaceFactory = std::make_unique<WorkspacePanelFactory>(
             workspaces, environmentJobs, runs, mSession, editor, "ext." + info().id + ".workspace");
+        mWorkspaceFactory->setParticipants(mParticipants);
         if (!host->ui()->registerDockPanelFactory(mWorkspaceFactory.get())) {
             if (error)
                 *error = tr("The Workspace dock could not be registered.");

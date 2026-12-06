@@ -4,8 +4,10 @@
  * @details One model for every view of workspaces (the Workspace dock now, the editor later).
  * A workspace is a folder. Its optional `swmmvis-workspace.json` gives a `name`, an `environment`
  * and run configurations (`runs`): a script's (`name`, `script` relative to the folder, `mode`,
- * `arguments`), or a coupling run's (`"kind": "coupling"`, `name`, `driver`, `models` mapping
- * roles to `.inp` files, `interval` in seconds, `parameters`, `mode`, isolated by default).
+ * `arguments`), a coupling run's (`"kind": "coupling"`, `name`, `driver`, `models` mapping
+ * roles to `.inp` files, `interval` in seconds, `parameters`, `mode`, isolated by default), or a
+ * run participant's (`"kind": "participant"`, `name`, `driver` defining `participant(config)`,
+ * `interval` in simulated seconds, 0 by default, `parameters`).
  * Kinds:
  * - `project`: one per open project, `<project directory>/scripts` unless the project's data for
  *   this plugin names another `folder`. Its environment binding is in the same data
@@ -84,10 +86,12 @@ public:
     Q_INVOKABLE void distrust(const QString &folder);
     /** @brief The innermost workspace holding path; empty when none does. */
     Q_INVOKABLE QString workspaceOf(const QString &path) const;
-    /** @brief A workspace's run configurations: maps of `name`, `kind` (`script` or `coupling`),
-     * `script` (absolute; a coupling run's driver), `mode` and `arguments`; a coupling run's also
-     * have `models` (role → absolute `.inp`), `interval`, `parameters`, `workspace` and `tool`, its
-     * Analysis Toolbox id `py.coupling.<workspace slug>.<name slug>`. */
+    /** @brief A workspace's run configurations: maps of `name`, `kind` (`script`, `coupling` or
+     * `participant`), `script` (absolute; a coupling run's or participant's driver), `mode` and
+     * `arguments`; a coupling run's also have `models` (role → absolute `.inp`), `interval`,
+     * `parameters`, `workspace` and `tool`, its Analysis Toolbox id
+     * `py.coupling.<workspace slug>.<name slug>`; a participant's have `interval`, `parameters`,
+     * `workspace` and `tool` (`py.participant.<workspace slug>.<name slug>`). */
     Q_INVOKABLE QVariantList runConfigurations(const QString &folder) const;
     /** @brief Add an existing folder as a workspace. @return False if it is missing or listed. */
     Q_INVOKABLE bool addFolder(const QString &folder);
