@@ -41,6 +41,7 @@ class ISessionEvents;
 namespace SwmmvisAutomation
 {
 class Participants;
+class PythonExtensions;
 /** @brief Dispatches Python's calls to the SDK; lives on the GUI thread. */
 class HostApi final : public QObject
 {
@@ -75,9 +76,12 @@ public:
     /** @brief The attached run participants, for `Participants.detach`. @param[in] participants
      * Borrowed; outlives the calls. */
     void setParticipants(Participants *participants) { mParticipants = participants; }
+    /** @brief The Python extensions, for `Ui.status`. @param[in] extensions Borrowed. */
+    void setExtensions(PythonExtensions *extensions) { mExtensions = extensions; }
 
 private:
     Participants *mParticipants = nullptr; ///< Borrowed; may be null.
+    PythonExtensions *mExtensions = nullptr; ///< Borrowed; may be null.
     struct Scope;
     int answer(const QString &method, const QByteArray &arguments, QByteArray *reply);
     QJsonValue dispatch(const QString &method, const QJsonObject &arguments);

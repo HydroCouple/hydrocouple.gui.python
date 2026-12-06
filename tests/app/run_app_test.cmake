@@ -9,6 +9,8 @@
 # opened and scenario <SCENARIO>-reopen; its files are prefixed reopen- and its report must say ok.
 # The application clears a test run's settings at each start, so the second launch loads the driver
 # before the plugin: the driver puts back the plugin's settings the first launch ended with.
+# REOPEN2, with REOPEN, starts a third launch the same way (scenario <SCENARIO>-reopen2, files
+# prefixed reopen2-), for checks that need a second restart.
 # @author Caleb Buahin <caleb.buahin@gmail.com>
 # @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -113,5 +115,11 @@ if(REOPEN)
     _launch("reopen-" "${SCENARIO}-reopen" "SWMMVIS_OPEN_ON_STARTUP=${_run}/${REOPEN}"
         "${DRIVER_DIR}${_separator}${PLUGIN_DIR}")
     _check_runtime("-reopen")
+endif()
+# A third launch, after the reopen, for checks that need a second restart.
+if(REOPEN AND REOPEN2)
+    _launch("reopen2-" "${SCENARIO}-reopen2" "SWMMVIS_OPEN_ON_STARTUP=${_run}/${REOPEN2}"
+        "${DRIVER_DIR}${_separator}${PLUGIN_DIR}")
+    _check_runtime("-reopen2")
 endif()
 message(STATUS "SWMMVis Automation in-application checks passed. Evidence: ${_run}")

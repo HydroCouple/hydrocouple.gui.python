@@ -99,6 +99,12 @@
  *   SWMMVis's own Qt 6.9.3 (one QtCore, all Qt frameworks the app's); QApplication.instance() is
  *   SWMMVis's; `import PyQt6` is refused; a Python dock and label are found from C++, and a C++
  *   triggered action runs the Python slot.
+ * - `extensions` (2d.2, three launches): launch 1 makes an environment holding the demo
+ *   extensions (tests/data/extensions) the default; `extensions-reopen` finds "demo" loaded at
+ *   start (ribbon tab, action running Python, a dock following the selection, its page in
+ *   Preferences) and "broken" reported, both listed in the Plugins dialog, and unchecks both on
+ *   the plugin's Python extensions page; `extensions-reopen2` finds neither loaded, none of their
+ *   contributions, and Python not started.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -106,6 +112,11 @@
  * first saves the group it ends with to `<run>/settings-for-reopen.ini`;
  * `workspaces-reopen`, loaded before the plugin, puts it back before the plugin reads it, as a
  * restart with the user's own settings would.
+ * - `ui-capture`: images of the Automation UI for design review (`<run>/ui-main.png`,
+ *   `<run>/ui-preferences.png`) with the plugin's docks shown, a script open and the Automation
+ *   tab chosen; the report lists the docks, tab bars and Preferences pages it found.
+ * - `hold`: restores `<run>/settings-for-reopen.ini` before the plugin loads and does nothing
+ *   else, so a person can try the application with the settings a scenario left (demos).
  * Only the installed SDK and Qt are used.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
@@ -139,7 +150,11 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDateTimeEdit>
+#include <QDialogButtonBox>
+#include <QListWidget>
+#include <QToolBar>
 #include <QDockWidget>
+#include <QTabBar>
 #include <QDoubleSpinBox>
 #include <QSpinBox>
 #include <QTableWidget>
@@ -149,6 +164,7 @@
 #include <QTreeView>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
+#include <QMainWindow>
 #include <QMdiArea>
 #include <QMessageBox>
 #include <QNetworkProxy>
@@ -232,7 +248,7 @@ public:
         settings.beginGroup("extensions/" + pluginId);
         for (const auto &key : settings.allKeys())
             mSettingsBefore.insert(key, settings.value(key));
-        if (scenario.endsWith("-reopen")) {
+        if (scenario.endsWith("-reopen") || scenario.endsWith("-reopen2") || scenario == "hold") {
             // The plugin's settings as launch 1 ended, before the plugin loads and reads them.
             QSettings saved(settingsFile(), QSettings::IniFormat);
             mSettingsCarried = saved.value("saved").toBool() && !findAction();
@@ -247,13 +263,18 @@ public:
             scenario == "tools-run" || scenario == "tools-compose" ||
             scenario == "tools-compose-reopen" || scenario == "coupling" ||
             scenario == "coupling-templates" || scenario == "close-guard" ||
-            scenario == "participant" || scenario == "participant-dock" || scenario == "pyside") {
+            scenario == "participant" || scenario == "participant-dock" || scenario == "pyside" ||
+            scenario == "extensions" || scenario == "extensions-reopen" ||
+            scenario == "extensions-reopen2" || scenario == "ui-capture") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
             waitForModel();
             return true;
         }
+        // `hold`: only the settings above, for a person to try the application with them.
+        if (scenario == "hold")
+            return true;
         // The plugin may load after this driver; wait for the event loop.
         QTimer::singleShot(1000, this, &AutomationDriver::drive);
         return true;
@@ -371,7 +392,8 @@ private:
                 left[key] = QJsonValue::fromVariant(settings.value(key));
         mReport["settingsLeftByTest"] = left;
         if (ok && (mReport["scenario"] == "workspaces" || mReport["scenario"] == "editor" ||
-                   mReport["scenario"] == "tools-compose")) {
+                   mReport["scenario"] == "tools-compose" || mReport["scenario"] == "extensions" ||
+                   mReport["scenario"] == "extensions-reopen")) {
             // What the next start of the application would find; workspaces-reopen reads it.
             QSettings saved(settingsFile(), QSettings::IniFormat);
             saved.clear();
@@ -448,6 +470,14 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveParticipantDock);
             else if (mReport["scenario"] == "pyside")
                 QTimer::singleShot(500, this, &AutomationDriver::drivePyside);
+            else if (mReport["scenario"] == "extensions")
+                QTimer::singleShot(500, this, &AutomationDriver::driveExtensions);
+            else if (mReport["scenario"] == "ui-capture")
+                QTimer::singleShot(500, this, &AutomationDriver::driveUiCapture);
+            else if (mReport["scenario"] == "extensions-reopen")
+                QTimer::singleShot(500, this, &AutomationDriver::driveExtensionsReopen);
+            else if (mReport["scenario"] == "extensions-reopen2")
+                QTimer::singleShot(500, this, &AutomationDriver::driveExtensionsReopen2);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -3406,6 +3436,283 @@ private:
         return closed;
     }
 
+    /** @brief Images of the Automation UI for design review: the main window with the plugin's
+     * docks, a script open and the Automation tab chosen, and Preferences ▸ Python. */
+    void driveUiCapture()
+    {
+        trustProjectScripts();
+        QJsonObject checks;
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto tests = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"));
+        QDir().mkpath(run.filePath("scripts/tools"));
+        const auto script = run.filePath("scripts/raise_weirs.py");
+        writeText(script, "from swmmvis import app\n\ninst = app.active_instance()\n\n"
+                          "# %% Raise the selected weir crests\n"
+                          "with inst.native_edit(\"Raise weir crests\") as s:\n"
+                          "    for name in inst.selection.links:\n"
+                          "        s.links[name].weir.crest_height = 1.2\n\n"
+                          "# %% Run and read the peak\n"
+                          "run = inst.run(interactive=False)\nrun.wait()\n");
+        QFile::copy(tests.filePath("tools/run_tools.py"),
+                    run.filePath("scripts/tools/run_tools.py"));
+        auto *main = mHost->ui()->mainWindow();
+        auto *window = qobject_cast<QMainWindow *>(main);
+        main->showNormal();
+        main->resize(1440, 960);
+        QJsonArray docks;
+        for (auto *dock : main->findChildren<QDockWidget *>()) {
+            docks.append(QJsonObject{{"name", dock->objectName()},
+                                     {"title", dock->windowTitle()},
+                                     {"visible", dock->isVisible()},
+                                     {"area", window ? int(window->dockWidgetArea(dock)) : -1}});
+            const auto title = dock->windowTitle();
+            if (title == "Workspace" || title == "Python Console" ||
+                title.startsWith("Analysis Toolbox"))
+                dock->show();
+        }
+        mReport["docks"] = docks;
+        auto *editor = pluginObject("editor");
+        checks["scriptOpened"] = invoke<bool>(editor, "open", script, 9, 0);
+        QJsonArray ribbonTabs;
+        for (auto *bar : main->findChildren<QTabBar *>())
+            for (int i = 0; i < bar->count(); ++i) {
+                ribbonTabs.append(bar->tabText(i));
+                if (bar->tabText(i) == "Automation")
+                    bar->setCurrentIndex(i);
+            }
+        mReport["tabBars"] = ribbonTabs;
+        waitFor([] { return false; }, 1500);
+        const auto mainImage = run.filePath("ui-main.png");
+        checks["mainCaptured"] = main->grab().save(mainImage);
+        // Preferences, on the plugin's Python page.
+        bool captured = false;
+        auto *reader = new QTimer(this);
+        connect(reader, &QTimer::timeout, this, [&]() {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->objectName() != "PreferencesDialog")
+                return;
+            reader->stop();
+            QJsonArray pages;
+            for (auto *list : dialog->findChildren<QListWidget *>())
+                for (int row = 0; row < list->count(); ++row) {
+                    pages.append(list->item(row)->text());
+                    if (list->item(row)->text().endsWith("Python"))
+                        list->setCurrentRow(row);
+                }
+            for (auto *tree : dialog->findChildren<QTreeWidget *>())
+                for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+                    pages.append((*it)->text(0));
+                    if ((*it)->text(0).endsWith("Python"))
+                        tree->setCurrentItem(*it);
+                }
+            mReport["preferencesPages"] = pages;
+            dialog->resize(880, 700);
+            QCoreApplication::processEvents();
+            captured = dialog->grab().save(run.filePath("ui-preferences.png"));
+            dialog->reject();
+        });
+        reader->start(200);
+        if (auto *settings = main->findChild<QAction *>("actionSettings"))
+            settings->trigger();
+        reader->stop();
+        reader->deleteLater();
+        checks["preferencesCaptured"] = captured;
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
+    }
+    /** @brief 2d.2 launch 1: an environment holding the demo extensions becomes the default. */
+    void driveExtensions()
+    {
+        QJsonObject checks;
+        QJsonArray commands;
+        auto *model = pluginObject("environments");
+        auto *controller = pluginObject("environments.controller");
+        auto *extensions = pluginObject("extensions");
+        checks["found"] = model && controller && extensions;
+        if (!checks["found"].toBool()) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto scripts = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"));
+        const auto env = run.filePath("envs/ext");
+        bool started = false;
+        QMetaObject::invokeMethod(controller, "create", Qt::DirectConnection,
+                                  Q_RETURN_ARG(bool, started), Q_ARG(QString, "ext"),
+                                  Q_ARG(QString, env));
+        const auto status = [model] {
+            QString value;
+            QMetaObject::invokeMethod(model, "status", Qt::DirectConnection,
+                                      Q_RETURN_ARG(QString, value), Q_ARG(QString, "ext"));
+            return value;
+        };
+        checks["created"] =
+            started &&
+            waitFor([&] { return !controller->property("busy").toBool() && status() == "Ready"; },
+                    180000);
+        // Nothing is discovered at this start: the environment did not exist yet.
+        checks["noneDiscoveredYet"] = invoke<QStringList>(extensions, "names").isEmpty();
+        const auto python = env + "/bin/python3";
+        const auto wheels = run.filePath("wheels");
+        QProcess maker;
+        maker.start(python, {"-I", "-B", scripts.filePath("../python/dummy_wheels.py"),
+                             "--extension-package", wheels});
+        maker.waitForFinished(60000);
+        const auto wheel = QString::fromUtf8(maker.readAllStandardOutput()).trimmed();
+        checks["wheelMade"] = QFileInfo(wheel).isFile();
+        auto bypass = QProcessEnvironment::systemEnvironment();
+        bypass.insert("PIP_CONFIG_FILE", "/dev/null");
+        checks["installed"] = runProgram(python,
+                                         {"-I", "-B", "-m", "pip", "install", "--no-index",
+                                          "--no-deps", "--disable-pip-version-check", wheel},
+                                         &commands, bypass) == 0;
+        QMetaObject::invokeMethod(model, "setDefaultEnvironment", Qt::DirectConnection,
+                                  Q_ARG(QString, "ext"));
+        mReport["commands"] = commands;
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
+    }
+    /** @brief 2d.2 launch 2: the demo extension loaded at start; the broken one is reported.
+     * Both are then disabled through the plugin's Python extensions page. */
+    void driveExtensionsReopen()
+    {
+        QJsonObject checks;
+        checks["settingsCarried"] = mSettingsCarried;
+        auto *extensions = pluginObject("extensions");
+        checks["found"] = extensions != nullptr;
+        if (!extensions) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto state = [extensions](const QString &name) {
+            QString value;
+            QMetaObject::invokeMethod(extensions, "status", Qt::DirectConnection,
+                                      Q_RETURN_ARG(QString, value), Q_ARG(QString, name));
+            return value;
+        };
+        mReport["names"] = QJsonArray::fromStringList(invoke<QStringList>(extensions, "names"));
+        mReport["demoStatus"] = state("demo");
+        mReport["brokenStatus"] = state("broken");
+        checks["demoLoaded"] = state("demo") == "loaded";
+        checks["brokenReported"] =
+            state("broken").startsWith("failed") && state("broken").contains("broken on purpose");
+        auto *main = mHost->ui()->mainWindow();
+        const QString prefix = "ext." + pluginId + ".";
+        auto *tab = main->findChild<QToolBar *>(prefix + "demo.demo");
+        // Extension actions belong to the plugin; the host adds them to the window's actions.
+        QAction *hello = nullptr;
+        for (auto *candidate : main->actions())
+            if (candidate->objectName() == prefix + "demo.hello")
+                hello = candidate;
+        auto *label = main->findChild<QLabel *>("demo.selection.label");
+        checks["ribbonTab"] = tab != nullptr;
+        checks["action"] = hello != nullptr;
+        checks["dock"] = label != nullptr && label->text() == "Nothing selected";
+        if (hello)
+            hello->trigger();
+        QCoreApplication::processEvents();
+        checks["actionRanPython"] = label && label->text() == "Hello 1";
+        if (auto *instance = mHost->activeInstance())
+            instance->select({{{"type", 1}, {"name", "J1"}}});
+        checks["dockFollowsSelection"] =
+            label && waitFor([&] { return label->text() == "J1"; }, 5000);
+        mReport["labelText"] = label ? label->text() : QString();
+        // The Plugins dialog lists both under SWMMVis Automation.
+        QStringList children;
+        bool pluginsRead = false;
+        auto *reader = new QTimer(this);
+        connect(reader, &QTimer::timeout, this, [&]() {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->objectName() != "PluginsDialog")
+                return;
+            if (auto *tree = dialog->findChild<QTreeWidget *>("pluginsTree"))
+                for (QTreeWidgetItemIterator it(tree); *it; ++it)
+                    if ((*it)->text(0) == "SWMMVis Automation")
+                        for (int j = 0; j < (*it)->childCount(); ++j)
+                            children << (*it)->child(j)->text(0);
+            pluginsRead = true;
+            reader->stop();
+            dialog->reject();
+        });
+        reader->start(200);
+        if (auto *plugins = main->findChild<QAction *>("actionPlugins"))
+            plugins->trigger();
+        reader->stop();
+        mReport["pluginChildren"] = QJsonArray::fromStringList(children);
+        checks["pluginsListThem"] =
+            pluginsRead && children.contains("demo") && children.contains("broken");
+        // Preferences: the demo's page is there; uncheck both on Python extensions, then OK.
+        bool demoPage = false, listed = false, preferencesRead = false;
+        connect(reader, &QTimer::timeout, this, [&]() {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->objectName() != "PreferencesDialog")
+                return;
+            auto *page = dialog->findChild<QWidget *>(prefix + "demo.page");
+            demoPage = page && page->findChild<QCheckBox *>("demo.preferences.option");
+            if (auto *list = dialog->findChild<QListWidget *>(prefix + "extensions.list")) {
+                for (int row = 0; row < list->count(); ++row) {
+                    auto *item = list->item(row);
+                    listed = listed || item->data(Qt::UserRole).toString() == "demo";
+                    item->setCheckState(Qt::Unchecked);
+                }
+            }
+            preferencesRead = true;
+            reader->stop();
+            if (auto *buttons = dialog->findChild<QDialogButtonBox *>())
+                buttons->button(QDialogButtonBox::Ok)->click();
+            else
+                dialog->reject();
+        });
+        reader->start(200);
+        if (auto *settings = main->findChild<QAction *>("actionSettings"))
+            settings->trigger();
+        reader->stop();
+        reader->deleteLater();
+        checks["preferencesRead"] = preferencesRead;
+        checks["demoPreferencesPage"] = demoPage;
+        checks["extensionsListed"] = listed;
+        checks["bothDisabled"] = !invoke<QStringList>(extensions, "disabled").isEmpty() &&
+                                 invoke<QStringList>(extensions, "disabled").contains("demo") &&
+                                 invoke<QStringList>(extensions, "disabled").contains("broken");
+        mReport["output"] = output();
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
+    }
+    /** @brief 2d.2 launch 3: both disabled, so nothing of theirs is there and Python did not
+     * start. */
+    void driveExtensionsReopen2()
+    {
+        QJsonObject checks;
+        checks["settingsCarried"] = mSettingsCarried;
+        auto *extensions = pluginObject("extensions");
+        auto *session = pluginObject("session");
+        checks["found"] = extensions && session;
+        const auto state = [extensions](const QString &name) {
+            QString value;
+            if (extensions)
+                QMetaObject::invokeMethod(extensions, "status", Qt::DirectConnection,
+                                          Q_RETURN_ARG(QString, value), Q_ARG(QString, name));
+            return value;
+        };
+        mReport["demoStatus"] = state("demo");
+        checks["demoDisabled"] = state("demo") == "disabled";
+        checks["brokenDisabled"] = state("broken") == "disabled";
+        auto *main = mHost->ui()->mainWindow();
+        const QString prefix = "ext." + pluginId + ".";
+        checks["noRibbonTab"] = !main->findChild<QToolBar *>(prefix + "demo.demo");
+        bool action = false;
+        for (auto *candidate : main->actions())
+            action = action || candidate->objectName() == prefix + "demo.hello";
+        checks["noAction"] = !action;
+        checks["noDock"] = !main->findChild<QLabel *>("demo.selection.label");
+        mReport["sessionState"] = session ? session->property("state").toString() : QString();
+        checks["pythonNotStarted"] =
+            session && session->property("state").toString() == "not-started";
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
+    }
     /** @brief 2d.1: the base runtime's PySide6 inside SWMMVis, on SWMMVis's own Qt. */
     void drivePyside()
     {

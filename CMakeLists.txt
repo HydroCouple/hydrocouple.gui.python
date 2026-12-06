@@ -33,7 +33,7 @@ openswmmvis_add_extension(swmmvis_python
     ID org.hydrocouple.swmmvis.python CAPTION "SWMMVis Automation" VERSION ${PROJECT_VERSION}
     VENDOR "HydroCouple" LICENSE "GPL-3.0-or-later" REQUIRES_ENGINE_ABI
     SOURCES src/Extension.cpp src/PythonSession.cpp src/PythonSession.hpp
-            src/HostApi.cpp src/HostApi.hpp src/Participants.cpp src/Participants.hpp src/RunController.cpp src/RunController.hpp
+            src/HostApi.cpp src/HostApi.hpp src/Participants.cpp src/Participants.hpp src/PythonExtensions.cpp src/PythonExtensions.hpp src/RunController.cpp src/RunController.hpp
             src/ConsoleModel.cpp src/ConsoleModel.hpp src/ConsolePanel.cpp src/ConsolePanel.hpp
             src/Preflight.cpp src/Preflight.hpp src/RuntimeLayout.cpp src/RuntimeLayout.hpp
             src/EnvironmentModel.cpp src/EnvironmentModel.hpp src/EnvironmentController.cpp
@@ -307,6 +307,19 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_pyside_in_app PROPERTIES TIMEOUT 240)
+        add_test(NAME automation_extensions_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${_evidence_2d}/extensions-in-app"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=extensions -DTIMEOUT=300 -DREOPEN=weir_model.inp
+            -DREOPEN2=weir_model.inp
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_extensions_in_app PROPERTIES TIMEOUT 960)
         # Package 2k mode B: Python participants in the application's own runs.
         add_test(NAME automation_participant_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"

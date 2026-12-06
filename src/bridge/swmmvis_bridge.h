@@ -24,7 +24,7 @@ extern "C" {
 #endif
 
 /** @brief Version of swmmvis_bridge_host this header describes. */
-#define SWMMVIS_BRIDGE_VERSION 5
+#define SWMMVIS_BRIDGE_VERSION 6
 
 /** @brief Receiver of text written with `_swmmvis.write()`; called with the GIL held. */
 typedef void (*swmmvis_bridge_write_fn)(void *context, const char *utf8, size_t size);
@@ -61,6 +61,21 @@ typedef int (*swmmvis_bridge_run_on_gui_fn)(void *context, void (*function)(void
 typedef int (*swmmvis_bridge_attach_fn)(void *context, void *participant, double interval,
                                         swmmvis_bridge_reply_fn reply, void *reply_context);
 
+/** @brief Handler of `_swmmvis.register_ui(kind, object, spec)`: a Python extension's
+ * contribution to SWMMVis's window (package 2d).
+ * @details Called on the GUI thread with the GIL released. On success the plugin owns the
+ * reference to object and releases it with swmmvis_bridge_object_release(); on failure the bridge
+ * keeps it. Before returning, the handler passes its reply to reply: on success a JSON object
+ * `{"result": …}`, otherwise the error text.
+ * @param[in] context swmmvis_bridge_host::context. @param[in] kind UTF-8 kind (`action`,
+ * `ribbon`, `dock`, `preferences`, `selection`). @param[in] object New reference to the Python
+ * object the plugin calls back. @param[in] spec UTF-8 JSON description.
+ * @param[in] reply Receiver of the reply. @param[in] reply_context Passed back to reply.
+ * @return 0 when registered, 1 when refused. */
+typedef int (*swmmvis_bridge_register_ui_fn)(void *context, const char *kind, void *object,
+                                             const char *spec, swmmvis_bridge_reply_fn reply,
+                                             void *reply_context);
+
 /** @brief Where a run is when it calls a participant (IRunParticipants' RunStep). */
 typedef struct swmmvis_bridge_step {
     void *engine;          /**< Borrowed engine handle, valid only during the call. */
@@ -83,6 +98,8 @@ typedef struct swmmvis_bridge_host {
     const char *environment;
     swmmvis_bridge_attach_fn
         attach_participant; /**< Handler of `_swmmvis.attach_participant()`; may be null. */
+    swmmvis_bridge_register_ui_fn
+        register_ui; /**< Handler of `_swmmvis.register_ui()`; may be null. */
 } swmmvis_bridge_host;
 
 /** @brief Start the interpreter on first call, or replace the host callbacks on later calls.
@@ -134,6 +151,19 @@ SWMMVIS_BRIDGE_EXPORT int swmmvis_bridge_participant_call(void *participant, con
 /** @brief Drop a participant reference, taking the GIL; its run objects go with it.
  * @param[in] participant Reference passed to swmmvis_bridge_attach_fn. */
 SWMMVIS_BRIDGE_EXPORT void swmmvis_bridge_participant_release(void *participant);
+/** @brief Call `object._swmmvis_call(method, arguments)` on the calling thread, taking the GIL.
+ * @param[in] object Reference passed to swmmvis_bridge_register_ui_fn.
+ * @param[in] method UTF-8 method name. @param[in] arguments UTF-8 JSON object.
+ * @param[in] reply Receives the JSON text the method returned, or "Type: message" of the
+ * exception it raised (the traceback goes to Output). @param[in] reply_context Passed to reply.
+ * @return 0 on success, 1 when the method raised. */
+SWMMVIS_BRIDGE_EXPORT int swmmvis_bridge_object_call(void *object, const char *method,
+                                                     const char *arguments,
+                                                     swmmvis_bridge_reply_fn reply,
+                                                     void *reply_context);
+/** @brief Drop a reference passed to swmmvis_bridge_register_ui_fn, taking the GIL; calls its
+ * `_release()` first when it has one. @param[in] object The reference. */
+SWMMVIS_BRIDGE_EXPORT void swmmvis_bridge_object_release(void *object);
 
 /** @brief Function-pointer types the plugin resolves with dlsym or GetProcAddress. */
 typedef int (*swmmvis_bridge_start_fn)(const swmmvis_bridge_host *, int *, char *, size_t);
@@ -147,6 +177,9 @@ typedef const char *(*swmmvis_bridge_python_version_fn)(void);
 typedef int (*swmmvis_bridge_participant_call_fn)(void *, const char *, const swmmvis_bridge_step *,
                                                   const char *, char *, size_t);
 typedef void (*swmmvis_bridge_participant_release_fn)(void *);
+typedef int (*swmmvis_bridge_object_call_fn)(void *, const char *, const char *,
+                                             swmmvis_bridge_reply_fn, void *);
+typedef void (*swmmvis_bridge_object_release_fn)(void *);
 
 #ifdef __cplusplus
 }

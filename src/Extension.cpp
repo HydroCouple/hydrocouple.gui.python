@@ -35,6 +35,7 @@
 #include "HostApi.hpp"
 #include "LanguageClient.hpp"
 #include "Participants.hpp"
+#include "PythonExtensions.hpp"
 #include "PythonSession.hpp"
 #include "RunController.hpp"
 #include "RuntimeLayout.hpp"
@@ -334,6 +335,24 @@ public:
                 *error = tr("Preferences ▸ Python could not be registered.");
             return false;
         }
+        // Python extensions (package 2d): read from the environment Python starts in, and set up
+        // now when any is enabled, so their docks and pages exist before children() is read.
+        mExtensions = new PythonExtensions(
+            host, mSession,
+            [environmentFolder, environments]() {
+                QStringList sites;
+                if (const auto folder = environmentFolder(); !folder.isEmpty())
+                    sites << folder + "/" SWMMVIS_SITE_RELATIVE;
+                sites << environments->pythonHome() + "/" SWMMVIS_SITE_RELATIVE;
+                return sites;
+            },
+            host->lifetime());
+        mExtensions->setObjectName("ext." + info().id + ".extensions");
+        mSession->setExtensions(mExtensions);
+        api->setExtensions(mExtensions);
+        host->ui()->registerPreferencesPage(mExtensions->preferencesPage());
+        mExtensions->discover();
+        mExtensions->activate();
         runs->recoverCrashedRun();
         const auto missing = layout.missing();
         if (!missing.isEmpty())
@@ -348,6 +367,8 @@ public:
         if (mEditor)
             mEditor->installCloseGuard(nullptr);
         // Before Python is detached: ending a registration releases its Python reference.
+        if (mExtensions)
+            mExtensions->shutdown();
         if (mParticipants)
             mParticipants->detachAll();
         if (mSession)
@@ -369,6 +390,8 @@ public:
             child.tags = {"python", "tools"};
             list << child;
         }
+        if (mExtensions)
+            list += mExtensions->children(info().id);
         return list;
     }
     QStringList contributions() const override
@@ -380,6 +403,7 @@ private:
     QPointer<PythonSession> mSession;
     QPointer<EditorController> mEditor;
     QPointer<Participants> mParticipants;
+    QPointer<PythonExtensions> mExtensions;
     std::unique_ptr<ConsolePanelFactory> mConsoleFactory; ///< Borrowed by the host.
     std::unique_ptr<EditorViewFactory> mEditorFactory;    ///< Borrowed by the host.
     std::unique_ptr<WorkspacePanelFactory> mWorkspaceFactory;    ///< Borrowed by the host.

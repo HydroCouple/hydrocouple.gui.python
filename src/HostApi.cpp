@@ -9,6 +9,7 @@
 #include "HostApi.hpp"
 
 #include "Participants.hpp"
+#include "PythonExtensions.hpp"
 
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/IActivityEvents.hpp>
@@ -217,6 +218,12 @@ QJsonValue HostApi::dispatch(const QString &method, const QJsonObject &arguments
         if (!why.isEmpty())
             throw Refusal{why};
         return value;
+    }
+    if (method == "Ui.status") {
+        if (mExtensions)
+            mExtensions->setStatus(arguments["name"].toString(), arguments["state"].toString(),
+                                   arguments["reason"].toString());
+        return {};
     }
     if (method == "Participants.configure") {
         QString why = tr("Run participants are unavailable.");

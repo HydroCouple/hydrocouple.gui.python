@@ -30,6 +30,7 @@ namespace SwmmvisAutomation
 {
 class HostApi;
 class Participants;
+class PythonExtensions;
 
 /** @brief Embedded interpreter state for one plugin instance; GUI thread only. */
 class PythonSession final : public QObject
@@ -85,6 +86,9 @@ public:
     /** @brief Where `_swmmvis.attach_participant()` attaches. @param[in] participants Borrowed;
      * outlives the session's Python calls. */
     void setParticipants(Participants *participants) { mParticipants = participants; }
+    /** @brief Where `_swmmvis.register_ui()` registers (package 2d). @param[in] extensions
+     * Borrowed; outlives the session's Python calls. */
+    void setExtensions(PythonExtensions *extensions) { mExtensions = extensions; }
     /** @brief The interpreter for this session's child processes: the running environment's
      * `python`, or the base's. */
     QString pythonExecutable() const;
@@ -130,12 +134,15 @@ private:
     static int runOnGui(void *context, void (*function)(void *), void *payload);
     static int attachParticipant(void *context, void *participant, double interval,
                                  void (*reply)(void *, const char *, size_t), void *replyContext);
+    static int registerUi(void *context, const char *kind, void *object, const char *spec,
+                          void (*reply)(void *, const char *, size_t), void *replyContext);
 
     RuntimeLayout mLayout;
     QString mHostAbiTag;
     OpenSWMM::Sdk::IConsole *mConsole = nullptr;
     HostApi *mApi = nullptr;
     Participants *mParticipants = nullptr;
+    PythonExtensions *mExtensions = nullptr;
     QString mEngineImage;
     QString mState = QStringLiteral("not-started");
     QString mReason;

@@ -162,6 +162,52 @@ PyObject *attachParticipant(PyObject *, PyObject *args)
         Py_DECREF(participant);
     return Py_BuildValue("(is#)", status, reply.data(), Py_ssize_t(reply.size()));
 }
+PyObject *registerUi(PyObject *, PyObject *args)
+{
+    const char *kind = nullptr;
+    PyObject *object = nullptr;
+    const char *spec = nullptr;
+    if (!PyArg_ParseTuple(args, "sOs:register_ui", &kind, &object, &spec))
+        return nullptr;
+    const auto handler = gHost.register_ui;
+    void *const context = gHost.context;
+    if (!handler) {
+        PyErr_SetString(PyExc_RuntimeError, "SWMMVis Automation is not attached");
+        return nullptr;
+    }
+    std::string reply;
+    Py_INCREF(object); // owned by the plugin once registered
+    // The handler may call back into Python (a dock's create()), which takes the GIL again.
+    PyThreadState *saved = PyEval_SaveThread();
+    const int status = handler(context, kind, object, spec, &appendReply, &reply);
+    PyEval_RestoreThread(saved);
+    if (status != 0)
+        Py_DECREF(object);
+    return Py_BuildValue("(is#)", status, reply.data(), Py_ssize_t(reply.size()));
+}
+/** @brief Write the pending exception's traceback to Output; return "Type: message". */
+std::string reportException()
+{
+    PyObject *exception = PyErr_GetRaisedException();
+    if (!exception)
+        return "unknown Python error";
+    if (PyObject *module = PyImport_ImportModule("traceback")) {
+        if (PyObject *lines = PyObject_CallMethod(module, "format_exception", "O", exception)) {
+            PyObject *empty = PyUnicode_FromString("");
+            PyObject *text = empty ? PyUnicode_Join(empty, lines) : nullptr;
+            const char *utf8 = text ? PyUnicode_AsUTF8(text) : nullptr;
+            if (utf8 && gHost.write)
+                gHost.write(gHost.context, utf8, std::strlen(utf8));
+            Py_XDECREF(text);
+            Py_XDECREF(empty);
+            Py_DECREF(lines);
+        }
+        Py_DECREF(module);
+    }
+    PyErr_Clear();
+    PyErr_SetRaisedException(exception);
+    return takeException();
+}
 PyMethodDef methods[] = {
     {"write", write, METH_VARARGS,
      PyDoc_STR("write(text)\n--\n\nAppend text to SWMMVis Automation's Output.")},
@@ -171,6 +217,10 @@ PyMethodDef methods[] = {
     {"run_on_gui", runOnGui, METH_O,
      PyDoc_STR("run_on_gui(function)\n--\n\nCall function() on SWMMVis's GUI thread and return "
                "its result, or raise its exception.")},
+    {"register_ui", registerUi, METH_VARARGS,
+     PyDoc_STR("register_ui(kind, object, spec)\n--\n\nAdd a Python extension's contribution to "
+               "SWMMVis's window; return (status, text): 0 and a JSON result, or 1 and the "
+               "reason.")},
     {"attach_participant", attachParticipant, METH_VARARGS,
      PyDoc_STR("attach_participant(participant, interval)\n--\n\nCall participant in every run "
                "of the active model; return (status, text): 0 and a JSON result, or 1 and the "
@@ -389,6 +439,43 @@ void swmmvis_bridge_participant_release(void *participant)
     Py_DECREF(object);
 }
 
+int swmmvis_bridge_object_call(void *object, const char *method, const char *arguments,
+                               swmmvis_bridge_reply_fn reply, void *replyContext)
+{
+    std::string text;
+    int status = 1;
+    if (!gStarted || !object || !method) {
+        text = "the Python object cannot be called";
+    } else {
+        Gil gil;
+        PyObject *result = PyObject_CallMethod(static_cast<PyObject *>(object), "_swmmvis_call",
+                                               "ss", method, arguments ? arguments : "{}");
+        if (!result) {
+            text = reportException();
+        } else {
+            Py_ssize_t size = 0;
+            const char *utf8 =
+                PyUnicode_Check(result) ? PyUnicode_AsUTF8AndSize(result, &size) : nullptr;
+            if (utf8) {
+                text.assign(utf8, size_t(size));
+                status = 0;
+            } else {
+                PyErr_Clear();
+                text = "_swmmvis_call did not return text";
+            }
+            Py_DECREF(result);
+        }
+    }
+    if (reply)
+        reply(replyContext, text.data(), text.size());
+    return status;
+}
+
+void swmmvis_bridge_object_release(void *object)
+{
+    swmmvis_bridge_participant_release(object);
+}
+
 void swmmvis_bridge_detach(void)
 {
     if (!gStarted) {
@@ -400,6 +487,7 @@ void swmmvis_bridge_detach(void)
     gHost.call = nullptr;
     gHost.run_on_gui = nullptr;
     gHost.attach_participant = nullptr;
+    gHost.register_ui = nullptr;
     gHost.context = nullptr;
 }
 }

@@ -9,6 +9,7 @@
 #include "PythonSession.hpp"
 
 #include "Participants.hpp"
+#include "PythonExtensions.hpp"
 #include "HostApi.hpp"
 #include "Preflight.hpp"
 #include "bridge/swmmvis_bridge.h"
@@ -196,8 +197,13 @@ bool PythonSession::start()
         symbol(bridge, "swmmvis_bridge_participant_call"));
     const auto participantRelease = reinterpret_cast<swmmvis_bridge_participant_release_fn>(
         symbol(bridge, "swmmvis_bridge_participant_release"));
+    const auto objectCall = reinterpret_cast<swmmvis_bridge_object_call_fn>(
+        symbol(bridge, "swmmvis_bridge_object_call"));
+    const auto objectRelease = reinterpret_cast<swmmvis_bridge_object_release_fn>(
+        symbol(bridge, "swmmvis_bridge_object_release"));
     if (!startPython || !markerAbiTag || !engineAbiTag || !mRun || !mDetach || !mThreadIdent ||
-        !mInterrupt || !mPythonVersion || !participantCall || !participantRelease) {
+        !mInterrupt || !mPythonVersion || !participantCall || !participantRelease || !objectCall ||
+        !objectRelease) {
         disable(tr("The bridge library %1 is incomplete.").arg(mLayout.bridge));
         return false;
     }
@@ -212,7 +218,8 @@ bool PythonSession::start()
                                    &PythonSession::handleCall,
                                    &PythonSession::runOnGui,
                                    environment.constData(),
-                                   &PythonSession::attachParticipant};
+                                   &PythonSession::attachParticipant,
+                                   &PythonSession::registerUi};
     char error[4096] = {};
     int startedNow = 0;
     if (startPython(&host, &startedNow, error, sizeof error) != 0) {
@@ -223,6 +230,8 @@ bool PythonSession::start()
     mEnvironment = chosen;
     if (mParticipants)
         mParticipants->setBridge(participantCall, participantRelease);
+    if (mExtensions)
+        mExtensions->setBridge(objectCall, objectRelease);
     char tag[1024] = {};
     if (markerAbiTag(tag, sizeof tag, error, sizeof error) != 0) {
         disable(QString::fromUtf8(error));
@@ -309,6 +318,17 @@ int PythonSession::attachParticipant(void *context, void *participant, double in
     const bool attached = participants && participants->attach(participant, interval, &text);
     reply(replyContext, text.constData(), size_t(text.size()));
     return attached ? 0 : 1;
+}
+
+int PythonSession::registerUi(void *context, const char *kind, void *object, const char *spec,
+                              void (*reply)(void *, const char *, size_t), void *replyContext)
+{
+    auto *extensions = static_cast<PythonSession *>(context)->mExtensions;
+    QByteArray text = "Python extensions are unavailable.";
+    const bool registered = extensions && extensions->registerUi(QString::fromUtf8(kind), object,
+                                                                 QByteArray(spec), &text);
+    reply(replyContext, text.constData(), size_t(text.size()));
+    return registered ? 0 : 1;
 }
 
 int PythonSession::handleCall(void *context, const char *method, const char *arguments, size_t size,
