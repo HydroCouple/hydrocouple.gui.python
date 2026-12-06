@@ -164,10 +164,20 @@ A workspace is a folder of scripts. The **Workspace** dock lists:
 - the user's own, `<application data>/python/workspace`;
 - folders added with **Add Folder…**.
 
-It shows the chosen workspace's files and its run configurations. A Python file opens in the
-editor on a double-click or **Open**, and has Run, Run Interactive and Run Isolated in its context
-menu. It also shows its environment with its status, and
-**Check** and **Sync** (Sync installs the workspace's `requirements.txt`).
+For the chosen workspace it shows, top to bottom:
+- whether it is trusted, with **Add Folder…**, **Stop Trusting** and **More** (Remove, Refresh);
+- its environment with a status chip (Ready, Needs sync, …), **Check** and **Sync** (Sync installs
+  the workspace's `requirements.txt`), and the details below;
+- **FILES**: the folder's files, without `__pycache__` and names starting with a dot. **Open**, or
+  a double-click, opens a file by its kind: a text file (`.py .txt .json .toml .cfg .ini .yaml
+  .yml .md .csv`) in the editor, a model (`.inp`) or project (`.oswp`) in SWMMVis as File ›
+  Open does, any other file with the system's usual application. **Run**, **Run Interactive** and
+  **Run Isolated** are for Python files. The context menu adds **New File…**, **New Folder…**,
+  **Rename…**, **Delete…** (to the Trash, after asking; never deleted outright), **Copy Path** and
+  **Reveal in Finder** (Show in Explorer, Open Containing Folder). These stay inside the
+  workspace: a name cannot contain `/` or `\`;
+- **RUN CONFIGURATIONS**: a row per configuration, with its own **Run** (**Attach** or **Detach**
+  for a participant).
 
 A workspace's optional `swmmvis-workspace.json` holds:
 - a `name`;
@@ -505,6 +515,7 @@ Without `SWMMVIS_APP`, ctest runs only the tests that need no application, as CI
 | `automation_coupling_templates_in_app` | The real SWMMVis with `tests/data/weir_model.inp` and its workspace trusted. New Coupling Run's invokable makes "Inflow" from `external_inflow.py`: `coupling/inflow.py`, a configuration whose model is `../weir_model.inp` and mode job, the driver open, and Inflow under Python tools › Coupling. With node J1, Inflow runs as a job and completes, with `inflow.csv` and a volume handed over. "Control" from `control_loop.py` (J2, W1, target 0.6 m) runs isolated and completes, with 120 rows of settings within [0, 1] that change. "Peers" from `split_peers.py` runs on `tests/data/split_peers.inp` (the engine test's deck) and completes. The runtime is unchanged. |
 | `automation_close_guard_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. An editor's file is made dirty. A close request on the main window shows the unsaved-scripts box naming the file, with Save All, Discard and Cancel. Cancel keeps SWMMVis open, with the text still unsaved and the file unchanged. A second close request answered with Save All writes the file and lets the window close. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
+| `automation_workspace_files_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. A trusted folder with a file of each kind, `__pycache__` and dot-entries: the dock hides the cache and the dot-entries; Open is enabled for every file and the Run buttons only for the Python file. Open sends a text and a Python file to the editor, the model to SWMMVis (its session becomes Ready) and a picture to the system (a test URL handler records it). New File, New Folder and Rename change the disk and the tree; a name with `../` is refused with the reason in Output; Delete asks, then moves the file to the Trash, from which the test removes it; Copy Path copies the native path. |
 | `automation_ui_layout_in_app` | The real SWMMVis with `tests/data/weir_model.inp`: the Automation tab has the groups Python, Scripts and tools, and Panels with their buttons, and the run commands are registered but not on it; each Panels button shows its hidden dock; the Python Console is at the bottom in the tabs of Output and the Workspace is alone on the left; the editor's status line starts at "Ln 1, Col 1", follows the cursor and says what Save does; the console's first tab is REPL, and saving a file with an unused import shows "Problems (1)". |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

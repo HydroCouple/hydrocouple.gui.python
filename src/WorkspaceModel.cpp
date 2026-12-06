@@ -417,6 +417,105 @@ bool WorkspaceModel::checkRun(const QString &script, QString *environment, QStri
     return true;
 }
 
+namespace
+{
+/** @brief Why name cannot name an entry of a folder; empty when it can. */
+QString badName(const QString &name)
+{
+    if (name.isEmpty() || name == "." || name == "..")
+        return WorkspaceModel::tr("\"%1\" is not a name.").arg(name);
+    if (name.contains('/') || name.contains('\\'))
+        return WorkspaceModel::tr("A name cannot contain / or \\: %1").arg(name);
+    return {};
+}
+bool refuse(QString *why, const QString &reason)
+{
+    if (why)
+        *why = reason;
+    return false;
+}
+}
+
+bool WorkspaceModel::inWorkspace(const QString &path, bool within, QString *why) const
+{
+    const auto workspace = workspaceOf(path);
+    if (workspace.isEmpty())
+        return refuse(why, tr("%1 is not in a workspace.").arg(QDir::toNativeSeparators(path)));
+    if (within && identity(workspace) == identity(path))
+        return refuse(why, tr("%1 is a workspace; remove it from the list instead.")
+                               .arg(QDir::toNativeSeparators(path)));
+    return true;
+}
+
+QString WorkspaceModel::newFile(const QString &folder, const QString &name, QString *why)
+{
+    if (const auto bad = badName(name); !bad.isEmpty()) {
+        refuse(why, bad);
+        return {};
+    }
+    if (!inWorkspace(folder, false, why))
+        return {};
+    const auto path = QDir(folder).filePath(name);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        refuse(why, QFileInfo::exists(path)
+                        ? tr("%1 already exists.").arg(QDir::toNativeSeparators(path))
+                        : tr("%1 cannot be created: %2")
+                              .arg(QDir::toNativeSeparators(path), file.errorString()));
+        return {};
+    }
+    return path;
+}
+
+QString WorkspaceModel::newFolder(const QString &folder, const QString &name, QString *why)
+{
+    if (const auto bad = badName(name); !bad.isEmpty()) {
+        refuse(why, bad);
+        return {};
+    }
+    if (!inWorkspace(folder, false, why))
+        return {};
+    const auto path = QDir(folder).filePath(name);
+    if (QFileInfo::exists(path) || !QDir(folder).mkdir(name)) {
+        refuse(why, QFileInfo::exists(path)
+                        ? tr("%1 already exists.").arg(QDir::toNativeSeparators(path))
+                        : tr("%1 cannot be created.").arg(QDir::toNativeSeparators(path)));
+        return {};
+    }
+    return path;
+}
+
+QString WorkspaceModel::rename(const QString &path, const QString &name, QString *why)
+{
+    if (const auto bad = badName(name); !bad.isEmpty()) {
+        refuse(why, bad);
+        return {};
+    }
+    if (!inWorkspace(path, true, why))
+        return {};
+    const auto target = QFileInfo(path).dir().filePath(name);
+    if (QFileInfo::exists(target) || !QDir().rename(path, target)) {
+        refuse(why, QFileInfo::exists(target)
+                        ? tr("%1 already exists.").arg(QDir::toNativeSeparators(target))
+                        : tr("%1 cannot be renamed.").arg(QDir::toNativeSeparators(path)));
+        return {};
+    }
+    return target;
+}
+
+bool WorkspaceModel::moveToTrash(const QString &path, QString *trashed, QString *why)
+{
+    if (!inWorkspace(path, true, why))
+        return false;
+    QString kept;
+    if (!QFile::moveToTrash(path, &kept))
+        return refuse(why,
+                      tr("%1 cannot be moved to the trash.").arg(QDir::toNativeSeparators(path)));
+    if (trashed)
+        *trashed = kept;
+    return true;
+}
+
 int WorkspaceModel::rowOf(const QString &folder) const
 {
     const auto target = identity(folder);

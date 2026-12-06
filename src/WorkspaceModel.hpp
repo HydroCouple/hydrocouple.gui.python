@@ -99,6 +99,21 @@ public:
     Q_INVOKABLE bool removeFolder(const QString &folder);
     /** @brief Read the projects, settings and every `swmmvis-workspace.json` again. */
     Q_INVOKABLE void refresh();
+    /** @brief Create an empty file in a folder of a workspace.
+     * @param[in] folder The workspace, or a folder inside it. @param[in] name A file name: not
+     * empty, `.` or `..`, and without separators. @param[out] why Why not, ready for Output.
+     * @return The new file's path; empty when refused or when name exists. */
+    QString newFile(const QString &folder, const QString &name, QString *why = nullptr);
+    /** @brief Create a folder in a folder of a workspace; arguments and result as newFile(). */
+    QString newFolder(const QString &folder, const QString &name, QString *why = nullptr);
+    /** @brief Rename a file or folder inside a workspace, within its folder; never the workspace.
+     * @param[in] path The file or folder. @param[in] name Its new name, as for newFile().
+     * @param[out] why Why not. @return The new path; empty when refused or when name exists. */
+    QString rename(const QString &path, const QString &name, QString *why = nullptr);
+    /** @brief Move a file or folder inside a workspace to the trash; never deletes it, never the
+     * workspace itself. @param[in] path The file or folder. @param[out] trashed Where the trash
+     * keeps it. @param[out] why Why not. @return True when moved. */
+    bool moveToTrash(const QString &path, QString *trashed = nullptr, QString *why = nullptr);
     /** @brief The project of a project workspace; null for other workspaces. */
     QUuid projectOf(const QString &folder) const;
     /** @brief The binding of the first open project's workspace; empty when it has none. */
@@ -123,6 +138,9 @@ private:
         QUuid project; ///< For a project workspace.
     };
     int rowOf(const QString &folder) const;
+    /** @brief Whether path is the workspace, or inside it, when within is false; strictly inside
+     * it when true. Sets why otherwise. */
+    bool inWorkspace(const QString &path, bool within, QString *why) const;
     QStringList trusted() const;
     void announce(int row);
 

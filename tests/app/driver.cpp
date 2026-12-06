@@ -95,6 +95,14 @@
  *   with the ValueError; New Coupling Run makes "Template inflow" from
  *   participant_inflow.py, which (its node set to J1) logs 720.000 m3 in its run's record;
  *   attached again, closing the model ends it; Attach with no model shows the refusal in the dock.
+ * - `workspace-files` (UI-2.1, W2): a trusted folder with a file of each kind, `__pycache__` and
+ *   dot-entries. The dock hides the cache and the dot-entries; Open is enabled for every file and
+ *   the three Run buttons only for the Python file. Open sends a text and a Python file to the
+ *   editor, the model to SWMMVis (IModelFiles: its session becomes Ready) and a picture to the
+ *   system (a test URL handler records it). New File, New Folder and Rename change the disk and
+ *   the tree; a name that would leave the folder is refused with the reason in Output; Delete,
+ *   after its question, moves the file to the Trash, from which the test removes it; Copy Path
+ *   copies the native path.
  * - `pyside` (2d.1): an interactive script imports the base runtime's PySide6, which runs on
  *   SWMMVis's own Qt 6.9.3 (one QtCore, all Qt frameworks the app's); QApplication.instance() is
  *   SWMMVis's; `import PyQt6` is refused; a Python dock and label are found from C++, and a C++
@@ -173,6 +181,12 @@
 #include <QTableWidget>
 #include <QDialog>
 #include <QFileSystemModel>
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QGuiApplication>
+#include <QInputDialog>
+#include <QSortFilterProxyModel>
+#include <QUrl>
 #include <QLabel>
 #include <QTreeView>
 #include <QTreeWidget>
@@ -277,9 +291,9 @@ public:
             scenario == "tools-compose-reopen" || scenario == "coupling" ||
             scenario == "coupling-templates" || scenario == "close-guard" ||
             scenario == "participant" || scenario == "participant-dock" || scenario == "pyside" ||
-            scenario == "extensions" || scenario == "extensions-reopen" ||
-            scenario == "extensions-reopen2" || scenario == "ui-capture" || scenario == "imports" ||
-            scenario == "ui-layout") {
+            scenario == "workspace-files" || scenario == "extensions" ||
+            scenario == "extensions-reopen" || scenario == "extensions-reopen2" ||
+            scenario == "ui-capture" || scenario == "imports" || scenario == "ui-layout") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -294,6 +308,8 @@ public:
         return true;
     }
     void shutdown() override { mHost = nullptr; }
+    /** @brief A file URL the application asked the system to open (workspace-files). */
+    Q_INVOKABLE void recordOpenedUrl(const QUrl &url) { mOpenedUrls << url.toLocalFile(); }
 
 private:
     QAction *findAction() const
@@ -482,6 +498,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveParticipant);
             else if (mReport["scenario"] == "participant-dock")
                 QTimer::singleShot(500, this, &AutomationDriver::driveParticipantDock);
+            else if (mReport["scenario"] == "workspace-files")
+                QTimer::singleShot(500, this, &AutomationDriver::driveWorkspaceFiles);
             else if (mReport["scenario"] == "pyside")
                 QTimer::singleShot(500, this, &AutomationDriver::drivePyside);
             else if (mReport["scenario"] == "extensions")
@@ -1351,6 +1369,24 @@ private:
                     return typed;
         return nullptr;
     }
+    /** @brief The Workspace dock's button for the run configuration whose name slug is given
+     * (Run, or Attach / Detach); looked up each time, as a changed list rebuilds the rows. */
+    static QAbstractButton *runRowButton(const QString &slug)
+    {
+        for (auto *widget : QApplication::allWidgets())
+            if (widget->objectName() == "ext." + pluginId + ".workspace.runs." + slug + ".run" &&
+                !widget->isHidden() && widget->parentWidget() &&
+                !widget->parentWidget()->isHidden())
+                return qobject_cast<QAbstractButton *>(widget);
+        return nullptr;
+    }
+    /** @brief The Workspace dock's files: the view's filter model and the file system model. */
+    static std::pair<QSortFilterProxyModel *, QFileSystemModel *> workspaceFiles(QTreeView *tree)
+    {
+        auto *visible = tree ? qobject_cast<QSortFilterProxyModel *>(tree->model()) : nullptr;
+        return {visible,
+                visible ? qobject_cast<QFileSystemModel *>(visible->sourceModel()) : nullptr};
+    }
     /** @brief Call a plugin method by name; R{} when there is no such method. */
     template <typename R, typename... Arguments>
     static R invoke(QObject *object, const char *method, const Arguments &...arguments)
@@ -1478,23 +1514,32 @@ private:
         auto *banner = pluginWidget<QWidget>("workspace.trust");
         auto *trust = pluginWidget<QAbstractButton>("workspace.trust.button");
         auto *tree = pluginWidget<QTreeView>("workspace.files");
-        auto *configurations = pluginWidget<QAbstractItemView>("workspace.runs");
-        auto *runButton = pluginWidget<QAbstractButton>("workspace.runs.run");
+        auto *configurations = pluginWidget<QWidget>("workspace.runs");
         auto *environmentStatus = pluginWidget<QLabel>("workspace.environment.status");
+        if (choice)
+            choice->setCurrentIndex(choice->findData(folder));
+        auto *runButton = runRowButton("probe-with-arguments");
         QJsonObject dock;
         dock["found"] =
             choice && banner && trust && tree && configurations && runButton && environmentStatus;
-        if (choice)
-            choice->setCurrentIndex(choice->findData(folder));
-        auto *files = tree ? qobject_cast<QFileSystemModel *>(tree->model()) : nullptr;
-        dock["treeRoot"] = files ? files->filePath(tree->rootIndex()) : QString();
-        dock["treeRootedAtWorkspace"] = files && files->filePath(tree->rootIndex()) == folder;
+        const auto shown = workspaceFiles(tree);
+        auto *visible = shown.first;
+        auto *files = shown.second;
+        const auto root = visible ? visible->mapToSource(tree->rootIndex()) : QModelIndex();
+        dock["treeRoot"] = files ? files->filePath(root) : QString();
+        dock["treeRootedAtWorkspace"] = files && files->filePath(root) == folder;
         dock["treeListsProbe"] =
-            files &&
-            waitFor([&] { return files->index(probe).parent() == tree->rootIndex(); }, 5000);
-        dock["listsRunConfiguration"] =
-            configurations && configurations->model()->rowCount() == 1 &&
-            configurations->model()->index(0, 0).data().toString() == "Probe with arguments";
+            files && waitFor(
+                         [&] {
+                             return visible->mapFromSource(files->index(probe)).parent() ==
+                                    tree->rootIndex();
+                         },
+                         5000);
+        int rows = 0;
+        if (configurations)
+            for (auto *button : configurations->findChildren<QAbstractButton *>())
+                rows += button->isHidden() ? 0 : 1;
+        dock["listsRunConfiguration"] = rows == 1 && runButton;
         dock["environmentText"] = environmentStatus ? environmentStatus->text() : QString();
         dock["environmentShown"] = environmentStatus && environmentStatus->text().contains("ws") &&
                                    environmentStatus->text().contains("Ready");
@@ -1517,10 +1562,8 @@ private:
 
         // The run configuration, from the dock: Python starts in ws; the arguments arrive.
         QJsonObject configured;
-        if (configurations && runButton) {
-            configurations->setCurrentIndex(configurations->model()->index(0, 0));
-            runButton->click();
-        }
+        if (auto *button = runRowButton("probe-with-arguments"))
+            button->click();
         configured["finished"] = waitFor([runs] { return idle(runs); }, 120000);
         const auto runFolder = runs->property("folder").toString();
         const auto result = readJson(runFolder + "/outputs/probe.json");
@@ -3077,17 +3120,14 @@ private:
         QJsonObject exchange;
         const QString id = "py.coupling.couple.exchange";
         auto *choice = pluginWidget<QComboBox>("workspace.choice");
-        auto *configurations = pluginWidget<QAbstractItemView>("workspace.runs");
-        auto *runButton = pluginWidget<QAbstractButton>("workspace.runs.run");
-        if (choice && configurations && runButton) {
+        if (choice) {
             choice->setCurrentIndex(choice->findData(folder));
             QCoreApplication::processEvents();
-            for (int row = 0; row < configurations->model()->rowCount(); ++row)
-                if (configurations->model()->index(row, 0).data().toString() == "Exchange")
-                    configurations->setCurrentIndex(configurations->model()->index(row, 0));
-            runButton->click();
         }
-        exchange["dock"] = choice && configurations && runButton;
+        auto *runButton = runRowButton("exchange");
+        if (runButton)
+            runButton->click();
+        exchange["dock"] = choice && runButton;
         exchange["finished"] = waitFor(
             [&] {
                 const auto status = historyStatus(id);
@@ -4150,6 +4190,201 @@ private:
             count += selector->itemText(i).contains(" · " + toolId + " · ") ? 1 : 0;
         return count;
     }
+    /** @brief UI-2.1 (W2): the Workspace dock's files; see `workspace-files` above. */
+    void driveWorkspaceFiles()
+    {
+        QJsonObject checks;
+        auto *workspaces = pluginObject("workspaces");
+        auto *main = mHost->ui()->mainWindow();
+        auto *choice = pluginWidget<QComboBox>("workspace.choice");
+        auto *tree = pluginWidget<QTreeView>("workspace.files");
+        // The panel, not its dock: the host names the dock as the panel.
+        QWidget *panel = tree;
+        while (panel && panel->objectName() != "ext." + pluginId + ".workspace")
+            panel = panel->parentWidget();
+        auto *open = pluginWidget<QAbstractButton>("workspace.files.open");
+        const QList<QAbstractButton *> runButtons{
+            pluginWidget<QAbstractButton>("workspace.files.run"),
+            pluginWidget<QAbstractButton>("workspace.files.run.interactive"),
+            pluginWidget<QAbstractButton>("workspace.files.run.isolated")};
+        const auto action = [main](const QString &suffix) {
+            return main->findChild<QAction *>("ext." + pluginId + ".workspace.files." + suffix);
+        };
+        const auto shown = workspaceFiles(tree);
+        auto *visible = shown.first;
+        auto *files = shown.second;
+        bool actions = true;
+        for (const auto *name :
+             {"new-file", "new-folder", "rename", "delete", "copy-path", "reveal"})
+            actions = actions && action(name);
+        checks["found"] = workspaces && choice && tree && panel && open &&
+                          !runButtons.contains(nullptr) && visible && files && actions;
+        if (!checks["found"].toBool()) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+
+        // A trusted folder with a file of each kind, a cache and dot-entries.
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto folder = run.filePath("files");
+        QDir().mkpath(folder + "/__pycache__");
+        QDir().mkpath(folder + "/.hidden");
+        writeText(folder + "/script.py", "print('hello')\n");
+        writeText(folder + "/notes.txt", "notes\n");
+        writeText(folder + "/picture.png", "not really a picture\n");
+        writeText(folder + "/__pycache__/script.cpython-313.pyc", "");
+        writeText(folder + "/.dotfile", "");
+        writeText(
+            folder + "/swmmvis-workspace.json",
+            R"({"name": "Files", "runs": [{"name": "Hello", "script": "script.py", "mode": "job"}]})");
+        QJsonObject setup;
+        setup["modelCopied"] = QFile::copy(run.filePath("weir_model.inp"), folder + "/model.inp");
+        setup["added"] = invoke<bool>(workspaces, "addFolder", folder);
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, folder);
+        choice->setCurrentIndex(choice->findData(folder));
+        const auto listed = [&](const QString &name) {
+            const auto index = visible->mapFromSource(files->index(folder + "/" + name));
+            return index.isValid() && index.parent() == tree->rootIndex();
+        };
+        setup["listsFiles"] = waitFor(
+            [&] {
+                return listed("script.py") && listed("notes.txt") && listed("model.inp") &&
+                       listed("picture.png");
+            },
+            10000);
+        // The cache is loaded by the file system model, and hidden by the dock.
+        setup["cacheLoaded"] =
+            waitFor([&] { return files->index(folder + "/__pycache__").isValid(); }, 5000);
+        setup["hidesCache"] = !listed("__pycache__");
+        setup["hidesDotEntries"] = !listed(".hidden") && !listed(".dotfile");
+        setup["runRow"] = runRowButton("hello") != nullptr;
+        mReport["setup"] = setup;
+        checks["setup"] = allTrue(setup);
+
+        const auto select = [&](const QString &name) {
+            tree->setCurrentIndex(name.isEmpty()
+                                      ? QModelIndex()
+                                      : visible->mapFromSource(files->index(folder + "/" + name)));
+            QCoreApplication::processEvents();
+        };
+        // Open for every file; the three Run buttons for the Python file only.
+        QJsonObject buttons;
+        bool buttonsRight = true;
+        for (const QString name : {"script.py", "notes.txt", "model.inp", "picture.png"}) {
+            select(name);
+            int runs = 0;
+            for (auto *button : runButtons)
+                runs += button->isEnabled() ? 1 : 0;
+            buttons[name] = QJsonObject{{"open", open->isEnabled()}, {"runButtonsEnabled", runs}};
+            buttonsRight =
+                buttonsRight && open->isEnabled() && runs == (name == "script.py" ? 3 : 0);
+        }
+        mReport["buttons"] = buttons;
+        checks["openForAllRunForPython"] = buttonsRight;
+        // The dock as it now looks, the Python file selected.
+        select("script.py");
+        mReport["dockCaptured"] = panel->grab().save(run.filePath("ui-workspace.png"));
+
+        // Open by kind.
+        QJsonObject opened;
+        select("notes.txt");
+        open->click();
+        opened["textInEditor"] =
+            waitFor([&] { return editorText(folder + "/notes.txt") != nullptr; }, 10000);
+        select("script.py");
+        open->click();
+        opened["pythonInEditor"] =
+            waitFor([&] { return editorText(folder + "/script.py") != nullptr; }, 10000);
+        mOpenedUrls.clear();
+        QDesktopServices::setUrlHandler("file", this, "recordOpenedUrl");
+        select("picture.png");
+        open->click();
+        QDesktopServices::unsetUrlHandler("file");
+        opened["systemAsked"] = QJsonArray::fromStringList(mOpenedUrls);
+        opened["otherToTheSystem"] = mOpenedUrls == QStringList{folder + "/picture.png"};
+        select("model.inp");
+        open->click();
+        opened["modelInSwmmvis"] = waitFor(
+            [&] {
+                for (const auto &session : mSessions->stateSnapshot().sessions)
+                    if (QFileInfo(session.inputPath) == QFileInfo(folder + "/model.inp") &&
+                        session.status == SessionStatus::Ready)
+                        return true;
+                return false;
+            },
+            60000);
+        mReport["opened"] = opened;
+        checks["openByKind"] = allTrue(opened);
+
+        // The file commands, their dialogs answered as a person would.
+        QStringList answers, seen;
+        QTimer answer;
+        answer.setInterval(50);
+        connect(&answer, &QTimer::timeout, this, [&] {
+            auto *modal = QApplication::activeModalWidget();
+            if (auto *input = qobject_cast<QInputDialog *>(modal); input && !answers.isEmpty()) {
+                seen << input->windowTitle() + ": " + input->textValue();
+                input->setTextValue(answers.takeFirst());
+                input->accept();
+            } else if (auto *box = qobject_cast<QMessageBox *>(modal)) {
+                seen << box->windowTitle() + ": " + box->text();
+                if (auto *yes = box->button(QMessageBox::Yes))
+                    yes->click();
+                else
+                    box->reject();
+            }
+        });
+        answer.start();
+        QJsonObject commands;
+        select({});
+        answers = {"made.py"};
+        action("new-file")->trigger();
+        commands["newFileOnDisk"] = QFileInfo(folder + "/made.py").isFile();
+        commands["newFileListed"] = waitFor([&] { return listed("made.py"); }, 10000);
+        answers = {"made-folder"};
+        action("new-folder")->trigger();
+        commands["newFolderOnDisk"] = QFileInfo(folder + "/made-folder").isDir();
+        commands["newFolderListed"] = waitFor([&] { return listed("made-folder"); }, 10000);
+        select("made.py");
+        answers = {"renamed.py"};
+        action("rename")->trigger();
+        commands["renamedOnDisk"] =
+            !QFileInfo::exists(folder + "/made.py") && QFileInfo(folder + "/renamed.py").isFile();
+        commands["renamedListed"] =
+            waitFor([&] { return listed("renamed.py") && !listed("made.py"); }, 10000);
+        select("renamed.py");
+        answers = {"../escape.py"};
+        action("rename")->trigger();
+        commands["escapeRefused"] = QFileInfo(folder + "/renamed.py").isFile() &&
+                                    !QFileInfo::exists(run.filePath("escape.py"));
+        commands["escapeReasonInOutput"] = output().contains("A name cannot contain");
+        // Delete: to the Trash after its question; the test then removes its own file there.
+        select("renamed.py");
+        action("delete")->trigger();
+        const auto trashed = panel->property("lastTrashed").toString();
+        commands["trashedAt"] = trashed;
+        commands["askedFirst"] = seen.filter("Move renamed.py to the").size() == 1;
+        commands["goneFromTheFolder"] = !QFileInfo::exists(folder + "/renamed.py");
+        commands["inTheTrash"] = !trashed.isEmpty() && QFileInfo::exists(trashed);
+        commands["removedFromTheTrash"] = !trashed.isEmpty() && QFile::remove(trashed);
+        answer.stop();
+        commands["dialogs"] = QJsonArray::fromStringList(seen);
+        select("notes.txt");
+        action("copy-path")->trigger();
+        commands["copiedPath"] =
+            QGuiApplication::clipboard()->text() == QDir::toNativeSeparators(folder + "/notes.txt");
+        commands["revealOffered"] = action("reveal")->isEnabled();
+        mReport["commands"] = commands;
+        QJsonObject gate = commands;
+        gate.remove("trashedAt");
+        gate.remove("dialogs");
+        checks["fileCommands"] = allTrue(gate);
+
+        mReport["output"] = output();
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
+    }
     /** @brief 2k mode B: a participant run configuration from the Workspace dock (2k.B2). */
     void driveParticipantDock()
     {
@@ -4158,11 +4393,17 @@ private:
         auto *runs = pluginObject("runs");
         auto *modelRuns = qobject_cast<IModelRuns *>(mHost->lifetime());
         auto *choice = pluginWidget<QComboBox>("workspace.choice");
-        auto *configurations = pluginWidget<QAbstractItemView>("workspace.runs");
-        auto *button = pluginWidget<QAbstractButton>("workspace.runs.run");
         auto *status = pluginWidget<QLabel>("workspace.runs.status");
-        checks["found"] = workspaces && runs && modelRuns && mActivity && choice &&
-                          configurations && button && status;
+        checks["found"] = workspaces && runs && modelRuns && mActivity && choice && status;
+        // Each configuration's row has its own button; look it up each time.
+        const auto buttonText = [](const QString &slug) {
+            auto *button = runRowButton(slug);
+            return button ? button->text() : QString();
+        };
+        const auto click = [](const QString &slug) {
+            if (auto *button = runRowButton(slug))
+                button->click();
+        };
         if (!checks["found"].toBool()) {
             mReport["output"] = output();
             mReport["checks"] = checks;
@@ -4204,11 +4445,7 @@ private:
             toolboxPath("Inflow") == QStringList{"Python tools", "Participants", "Inflow"};
         choice->setCurrentIndex(choice->findData(folder));
         QCoreApplication::processEvents();
-        for (int row = 0; row < configurations->model()->rowCount(); ++row)
-            if (configurations->model()->index(row, 0).data().toString() == "Inflow")
-                configurations->setCurrentIndex(configurations->model()->index(row, 0));
-        QCoreApplication::processEvents();
-        setup["buttonReadsAttach"] = button->text() == "Attach";
+        setup["buttonReadsAttach"] = buttonText("inflow") == "Attach";
         mReport["setup"] = setup;
         checks["setup"] = allTrue(setup);
 
@@ -4237,11 +4474,13 @@ private:
 
         // Attach from the dock, run, and read History and the ledger.
         QJsonObject attached;
-        button->click();
-        attached["buttonReadsDetach"] = waitFor([&] { return button->text() == "Detach"; }, 10000);
+        click("inflow");
+        attached["buttonReadsDetach"] =
+            waitFor([&] { return buttonText("inflow") == "Detach"; }, 10000);
         attached["statusAfterAttach"] = status->text();
-        attached["buttonText"] = button->text();
-        attached["tooltipNamesTheModel"] = button->toolTip().contains("weir_model");
+        attached["buttonText"] = buttonText("inflow");
+        attached["tooltipNamesTheModel"] =
+            runRowButton("inflow") && runRowButton("inflow")->toolTip().contains("weir_model");
         const int before = historyCount(toolId);
         const auto state = runModel("attached");
         const auto record = historyRecord(toolId);
@@ -4262,8 +4501,9 @@ private:
 
         // Detach: the button reads Attach again, and a run adds no record.
         QJsonObject detached;
-        button->click();
-        detached["buttonReadsAttach"] = waitFor([&] { return button->text() == "Attach"; }, 10000);
+        click("inflow");
+        detached["buttonReadsAttach"] =
+            waitFor([&] { return buttonText("inflow") == "Attach"; }, 10000);
         detached["statusAfterDetach"] = status->text();
         const int count = historyCount(toolId);
         const auto plain = runModel("detached");
@@ -4274,12 +4514,8 @@ private:
 
         // A raising participant fails the run; its History record has the failure and the error.
         QJsonObject raised;
-        for (int row = 0; row < configurations->model()->rowCount(); ++row)
-            if (configurations->model()->index(row, 0).data().toString() == "Raising")
-                configurations->setCurrentIndex(configurations->model()->index(row, 0));
-        QCoreApplication::processEvents();
-        button->click();
-        raised["attached"] = waitFor([&] { return button->text() == "Detach"; }, 10000);
+        click("raising");
+        raised["attached"] = waitFor([&] { return buttonText("raising") == "Detach"; }, 10000);
         const auto failedRun = runModel("raising");
         const auto raisingRecord = historyRecord("py.participant.dock.raising");
         raised["runError"] = failedRun.error;
@@ -4290,8 +4526,8 @@ private:
         raised["recordFailed"] = raisingRecord["status"].toString() == "Failed";
         raised["recordHasTheException"] = raisingRecord["messages"].toString().contains(
             "ValueError: participant failed on purpose");
-        button->click();
-        raised["detached"] = waitFor([&] { return button->text() == "Attach"; }, 10000);
+        click("raising");
+        raised["detached"] = waitFor([&] { return buttonText("raising") == "Attach"; }, 10000);
         mReport["raised"] = raised;
         checks["raised"] = allTrue(raised);
 
@@ -4333,12 +4569,10 @@ private:
         for (const auto &value : invoke<QVariantList>(workspaces, "runConfigurations", folder))
             if (value.toMap()["name"].toString() == "Template inflow")
                 templateTool = value.toMap()["tool"].toString();
-        for (int row = 0; row < configurations->model()->rowCount(); ++row)
-            if (configurations->model()->index(row, 0).data().toString() == "Template inflow")
-                configurations->setCurrentIndex(configurations->model()->index(row, 0));
         QCoreApplication::processEvents();
-        button->click();
-        templated["attached"] = waitFor([&] { return button->text() == "Detach"; }, 10000);
+        click("template-inflow");
+        templated["attached"] =
+            waitFor([&] { return buttonText("template-inflow") == "Detach"; }, 10000);
         const auto templateRun = runModel("template");
         const auto templateRecord = historyRecord(templateTool);
         templated["tool"] = templateTool;
@@ -4347,15 +4581,17 @@ private:
         templated["recordCompleted"] = templateRecord["status"].toString() == "Completed";
         templated["loggedTheVolume"] = templateRecord["messages"].toString().contains(
             "Forced inflow: 720.000 m3 over 7200 s (succeeded).");
-        button->click();
-        templated["detached"] = waitFor([&] { return button->text() == "Attach"; }, 10000);
+        click("template-inflow");
+        templated["detached"] =
+            waitFor([&] { return buttonText("template-inflow") == "Attach"; }, 10000);
         mReport["template"] = templated;
         checks["template"] = allTrue(templated);
 
         // Attached again, then the model's window closed: the attachment ends.
         QJsonObject closed;
-        button->click();
-        closed["attachedAgain"] = waitFor([&] { return button->text() == "Detach"; }, 10000);
+        click("template-inflow");
+        closed["attachedAgain"] =
+            waitFor([&] { return buttonText("template-inflow") == "Detach"; }, 10000);
         auto *mdi = mHost->ui()->mainWindow()->findChild<QMdiArea *>();
         closed["windowFound"] = mdi && mdi->activeSubWindow();
         // A question on close (unsaved changes) is answered No, as a user keeping the file would.
@@ -4378,7 +4614,8 @@ private:
         if (mdi && mdi->activeSubWindow())
             mdi->activeSubWindow()->close();
         closed["modelClosed"] = waitFor([&] { return mHost->activeInstance() == nullptr; }, 30000);
-        closed["buttonReadsAttach"] = waitFor([&] { return button->text() == "Attach"; }, 30000);
+        closed["buttonReadsAttach"] =
+            waitFor([&] { return buttonText("template-inflow") == "Attach"; }, 30000);
         dismiss.stop();
         closed["dialogs"] = QJsonArray::fromStringList(dialogs);
         mReport["closed"] = closed;
@@ -4386,11 +4623,11 @@ private:
 
         // Attach with no model: the refusal is shown, and nothing is attached.
         QJsonObject refused;
-        button->click();
+        click("template-inflow");
         QCoreApplication::processEvents();
         refused["status"] = status->text();
         refused["refusalShown"] = status->text().contains("Open a model first");
-        refused["buttonStillReadsAttach"] = button->text() == "Attach";
+        refused["buttonStillReadsAttach"] = buttonText("template-inflow") == "Attach";
         mReport["refused"] = refused;
         checks["refused"] = allTrue(refused);
 
@@ -4713,6 +4950,7 @@ private:
     QJsonObject mReport;
     QVariantMap mSettingsBefore; ///< The plugin's settings group when the driver loaded.
     bool mSettingsCarried = false; ///< `workspaces-reopen` put launch 1's settings back first.
+    QStringList mOpenedUrls;       ///< Files the application asked the system to open.
 };
 
 #include "driver.moc"
