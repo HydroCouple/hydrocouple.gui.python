@@ -184,6 +184,24 @@ A workspace's optional `swmmvis-workspace.json` holds:
 - The user workspace is always trusted.
 - A script outside every workspace runs as before, because the user chose that file.
 
+**Imports.** During every run (a job, an interactive or isolated run, a cell or selection, a tool, a
+coupling or participant driver), `sys.path` starts with the script's folder, then, for a script in a
+package, the folder that holds the package, then the workspace's folder. The earlier `sys.path`
+comes back when the run ends. So:
+- a script imports the modules beside it (`import helper`) and those at the workspace's top
+  (`import common`);
+- a script in a package runs as that package's module, as `python -m pkg.script` would, so
+  `from . import util` works. A package is a folder with `__init__.py`, as is each folder above it
+  up to the workspace's folder. The workspace's folder is never part of a package, and a folder
+  whose name is not a Python name makes no package;
+- a relative import in a script outside a package fails as in plain Python, and Output says to import
+  by name or add `__init__.py`;
+- the workspace's modules are read again for each run, so an edit to a helper counts in the next run.
+  Modules of SWMMVis's Python and of environments are not.
+
+A participant driver gets this path while it loads. Imports inside its step calls see `sys.path` as
+it is then, so import at the top of the driver.
+
 ## Editor
 
 A Python file opens in an editor tab from **Open Script**, the Workspace dock, or a double-click on
