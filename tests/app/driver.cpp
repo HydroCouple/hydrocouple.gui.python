@@ -118,6 +118,11 @@
  *   edited module is read again; a later run elsewhere sees none of the workspace's folders; a
  *   relative import outside a package gets a hint; the tool "Import check" imports beside it,
  *   relatively and from the root; the editor completes `helper.` and `common.`.
+ * - `ui-layout` (UI-1): the Automation tab's groups (Python; Scripts and tools; Panels) and
+ *   buttons, the run commands still registered, the Panels buttons showing their docks, the
+ *   Console at the bottom beside Output and the Workspace alone on the left, the console's
+ *   channel tabs (REPL first, "Problems (1)" after a save finds one problem), the editor's
+ *   status line.
  * - `ui-capture`: images of the Automation UI for design review (`<run>/ui-main.png`,
  *   `<run>/ui-preferences.png`) with the plugin's docks shown, a script open and the Automation
  *   tab chosen; the report lists the docks, tab bars and Preferences pages it found.
@@ -160,6 +165,7 @@
 #include <QDialogButtonBox>
 #include <QListWidget>
 #include <QToolBar>
+#include <QToolButton>
 #include <QDockWidget>
 #include <QTabBar>
 #include <QDoubleSpinBox>
@@ -272,7 +278,8 @@ public:
             scenario == "coupling-templates" || scenario == "close-guard" ||
             scenario == "participant" || scenario == "participant-dock" || scenario == "pyside" ||
             scenario == "extensions" || scenario == "extensions-reopen" ||
-            scenario == "extensions-reopen2" || scenario == "ui-capture" || scenario == "imports") {
+            scenario == "extensions-reopen2" || scenario == "ui-capture" || scenario == "imports" ||
+            scenario == "ui-layout") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -479,6 +486,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::drivePyside);
             else if (mReport["scenario"] == "extensions")
                 QTimer::singleShot(500, this, &AutomationDriver::driveExtensions);
+            else if (mReport["scenario"] == "ui-layout")
+                QTimer::singleShot(500, this, &AutomationDriver::driveUiLayout);
             else if (mReport["scenario"] == "imports")
                 QTimer::singleShot(500, this, &AutomationDriver::driveImports);
             else if (mReport["scenario"] == "ui-capture")
@@ -3630,6 +3639,170 @@ private:
             ok = ok && value.toBool();
         mReport["checks"] = checks;
         finish(ok);
+    }
+
+    /** @brief UI-1 (the design mockup): the Automation tab's three groups and their buttons; the
+     * run commands registered but not on the ribbon; the Panels buttons show their docks; the
+     * Console at the bottom beside Output, the Workspace on the left alone; the console's channel
+     * tabs; the editor's status line. */
+    void driveUiLayout()
+    {
+        trustProjectScripts();
+        QJsonObject checks;
+        auto *main = mHost->ui()->mainWindow();
+        auto *window = qobject_cast<QMainWindow *>(main);
+        auto *editor = pluginObject("editor");
+        checks["found"] = window && editor;
+        if (!checks["found"].toBool()) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto prefix = "ext." + pluginId + ".";
+        const auto actionIds = [&prefix](QWidget *group) {
+            QStringList ids;
+            for (auto *button : group->findChildren<QToolButton *>())
+                if (auto *action = button->defaultAction();
+                    action && action->objectName().startsWith(prefix) &&
+                    !ids.contains(action->objectName().mid(prefix.size())))
+                    ids << action->objectName().mid(prefix.size());
+            return ids;
+        };
+
+        // The Automation tab: Python, Scripts and tools, Panels.
+        QJsonObject ribbon;
+        auto *bar = main->findChild<QToolBar *>(prefix + "automation");
+        ribbon["tab"] = bar != nullptr;
+        QJsonObject groups;
+        QStringList captions;
+        for (auto *group : bar ? bar->findChildren<QWidget *>() : QList<QWidget *>{})
+            if (group->objectName().startsWith("ribbonGroup")) {
+                captions << group->objectName();
+                groups[group->objectName()] = QJsonArray::fromStringList(actionIds(group));
+            }
+        ribbon["captions"] = QJsonArray::fromStringList(captions);
+        ribbon["groups"] = groups;
+        ribbon["threeGroups"] =
+            captions ==
+            QStringList{"ribbonGroupPython", "ribbonGroupScriptsandtools", "ribbonGroupPanels"};
+        ribbon["python"] = groups["ribbonGroupPython"].toArray() == QJsonArray{"check"};
+        ribbon["scripts"] = groups["ribbonGroupScriptsandtools"].toArray() ==
+                            QJsonArray{"open-script", "new-tool", "new-coupling"};
+        ribbon["panels"] = groups["ribbonGroupPanels"].toArray() ==
+                           QJsonArray{"show-workspace", "show-console", "show-toolbox"};
+        QStringList registered;
+        for (auto *action : main->actions())
+            if (action->objectName().startsWith(prefix))
+                registered << action->objectName().mid(prefix.size());
+        ribbon["registered"] = QJsonArray::fromStringList(registered);
+        bool runCommands = true;
+        for (const auto &id : {"run-script", "run-interactive", "run-isolated", "stop"})
+            runCommands = runCommands && registered.contains(id);
+        ribbon["runCommandsStillRegistered"] = runCommands;
+        mReport["ribbon"] = ribbon;
+        checks["ribbonHasTheThreeGroups"] =
+            ribbon["threeGroups"].toBool() && ribbon["python"].toBool() &&
+            ribbon["scripts"].toBool() && ribbon["panels"].toBool() && runCommands;
+
+        // The Panels buttons show and raise their docks. A dock is visible only in a shown window.
+        main->show();
+        mReport["windowShown"] = main->isVisible();
+        QJsonObject panels;
+        const QList<QPair<QString, QString>> docks{{"show-workspace", prefix + "workspace"},
+                                                   {"show-console", prefix + "console"},
+                                                   {"show-toolbox", "dockWidgetAnalysisToolBox"}};
+        for (const auto &[actionId, dockName] : docks) {
+            auto *dock = main->findChild<QDockWidget *>(dockName);
+            QAction *action = nullptr;
+            for (auto *candidate : main->actions())
+                if (candidate->objectName() == prefix + actionId)
+                    action = candidate;
+            if (dock)
+                dock->hide();
+            if (action)
+                action->trigger();
+            panels[actionId] = dock && action && action->isEnabled() &&
+                               waitFor([dock] { return dock->isVisible(); }, 3000);
+        }
+        mReport["panels"] = panels;
+        checks["panelButtonsShowTheirDocks"] = allTrue(panels);
+
+        // The Console along the bottom beside Output; the Workspace on the left, alone.
+        QJsonObject placement;
+        auto *consoleDock = main->findChild<QDockWidget *>(prefix + "console");
+        auto *workspaceDock = main->findChild<QDockWidget *>(prefix + "workspace");
+        const auto names = [window](QDockWidget *dock) {
+            QStringList list;
+            for (auto *other : dock ? window->tabifiedDockWidgets(dock) : QList<QDockWidget *>{})
+                list << other->objectName();
+            return list;
+        };
+        placement["consoleArea"] = consoleDock ? int(window->dockWidgetArea(consoleDock)) : -1;
+        placement["workspaceArea"] =
+            workspaceDock ? int(window->dockWidgetArea(workspaceDock)) : -1;
+        placement["consoleTabbedWith"] = QJsonArray::fromStringList(names(consoleDock));
+        placement["workspaceTabbedWith"] = QJsonArray::fromStringList(names(workspaceDock));
+        placement["consoleBottom"] = placement["consoleArea"].toInt() == Qt::BottomDockWidgetArea;
+        placement["consoleBesideOutput"] = names(consoleDock).contains("dockExtensionOutput");
+        placement["workspaceLeft"] = placement["workspaceArea"].toInt() == Qt::LeftDockWidgetArea;
+        placement["workspaceAlone"] = workspaceDock && names(workspaceDock).isEmpty();
+        mReport["placement"] = placement;
+        checks["docksWhereTheDesignPutsThem"] =
+            placement["consoleBottom"].toBool() && placement["consoleBesideOutput"].toBool() &&
+            placement["workspaceLeft"].toBool() && placement["workspaceAlone"].toBool();
+
+        // The editor's status line follows the cursor and says what Save does.
+        QJsonObject status;
+        const auto script = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT"))
+                                .dir()
+                                .filePath("scripts/ui_layout.py");
+        QDir().mkpath(QFileInfo(script).path());
+        writeText(script, "import os\n\nvalue = 1\nprint(value)\n");
+        status["opened"] = invoke<bool>(editor, "open", script, 0);
+        auto *text = editorText(script);
+        auto *label =
+            text ? text->parentWidget()->findChild<QLabel *>(prefix + "editor.status") : nullptr;
+        status["label"] = label != nullptr;
+        if (text && label) {
+            status["atStart"] = label->text();
+            status["startsAtLine1"] = label->text().startsWith("Ln 1, Col 1");
+            const int line = moveTo(text, "print(value)");
+            text->moveCursor(QTextCursor::Right);
+            QCoreApplication::processEvents();
+            status["afterMove"] = label->text();
+            status["followsCursor"] = label->text().startsWith(QString("Ln %1, Col 2").arg(line));
+            status["saysSave"] = label->text().endsWith(" · formats and lints on save");
+        }
+        mReport["status"] = status;
+        checks["editorStatusLine"] = allTrue(status);
+
+        // The console's channels are tabs: REPL first; Problems counts the open files' problems.
+        QJsonObject tabs;
+        auto *channels = main->findChild<QTabBar *>(prefix + "console.channels");
+        tabs["tabBar"] = channels != nullptr;
+        if (channels && text) {
+            tabs["first"] = channels->tabText(0);
+            tabs["replFirst"] = channels->tabText(0) == "REPL";
+            triggerEditor(text, "save");
+            tabs["problemsCounted"] = waitFor(
+                [channels] {
+                    for (int i = 0; i < channels->count(); ++i)
+                        if (channels->tabText(i) == "Problems (1)")
+                            return true;
+                    return false;
+                },
+                30000);
+            QJsonArray texts;
+            for (int i = 0; i < channels->count(); ++i)
+                texts.append(channels->tabText(i));
+            tabs["texts"] = texts;
+        }
+        mReport["consoleTabs"] = tabs;
+        checks["consoleChannelTabs"] = allTrue(tabs);
+
+        mReport["output"] = output();
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
     }
 
     /** @brief Images of the Automation UI for design review: the main window with the plugin's

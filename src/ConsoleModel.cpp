@@ -14,7 +14,7 @@ namespace SwmmvisAutomation
 {
 ConsoleModel::ConsoleModel(QObject *parent) : QObject(parent)
 {
-    addChannel(repl, tr("Python"));
+    addChannel(repl, tr("REPL"));
 }
 
 void ConsoleModel::addChannel(const QString &id, const QString &title)
@@ -24,6 +24,14 @@ void ConsoleModel::addChannel(const QString &id, const QString &title)
     mChannels.insert(id, {title, {}});
     mOrder.append(id);
     emit channelAdded(id);
+}
+
+void ConsoleModel::setTitle(const QString &id, const QString &title)
+{
+    if (!mChannels.contains(id) || mChannels[id].title == title)
+        return;
+    mChannels[id].title = title;
+    emit titleChanged(id);
 }
 
 void ConsoleModel::append(const QString &channel, const QString &line)

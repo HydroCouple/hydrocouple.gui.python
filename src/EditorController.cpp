@@ -485,6 +485,17 @@ void EditorController::runCode(EditorView *view, bool selection)
     mRuns->startCell(document->path(), code + '\n', firstLine);
 }
 
+QString EditorController::saveBehavior() const
+{
+    auto *settings = mHost->settings();
+    const bool format = settings->value("formatOnSave", true).toBool();
+    const bool lint = settings->value("lintOnSave", true).toBool();
+    return format && lint ? tr("formats and lints on save")
+           : format       ? tr("formats on save")
+           : lint         ? tr("lints on save")
+                          : QString();
+}
+
 bool EditorController::saveDocument(ScriptDocument *document)
 {
     if (isProtected(document->path())) {
@@ -810,6 +821,12 @@ void EditorController::lint(ScriptDocument *document)
                      .arg(code, message);
     }
     document->setDiagnostics(diagnostics);
+    // The Problems tab counts the open files' problems.
+    int total = 0;
+    for (const auto &open : mDocuments->paths())
+        total += int(mDocuments->diagnostics(open).size());
+    mConsole->addChannel(problemsChannel, tr("Problems"));
+    mConsole->setTitle(problemsChannel, tr("Problems (%1)").arg(total));
     problem(
         lines.isEmpty()
             ? tr("%1: no problems.").arg(QFileInfo(path).fileName())

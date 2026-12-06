@@ -314,6 +314,19 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_imports_in_app PROPERTIES TIMEOUT 660)
+        # The design mockup's layout (UI-1).
+        add_test(NAME automation_ui_layout_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/ui-alignment/ui1/ui-layout-in-app"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=ui-layout -DTIMEOUT=300
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_ui_layout_in_app PROPERTIES TIMEOUT 360)
         add_test(NAME automation_pyside_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
             "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"

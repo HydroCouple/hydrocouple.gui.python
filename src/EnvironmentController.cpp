@@ -273,7 +273,7 @@ bool EnvironmentController::launch(const QString &name, const QString &folder,
         return false;
     }
     const auto channel = "env:" + name;
-    mConsole->addChannel(channel, tr("Environment %1").arg(name));
+    mConsole->addChannel(channel, channel);
     auto environment = QProcessEnvironment::systemEnvironment();
     environment.remove("PIP_CONFIG_FILE");
     const auto network = applyNetwork(&environment);

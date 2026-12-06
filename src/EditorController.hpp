@@ -89,6 +89,9 @@ public:
     /** @brief Save an open file as the Save command does. @return False if it is not open or
      * cannot be written. */
     Q_INVOKABLE bool save(const QString &path);
+    /** @brief What Save does besides writing, for the editor's status line: "formats and lints on
+     * save", "formats on save", "lints on save", or empty (plugin settings). */
+    QString saveBehavior() const;
     /** @brief Write a new tool from the template and open it. @param[in] title Its title.
      * @param[in] folder The workspace; empty for the first trusted project workspace, else the user
      * workspace. @return The new file, or empty when it was refused (Output says why). */

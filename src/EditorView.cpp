@@ -18,6 +18,7 @@
 #include <QInputDialog>
 #include <QAbstractItemView>
 #include <QCompleter>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QScrollBar>
@@ -129,6 +130,24 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
     connect(mFind, &QLineEdit::returnPressed, this, [this]() { find(false); });
     mFindBar->hide();
     layout->addWidget(mFindBar);
+
+    // Status line: the cursor's position and what Save does.
+    auto *status = new QLabel(this);
+    status->setObjectName(prefix + ".editor.status");
+    status->setContentsMargins(6, 2, 6, 2);
+    status->setForegroundRole(QPalette::PlaceholderText);
+    layout->addWidget(status);
+    const auto showStatus = [this, status]() {
+        const auto cursor = mEdit->textCursor();
+        auto text =
+            tr("Ln %1, Col %2").arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1);
+        if (const auto save = mController ? mController->saveBehavior() : QString();
+            !save.isEmpty())
+            text += " · " + save;
+        status->setText(text);
+    };
+    connect(mEdit, &QPlainTextEdit::cursorPositionChanged, this, showStatus);
+    showStatus();
 
     connect(save, &QAction::triggered, this, [this]() {
         if (mController)

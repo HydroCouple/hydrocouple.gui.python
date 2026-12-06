@@ -50,6 +50,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDockWidget>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -57,6 +58,7 @@
 #include <QMessageBox>
 #include <QPointer>
 
+#include <functional>
 #include <memory>
 
 using namespace OpenSWMM::Sdk;
@@ -289,13 +291,43 @@ public:
             for (auto *action : {job, interactive, isolated})
                 action->setEnabled(idle);
         });
-        const RibbonTabSpec tab{"automation",
-                                tr("Automation"),
-                                false,
-                                {{tr("Python"),
-                                  {"check", "open-script", "new-tool", "new-coupling", "run-script",
-                                   "run-interactive", "run-isolated", "stop"}}}};
+        // Panels: show and raise a dock. The SDK shows only the plugin's own docks, so the
+        // Analysis Toolbox is found by the host's object name; the button is off without it.
+        const auto panel = [host](const QString &text, const QString &tip,
+                                  const std::function<void()> &show) {
+            auto *action = new QAction(text, host->lifetime());
+            action->setToolTip(tip);
+            connect(action, &QAction::triggered, host->lifetime(), show);
+            return action;
+        };
+        auto *showWorkspace = panel(tr("Workspace"), tr("Show the Workspace panel"),
+                                    [host]() { host->ui()->showDock("workspace"); });
+        auto *showConsole = panel(tr("Python Console"), tr("Show the Python Console"),
+                                  [host]() { host->ui()->showDock("console"); });
+        const auto toolbox = [host]() {
+            return host->ui()->mainWindow()->findChild<QDockWidget *>("dockWidgetAnalysisToolBox");
+        };
+        auto *showToolbox =
+            panel(tr("Analysis Toolbox"), tr("Show the Analysis Toolbox"), [toolbox]() {
+                if (auto *dock = toolbox()) {
+                    dock->show();
+                    dock->raise();
+                }
+            });
+        showToolbox->setEnabled(toolbox() != nullptr);
+        // The run commands stay registered (command palette, shortcuts); the editor and the
+        // Workspace dock show them, so the ribbon does not (the design mockup, A1).
+        const RibbonTabSpec tab{
+            "automation",
+            tr("Automation"),
+            false,
+            {{tr("Python"), {"check"}},
+             {tr("Scripts and tools"), {"open-script", "new-tool", "new-coupling"}},
+             {tr("Panels"), {"show-workspace", "show-console", "show-toolbox"}}}};
         if (!host->ui()->registerAction("check", check) ||
+            !host->ui()->registerAction("show-workspace", showWorkspace) ||
+            !host->ui()->registerAction("show-console", showConsole) ||
+            !host->ui()->registerAction("show-toolbox", showToolbox) ||
             !host->ui()->registerAction("open-script", open) ||
             !host->ui()->registerAction("new-tool", newTool) ||
             !host->ui()->registerAction("new-coupling", newCoupling) ||

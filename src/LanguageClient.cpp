@@ -248,7 +248,7 @@ void LanguageServer::log(const QString &text)
 {
     if (!mConsole)
         return;
-    mConsole->addChannel(logChannel, tr("Language server"));
+    mConsole->addChannel(logChannel, logChannel);
     mConsole->append(logChannel, text);
 }
 

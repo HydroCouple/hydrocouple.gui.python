@@ -8,9 +8,13 @@ Python scripting for SWMMVis, as a plugin built against the installed SWMMVis GU
 
 ## What it does today
 
-The plugin adds an **Automation** ribbon tab with **Check Python**, **Open Script**, **New
-Tool**, **Run Script**, **Run Interactive**, **Run Isolated** and **Stop**, a **Python Console** dock, a
-**Workspace** dock, editor tabs (see [Editor](#editor)), Python tools in the Analysis Toolbox
+The plugin adds an **Automation** ribbon tab with three groups: **Python** (**Check Python**),
+**Scripts and tools** (**Open Script**, **New Tool**, **New Coupling Run**) and **Panels**
+(**Workspace**, **Python Console**, **Analysis Toolbox**, each showing and raising its dock). The run
+commands (**Run Script**, **Run Interactive**, **Run Isolated**, **Stop**) are in the editor's
+toolbar and the Workspace dock, and stay registered commands. The plugin also adds a **Python
+Console** dock (at the bottom, in the tabs of Output), a **Workspace** dock (on the left), editor
+tabs (see [Editor](#editor)), Python tools in the Analysis Toolbox
 (see [Python tools](#python-tools)) and a **Python** page in Preferences for environments (see
 [Environments](#environments)). Loading the plugin loads no Python. The first use of a command or of the console:
 
@@ -50,9 +54,11 @@ next start marks the run `crashed` and says so in Output. A script reaches its r
 `swmmvis.current_run()`: `.folder`, `.outputs`, `.mode`, `.snapshot` and `.progress(fraction,
 text)`.
 
-The **Python Console** dock shows one channel per run and a REPL (`code.InteractiveConsole`, on
-the GUI thread): type a statement and press Return; a statement that needs more lines shows the
-`... ` prompt, and Up and Down walk the input history. REPL input keeps no run record.
+The **Python Console** dock shows its channels as tabs: **REPL** first, then one per run,
+**Problems (N)** with the open files' problem count, `env:<name>` per environment and
+`language-server`. The REPL (`code.InteractiveConsole`, on the GUI thread): type a statement and
+press Return; a statement that needs more lines shows the `... ` prompt, and Up and Down walk the
+input history. REPL input keeps no run record.
 
 Scripts use `swmmvis`:
 
@@ -190,7 +196,8 @@ file again shows the unsaved text.
 The editor has line numbers, the current line, bracket matching, auto-indent, Tab as four spaces,
 comment toggle (Ctrl+/), find and replace (Ctrl+F) and go to line (Ctrl+L). Highlighting covers
 keywords, builtins, strings, comments, numbers, decorators and `# %%` cell markers. Its colors
-follow the SWMMVis theme.
+follow the SWMMVis theme. A status line under the text shows the cursor's line and column and what
+Save does ("Ln 4, Col 2 · formats and lints on save").
 
 **Save** (Ctrl+S in the editor):
 1. formats the file with `ruff format`, as one undo step;
@@ -226,7 +233,7 @@ The server runs in SWMMVis's own Python, so packages installed in an environment
 jedi analyzes in the workspace's environment, so completion offers that environment's packages
 and the base's, and nothing installed elsewhere. An untrusted workspace gets no language server.
 jedi's caches are in `<application cache>/python/jedi`, and its log is the Python Console's
-**Language server** channel.
+`language-server` channel.
 
 Closing SWMMVis while a script has unsaved changes asks first, naming the files:
 - **Save All** saves them (as Save does) and closes. If one cannot be saved, SWMMVis stays open
@@ -474,5 +481,6 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_coupling_templates_in_app` | The real SWMMVis with `tests/data/weir_model.inp` and its workspace trusted. New Coupling Run's invokable makes "Inflow" from `external_inflow.py`: `coupling/inflow.py`, a configuration whose model is `../weir_model.inp` and mode job, the driver open, and Inflow under Python tools › Coupling. With node J1, Inflow runs as a job and completes, with `inflow.csv` and a volume handed over. "Control" from `control_loop.py` (J2, W1, target 0.6 m) runs isolated and completes, with 120 rows of settings within [0, 1] that change. "Peers" from `split_peers.py` runs on `tests/data/split_peers.inp` (the engine test's deck) and completes. The runtime is unchanged. |
 | `automation_close_guard_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. An editor's file is made dirty. A close request on the main window shows the unsaved-scripts box naming the file, with Save All, Discard and Cancel. Cancel keeps SWMMVis open, with the text still unsaved and the file unchanged. A second close request answered with Save All writes the file and lets the window close. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
+| `automation_ui_layout_in_app` | The real SWMMVis with `tests/data/weir_model.inp`: the Automation tab has the groups Python, Scripts and tools, and Panels with their buttons, and the run commands are registered but not on it; each Panels button shows its hidden dock; the Python Console is at the bottom in the tabs of Output and the Workspace is alone on the left; the editor's status line starts at "Ln 1, Col 1", follows the cursor and says what Save does; the console's first tab is REPL, and saving a file with an unused import shows "Problems (1)". |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.
