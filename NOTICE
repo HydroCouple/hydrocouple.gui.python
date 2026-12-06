@@ -1,0 +1,35 @@
+SWMMVis Automation (openswmm.gui.python)
+Copyright 2026 HydroCouple contributors
+
+The original plugin code is licensed under GNU GPL version 3 or later.
+See LICENSE for the full terms. Contributor ownership remains with each author.
+
+GUI HOST
+
+This plugin is built against the installed SDK from openswmm.gui:
+https://github.com/HydroCouple/openswmm.gui
+This notice does not imply that this repository contains the GUI host or the
+OpenSWMM engine.
+
+BUNDLED PYTHON RUNTIME AND PACKAGES
+
+The build downloads a CPython runtime and Python packages, pinned by URL and
+SHA-256 in cmake/BaseRuntime.cmake, and places them beside the plugin. They are
+separately licensed by their respective copyright holders: CPython under the
+PSF License Agreement; NumPy under BSD-3-Clause; ruff under MIT; the language
+server (jedi-language-server, jedi, parso, lsprotocol, cattrs, attrs) under MIT;
+pygls, importlib_metadata and lazy-importer under Apache-2.0; typing_extensions
+under PSF-2.0; zipp under MIT; docstring-to-markdown under LGPL-2.1-or-later.
+The openswmm bindings come from the OpenSWMM engine build. README.md lists each
+package and version. The full license texts of these components are added to
+this repository and to the application's third-party notices when the plugin is
+packaged for distribution; preserve the applicable notices when redistributing
+the runtime.
+
+Qt is separately licensed by its copyright holders.
+
+COMMUNITY DOCUMENTS
+
+CODE_OF_CONDUCT.md is adapted from Contributor Covenant 3.0, stewarded by the
+Organization for Ethical Source and licensed under CC BY-SA 4.0. The full
+attribution and license link remain in that file.
