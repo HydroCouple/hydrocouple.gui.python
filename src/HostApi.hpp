@@ -40,6 +40,7 @@ class ISessionEvents;
 
 namespace SwmmvisAutomation
 {
+class Participants;
 /** @brief Dispatches Python's calls to the SDK; lives on the GUI thread. */
 class HostApi final : public QObject
 {
@@ -71,8 +72,12 @@ public:
      * refused. */
     void
     setCatalogSink(std::function<QJsonValue(const QString &, const QJsonObject &, QString *)> sink);
+    /** @brief The attached run participants, for `Participants.detach`. @param[in] participants
+     * Borrowed; outlives the calls. */
+    void setParticipants(Participants *participants) { mParticipants = participants; }
 
 private:
+    Participants *mParticipants = nullptr; ///< Borrowed; may be null.
     struct Scope;
     int answer(const QString &method, const QByteArray &arguments, QByteArray *reply);
     QJsonValue dispatch(const QString &method, const QJsonObject &arguments);

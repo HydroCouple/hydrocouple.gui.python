@@ -4,10 +4,12 @@
  * @details The interpreter runs isolated (no environment variables, no user site) from the bundled
  * runtime, or from a `venv` made from it, and installs no signal handlers. After it starts, the starting thread releases the GIL;
  * every later call takes it with PyGILState_Ensure, so calls may come from any thread. The
- * interpreter is never finalized. `_swmmvis` has three functions: `write(text)` appends text to the
+ * interpreter is never finalized. `_swmmvis` has four functions: `write(text)` appends text to the
  * plugin's Output; `call(method, arguments)` passes a JSON call to the plugin with the GIL released
  * and returns `(status, text)`; `run_on_gui(function)` runs a callable on the application's GUI
- * thread and returns its result or raises its exception.
+ * thread and returns its result or raises its exception; `attach_participant(participant,
+ * interval)` hands a run participant to the plugin. The plugin then calls the participant on a
+ * run's thread through swmmvis_bridge_participant_call().
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -19,6 +21,7 @@
 #include "swmmvis_bridge.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <string>
 
@@ -126,7 +129,10 @@ PyObject *runOnGui(PyObject *, PyObject *callable)
     PyEval_RestoreThread(saved);
     Py_DECREF(call.callable);
     if (status != 0) {
-        PyErr_SetString(PyExc_RuntimeError, "SWMMVis could not run the call on its GUI thread");
+        PyErr_SetString(PyExc_RuntimeError,
+                        status == 2 ? "SWMMVis calls are not available inside a run participant; "
+                                      "use run.log() or act after the run"
+                                    : "SWMMVis could not run the call on its GUI thread");
         return nullptr;
     }
     if (call.exception) {
@@ -134,6 +140,27 @@ PyObject *runOnGui(PyObject *, PyObject *callable)
         return nullptr;
     }
     return call.result;
+}
+PyObject *attachParticipant(PyObject *, PyObject *args)
+{
+    PyObject *participant = nullptr;
+    double interval = 0.;
+    if (!PyArg_ParseTuple(args, "Od:attach_participant", &participant, &interval))
+        return nullptr;
+    const auto handler = gHost.attach_participant;
+    void *const context = gHost.context;
+    if (!handler) {
+        PyErr_SetString(PyExc_RuntimeError, "SWMMVis Automation is not attached");
+        return nullptr;
+    }
+    std::string reply;
+    Py_INCREF(participant); // owned by the plugin once attached
+    PyThreadState *saved = PyEval_SaveThread();
+    const int status = handler(context, participant, interval, &appendReply, &reply);
+    PyEval_RestoreThread(saved);
+    if (status != 0)
+        Py_DECREF(participant);
+    return Py_BuildValue("(is#)", status, reply.data(), Py_ssize_t(reply.size()));
 }
 PyMethodDef methods[] = {
     {"write", write, METH_VARARGS,
@@ -144,6 +171,10 @@ PyMethodDef methods[] = {
     {"run_on_gui", runOnGui, METH_O,
      PyDoc_STR("run_on_gui(function)\n--\n\nCall function() on SWMMVis's GUI thread and return "
                "its result, or raise its exception.")},
+    {"attach_participant", attachParticipant, METH_VARARGS,
+     PyDoc_STR("attach_participant(participant, interval)\n--\n\nCall participant in every run "
+               "of the active model; return (status, text): 0 and a JSON result, or 1 and the "
+               "reason.")},
     {nullptr, nullptr, 0, nullptr}};
 PyModuleDef moduleDefinition = {PyModuleDef_HEAD_INIT,
                                 "_swmmvis",
@@ -317,6 +348,47 @@ const char *swmmvis_bridge_python_version(void)
     return Py_GetVersion();
 }
 
+int swmmvis_bridge_participant_call(void *participant, const char *method,
+                                    const swmmvis_bridge_step *step, const char *outcome,
+                                    char *error, size_t errorSize)
+{
+    if (!gStarted || !participant || !method || !step)
+        return fail("the participant cannot be called", error, errorSize);
+    Gil gil;
+    // _Adapter._call returns None, or the text of a refusal; it raises what the participant
+    // raised, after writing the traceback to Output.
+    PyObject *result = PyObject_CallMethod(
+        static_cast<PyObject *>(participant), "_call", "sKddss", method,
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(step->engine)), step->seconds,
+        step->dt, step->operation ? step->operation : "", outcome ? outcome : "");
+    if (!result)
+        return fail(takeException(), error, errorSize);
+    int status = 0;
+    if (result != Py_None) {
+        Py_ssize_t size = 0;
+        const char *utf8 =
+            PyUnicode_Check(result) ? PyUnicode_AsUTF8AndSize(result, &size) : nullptr;
+        status =
+            fail(utf8 ? std::string(utf8, size_t(size)) : std::string("refused"), error, errorSize);
+        PyErr_Clear();
+    }
+    Py_DECREF(result);
+    return status;
+}
+
+void swmmvis_bridge_participant_release(void *participant)
+{
+    if (!gStarted || !participant)
+        return;
+    Gil gil;
+    auto *object = static_cast<PyObject *>(participant);
+    if (PyObject *result = PyObject_CallMethod(object, "_release", nullptr))
+        Py_DECREF(result);
+    else
+        PyErr_Clear();
+    Py_DECREF(object);
+}
+
 void swmmvis_bridge_detach(void)
 {
     if (!gStarted) {
@@ -327,6 +399,7 @@ void swmmvis_bridge_detach(void)
     gHost.write = nullptr;
     gHost.call = nullptr;
     gHost.run_on_gui = nullptr;
+    gHost.attach_participant = nullptr;
     gHost.context = nullptr;
 }
 }

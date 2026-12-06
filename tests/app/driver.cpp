@@ -82,6 +82,12 @@
  *   window shows the unsaved-scripts box, and Cancel keeps SWMMVis open with the text still dirty
  *   and the file unchanged; a second close request answered with Save All writes the file and
  *   lets the window close. The report is written before the application ends.
+ * - `participant` (2k mode B): waits for the model; a trusted folder holds participants/attach.py
+ *   and detach.py, run interactively. Through IModelRuns: a reader's baseline run, then a run in
+ *   which a participant adds 0.1 m3/s at J1 before every step (ledger to 1e-6, export within 2 %);
+ *   a raising participant fails the run with its Python error; a call to the application from the
+ *   run thread is refused; a detach mid-run returns within 2 s with no call after it; and the step
+ *   loop's time with and without an idle participant, alternating runs of a 21,601-step variant.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -100,6 +106,7 @@
 #include <sdk/IApplicationServices.hpp>
 #include <sdk/IGuiExtension.hpp>
 #include <sdk/IModelInstance.hpp>
+#include <sdk/IModelRuns.hpp>
 #include <sdk/IProject.hpp>
 #include <sdk/ISessionEvents.hpp>
 #include <sdk/IUiHost.hpp>
@@ -119,6 +126,7 @@
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDateTimeEdit>
 #include <QDoubleSpinBox>
 #include <QSpinBox>
@@ -149,6 +157,10 @@
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
 #endif
 
 using namespace OpenSWMM::Sdk;
@@ -222,7 +234,8 @@ public:
             scenario == "editor-reopen" || scenario == "language" || scenario == "tools" ||
             scenario == "tools-run" || scenario == "tools-compose" ||
             scenario == "tools-compose-reopen" || scenario == "coupling" ||
-            scenario == "coupling-templates" || scenario == "close-guard") {
+            scenario == "coupling-templates" || scenario == "close-guard" ||
+            scenario == "participant") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -417,6 +430,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveCouplingTemplates);
             else if (mReport["scenario"] == "close-guard")
                 QTimer::singleShot(500, this, &AutomationDriver::driveCloseGuard);
+            else if (mReport["scenario"] == "participant")
+                QTimer::singleShot(500, this, &AutomationDriver::driveParticipant);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -3375,6 +3390,249 @@ private:
         return closed;
     }
 
+    /** @brief 2k mode B: Python participants in the application's own runs (2k.B1). */
+    void driveParticipant()
+    {
+        QJsonObject checks;
+        auto *workspaces = pluginObject("workspaces");
+        auto *runs = pluginObject("runs");
+        auto *modelRuns = qobject_cast<IModelRuns *>(mHost->lifetime());
+        checks["found"] = workspaces && runs && modelRuns && mActivity;
+        if (!checks["found"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto tests = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"));
+        const auto folder = run.filePath("participate");
+        const auto results = run.filePath("participant-results");
+        QDir().mkpath(folder);
+        QDir().mkpath(results);
+        QJsonObject setup;
+        setup["attachScript"] =
+            QFile::copy(tests.filePath("participants/attach.py"), folder + "/attach.py");
+        setup["detachScript"] =
+            QFile::copy(tests.filePath("participants/detach.py"), folder + "/detach.py");
+        writeText(folder + "/swmmvis-workspace.json",
+                  QJsonDocument(QJsonObject{{"name", "Participate"}}).toJson());
+        invoke<bool>(workspaces, "addFolder", folder);
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, folder);
+        // The overhead case's model: six hours at one-second steps (21,601 steps).
+        const auto modelPath = readySession().inputPath;
+        auto longModel = readText(modelPath).toUtf8();
+        longModel.replace("END_TIME 02:00:00", "END_TIME 06:00:00");
+        longModel.replace("ROUTING_STEP 5", "ROUTING_STEP 1");
+        const auto longInput = run.filePath("long/long.inp");
+        QDir().mkpath(run.filePath("long"));
+        writeText(longInput, longModel);
+        setup["longModel"] = longModel.contains("ROUTING_STEP 1");
+        mReport["setup"] = setup;
+        checks["setup"] = allTrue(setup);
+
+        // An interactive run of a workspace script, on the GUI thread; true when it succeeded.
+        const auto script = [&](const QString &name, const QStringList &arguments) {
+            QString runFolder;
+            QMetaObject::invokeMethod(runs, "start", Qt::DirectConnection,
+                                      Q_RETURN_ARG(QString, runFolder),
+                                      Q_ARG(QString, folder + "/" + name),
+                                      Q_ARG(QString, "interactive"), Q_ARG(QStringList, arguments));
+            return !runFolder.isEmpty() &&
+                   readJson(runFolder + "/run.json")["status"].toString() == "succeeded";
+        };
+        const auto attach = [&](const QString &kind, double interval = 0.) {
+            return script("attach.py",
+                          {kind, results + "/" + kind + ".json", QString::number(interval)});
+        };
+        const auto resultsOf = [&](const QString &kind) {
+            return readJson(results + "/" + kind + ".json");
+        };
+        // A run of the active model through IModelRuns, as the application's Run would start one.
+        const auto startModel = [&](const QString &label, const QString &input = {}) {
+            const auto session = readySession();
+            RunRequest request;
+            request.sessionId = session.sessionId;
+            request.loadGeneration = session.loadGeneration;
+            request.inputPath = input;
+            request.outputDirectory = run.filePath("model-runs/" + label);
+            request.label = label;
+            request.overwriteOutputs = true;
+            request.interactive = false;
+            request.attachResults = false;
+            QString error;
+            const auto id = modelRuns->startRun(request, &error);
+            if (id.isNull())
+                qWarning().noquote() << "Run refused:" << error;
+            return id;
+        };
+        auto finished = std::make_shared<QHash<QUuid, ProcessState>>();
+        auto *observer = new QObject(this);
+        mActivity->observeActivity(observer, {{ActivityEventKind::OperationFinished}, {}, {}},
+                                   [finished](const ActivityEvent &event) {
+                                       finished->insert(event.process.operationId, event.process);
+                                   });
+        const auto waitRun = [&](const QUuid &id) {
+            waitFor([&] { return id.isNull() || finished->contains(id); }, 120000);
+            waitFor([&] { return idle(runs); }, 5000);
+            return finished->value(id);
+        };
+        const auto runModel = [&](const QString &label, const QString &input = {}) {
+            return waitRun(startModel(label, input));
+        };
+        const auto detachAll = [&](const QString &record = {}) {
+            return script("detach.py", record.isEmpty() ? QStringList{} : QStringList{record});
+        };
+
+        // (a) Forcing: a baseline run with a reader, then a run that adds Q at J1 every step.
+        QJsonObject forcing;
+        forcing["attachReader"] = attach("reader");
+        const auto baseline = runModel("baseline");
+        forcing["detachReader"] = detachAll();
+        forcing["attachForcing"] = attach("forcing");
+        const auto forced = runModel("forced");
+        forcing["detachForcing"] = detachAll();
+        const auto reader = resultsOf("reader");
+        const auto added = resultsOf("forcing");
+        const double seconds = added["seconds"].toDouble();
+        const double predicted = 0.1 * seconds;
+        const double ledgerError = std::abs(added["forcedM3"].toDouble() - predicted) / predicted;
+        const double shortfall =
+            (predicted - (added["exportedM3"].toDouble() - reader["exportedM3"].toDouble())) /
+            predicted;
+        forcing["baselineSucceeded"] = baseline.phase == ProcessPhase::Succeeded;
+        forcing["forcedSucceeded"] = forced.phase == ProcessPhase::Succeeded;
+        forcing["readerForcedNothing"] = reader["forcedM3"].toDouble() == 0.;
+        forcing["calledEveryStep"] =
+            added["prepare"].toInt() == 1 && added["before"].toInt() > 100 &&
+            added["before"] == added["after"] && added["finish"].toInt() == 1 &&
+            added["outcome"].toString() == "succeeded";
+        forcing["borrowedSolver"] = added["borrowed"].toBool();
+        forcing["operationIsTheRun"] =
+            QUuid::fromString(added["operation"].toString()) == forced.operationId;
+        forcing["ledgerRelativeError"] = QString::number(ledgerError, 'g', 6);
+        forcing["exportShortfall"] = QString::number(shortfall, 'g', 6);
+        forcing["ledgerWithin1e-6"] = ledgerError <= 1e-6;
+        forcing["exportWithin2Percent"] = shortfall >= 0. && shortfall <= 0.02;
+        forcing["reader"] = reader;
+        forcing["forcing"] = added;
+        mReport["forcing"] = forcing;
+        checks["forcing"] = allTrue(forcing);
+
+        // (b) A participant that raises fails the run with its Python error.
+        QJsonObject raising;
+        raising["attached"] = attach("raising");
+        const auto failed = runModel("raising");
+        raising["detached"] = detachAll();
+        const auto raised = resultsOf("raising");
+        raising["error"] = failed.error;
+        raising["failed"] = failed.phase == ProcessPhase::Failed;
+        raising["errorNamesThePlugin"] = failed.error.contains("org.hydrocouple.swmmvis.python");
+        raising["errorHasTheException"] =
+            failed.error.contains("ValueError: participant failed on purpose");
+        raising["stoppedAtTheThirdCall"] = raised["after"].toInt() == 3;
+        raising["finishedFailed"] =
+            raised["finish"].toInt() == 1 && raised["outcome"].toString() == "failed";
+        mReport["raising"] = raising;
+        checks["raising"] = allTrue(raising);
+
+        // (c) Calls to the application from the run thread are refused.
+        QJsonObject guiCall;
+        guiCall["attached"] = attach("gui-call");
+        const auto refused = runModel("gui-call");
+        guiCall["detached"] = detachAll();
+        const auto called = resultsOf("gui-call");
+        guiCall["refusal"] = called["guiCallRefusal"];
+        guiCall["runSucceeded"] = refused.phase == ProcessPhase::Succeeded;
+        guiCall["refusedWithReason"] =
+            called["guiCallRefusal"].toString().contains("not available inside a run participant");
+        mReport["guiCall"] = guiCall;
+        checks["guiCall"] = allTrue(guiCall);
+
+        // (d) Detaching mid-run, from the GUI thread, returns promptly; no call follows.
+        QJsonObject detach;
+        detach["attached"] = attach("slow");
+        const auto slowId = startModel("slow");
+        waitFor([] { return false; }, 300); // let the run get going
+        detach["runningAtDetach"] = !slowId.isNull() && !finished->contains(slowId);
+        detach["detached"] = detachAll(results + "/detach.json");
+        const auto slow = waitRun(slowId);
+        const auto record = QJsonDocument::fromJson(readText(results + "/detach.json").toUtf8())
+                                .array()
+                                .at(0)
+                                .toObject();
+        const auto calls = resultsOf("slow");
+        detach["record"] = record;
+        detach["seconds"] = record["seconds"];
+        detach["within2Seconds"] = record["seconds"].toDouble() < 2.;
+        detach["noCallAfter"] =
+            calls["before"].toInt() + calls["after"].toInt() == record["callsAfterDetach"].toInt();
+        detach["runSucceeded"] = slow.phase == ProcessPhase::Succeeded;
+        detach["noFinish"] = calls["finish"].toInt() == 0;
+        mReport["detach"] = detach;
+        checks["detach"] = allTrue(detach);
+
+        // (e) Overhead of one idle participant (interval 0), alternating runs on 21,601 steps.
+        QJsonObject overhead;
+        QJsonArray loopWithout, loopWith, wallWithout, wallWith;
+        bool allSucceeded = true;
+        for (int i = 0; i < 5; ++i)
+            for (const bool with : {false, true}) {
+                if (with)
+                    allSucceeded = attach("idle") && allSucceeded;
+                const auto label = QString("%1%2").arg(with ? "with" : "without").arg(i);
+                QElapsedTimer timer;
+                timer.start();
+                const auto state = runModel(label, longInput);
+                const double wall = double(timer.nsecsElapsed()) / 1e6;
+                if (with)
+                    allSucceeded = detachAll() && allSucceeded;
+                allSucceeded = allSucceeded && state.phase == ProcessPhase::Succeeded;
+                (with ? wallWith : wallWithout).append(wall);
+                (with ? loopWith : loopWithout)
+                    .append(stepLoopMs(run.filePath("model-runs/" + label + "/long.runlog.txt")));
+            }
+        const auto median = [](const QJsonArray &values) {
+            QList<double> sorted;
+            for (const auto &value : values)
+                sorted.append(value.toDouble());
+            std::sort(sorted.begin(), sorted.end());
+            return sorted.isEmpty() ? -1. : sorted[sorted.size() / 2];
+        };
+        const int steps = resultsOf("idle")["before"].toInt();
+        overhead["steps"] = steps;
+        overhead["stepLoopWithoutMs"] = loopWithout;
+        overhead["stepLoopWithMs"] = loopWith;
+        overhead["wallWithoutMs"] = wallWithout;
+        overhead["wallWithMs"] = wallWith;
+        const double difference = median(loopWith) - median(loopWithout);
+        overhead["medianStepLoopDifferenceMs"] = QString::number(difference);
+        overhead["perStepMicroseconds"] =
+            QString::number(steps > 0 ? difference * 1e3 / steps : -1.);
+        overhead["allSucceeded"] = allSucceeded;
+        overhead["measured"] =
+            steps >= 21600 && median(loopWith) >= 0. && median(loopWithout) >= 0.;
+        mReport["overhead"] = overhead;
+        checks["overhead"] = allTrue(overhead);
+
+        delete observer;
+        mReport["output"] = output();
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
+    }
+    /** @brief Milliseconds between a run log's "step loop" and "end" lines; -1 if absent. */
+    static double stepLoopMs(const QString &path)
+    {
+        QDateTime begin, end;
+        for (const auto &line : readText(path).split('\n')) {
+            const auto when = QDateTime::fromString(line.left(23), Qt::ISODateWithMs);
+            if (line.endsWith(" step loop"))
+                begin = when;
+            else if (line.endsWith(" end"))
+                end = when;
+        }
+        return begin.isValid() && end.isValid() ? double(begin.msecsTo(end)) : -1.;
+    }
     void driveCloseGuard()
     {
         QJsonObject checks;

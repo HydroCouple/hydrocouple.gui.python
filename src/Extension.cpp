@@ -34,6 +34,7 @@
 #include "EnvironmentPreferences.hpp"
 #include "HostApi.hpp"
 #include "LanguageClient.hpp"
+#include "Participants.hpp"
 #include "PythonSession.hpp"
 #include "RunController.hpp"
 #include "RuntimeLayout.hpp"
@@ -92,6 +93,10 @@ public:
         mSession = new PythonSession(layout, host->manifest().engineAbiTag, host->console(), api,
                                      host->lifetime());
         mSession->setObjectName("ext." + info().id + ".session");
+        // Coupling mode B: Python participants in the application's own runs.
+        mParticipants = new Participants(host, host->lifetime());
+        mSession->setParticipants(mParticipants);
+        api->setParticipants(mParticipants);
         auto *check = new QAction(tr("Check Python"), host->lifetime());
         check->setToolTip(tr("Start Python if needed and print the engine ABI tag to Output"));
         connect(check, &QAction::triggered, mSession, &PythonSession::printEngineAbiTag);
@@ -338,6 +343,9 @@ public:
     {
         if (mEditor)
             mEditor->installCloseGuard(nullptr);
+        // Before Python is detached: ending a registration releases its Python reference.
+        if (mParticipants)
+            mParticipants->detachAll();
         if (mSession)
             mSession->detach();
     }
@@ -367,6 +375,7 @@ public:
 private:
     QPointer<PythonSession> mSession;
     QPointer<EditorController> mEditor;
+    QPointer<Participants> mParticipants;
     std::unique_ptr<ConsolePanelFactory> mConsoleFactory; ///< Borrowed by the host.
     std::unique_ptr<EditorViewFactory> mEditorFactory;    ///< Borrowed by the host.
     std::unique_ptr<WorkspacePanelFactory> mWorkspaceFactory;    ///< Borrowed by the host.

@@ -8,6 +8,8 @@
  */
 #include "HostApi.hpp"
 
+#include "Participants.hpp"
+
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/IActivityEvents.hpp>
 #include <sdk/IApplicationServices.hpp>
@@ -83,6 +85,14 @@ int HostApi::call(const QString &method, const QByteArray &arguments, QByteArray
     if (method == "Host.on_gui_thread") {
         *reply = gui ? R"({"result":true})" : R"({"result":false})";
         return Ok;
+    }
+    // A run participant's thread: the GUI thread may be waiting for this run.
+    if (Participants::callInProgress()) {
+        *reply = tr("SWMMVis calls are not available inside a run participant; use run.log() or "
+                    "act after the run (%1).")
+                     .arg(method)
+                     .toUtf8();
+        return Refused;
     }
     if (method == "Run.progress") {
         const auto values = QJsonDocument::fromJson(arguments).object();
@@ -198,6 +208,12 @@ QJsonValue HostApi::dispatch(const QString &method, const QJsonObject &arguments
         if (!why.isEmpty())
             throw Refusal{why};
         return value;
+    }
+    if (method == "Participants.detach") {
+        QString why = tr("Run participants are unavailable.");
+        if (!mParticipants || !mParticipants->detach(arguments["id"].toString(), &why))
+            throw Refusal{why};
+        return {};
     }
     if (method == "App.instances") {
         QJsonArray instances;

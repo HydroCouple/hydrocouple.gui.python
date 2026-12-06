@@ -24,7 +24,7 @@ extern "C" {
 #endif
 
 /** @brief Version of swmmvis_bridge_host this header describes. */
-#define SWMMVIS_BRIDGE_VERSION 4
+#define SWMMVIS_BRIDGE_VERSION 5
 
 /** @brief Receiver of text written with `_swmmvis.write()`; called with the GIL held. */
 typedef void (*swmmvis_bridge_write_fn)(void *context, const char *utf8, size_t size);
@@ -49,6 +49,26 @@ typedef int (*swmmvis_bridge_call_fn)(void *context, const char *method, const c
 typedef int (*swmmvis_bridge_run_on_gui_fn)(void *context, void (*function)(void *payload),
                                             void *payload);
 
+/** @brief Handler of `_swmmvis.attach_participant(participant, interval)`.
+ * @details Called on the GUI thread with the GIL released. On success the plugin owns the
+ * reference to participant and releases it with swmmvis_bridge_participant_release(); on failure
+ * the bridge keeps it. Before returning, the handler passes its reply to reply: on success a JSON
+ * object `{"result": {"id": …, "model": …}}`, otherwise the error text.
+ * @param[in] context swmmvis_bridge_host::context. @param[in] participant New reference to the
+ * Python adapter (`swmmvis.participants._Adapter`). @param[in] interval Simulated seconds.
+ * @param[in] reply Receiver of the reply. @param[in] reply_context Passed back to reply.
+ * @return 0 when attached, 1 when refused. */
+typedef int (*swmmvis_bridge_attach_fn)(void *context, void *participant, double interval,
+                                        swmmvis_bridge_reply_fn reply, void *reply_context);
+
+/** @brief Where a run is when it calls a participant (IRunParticipants' RunStep). */
+typedef struct swmmvis_bridge_step {
+    void *engine;          /**< Borrowed engine handle, valid only during the call. */
+    double seconds;        /**< Simulated seconds since the run's start. */
+    double dt;             /**< Step length in seconds; 0 outside a step. */
+    const char *operation; /**< UTF-8 operation id of the run. */
+} swmmvis_bridge_step;
+
 /** @brief Values the plugin passes when it starts the interpreter. */
 typedef struct swmmvis_bridge_host {
     int version;                   /**< SWMMVIS_BRIDGE_VERSION. */
@@ -61,6 +81,8 @@ typedef struct swmmvis_bridge_host {
     /** UTF-8 folder of a `venv` made from python_home to start in; null or empty for the base.
      * Read only by the call that starts the interpreter. */
     const char *environment;
+    swmmvis_bridge_attach_fn
+        attach_participant; /**< Handler of `_swmmvis.attach_participant()`; may be null. */
 } swmmvis_bridge_host;
 
 /** @brief Start the interpreter on first call, or replace the host callbacks on later calls.
@@ -98,6 +120,20 @@ SWMMVIS_BRIDGE_EXPORT int swmmvis_bridge_interrupt(unsigned long thread_ident);
 SWMMVIS_BRIDGE_EXPORT const char *swmmvis_bridge_python_version(void);
 /** @brief Drop the host callbacks, so no call reaches a plugin that is being unloaded. */
 SWMMVIS_BRIDGE_EXPORT void swmmvis_bridge_detach(void);
+/** @brief Call a participant's method on the calling thread (a run's thread), taking the GIL.
+ * @param[in] participant Reference passed to swmmvis_bridge_attach_fn.
+ * @param[in] method `prepare`, `before_step`, `after_step` or `finish`.
+ * @param[in] step The run. @param[in] outcome For `finish`: `succeeded`, `failed` or `cancelled`;
+ * otherwise null. @param[out] error "Type: message" of a raised exception, or the reason
+ * `prepare` refused the run; the traceback goes to Output. @param[in] error_size Capacity of
+ * error. @return 0 on success, 1 when the method raised or `prepare` refused. */
+SWMMVIS_BRIDGE_EXPORT int swmmvis_bridge_participant_call(void *participant, const char *method,
+                                                          const swmmvis_bridge_step *step,
+                                                          const char *outcome, char *error,
+                                                          size_t error_size);
+/** @brief Drop a participant reference, taking the GIL; its run objects go with it.
+ * @param[in] participant Reference passed to swmmvis_bridge_attach_fn. */
+SWMMVIS_BRIDGE_EXPORT void swmmvis_bridge_participant_release(void *participant);
 
 /** @brief Function-pointer types the plugin resolves with dlsym or GetProcAddress. */
 typedef int (*swmmvis_bridge_start_fn)(const swmmvis_bridge_host *, int *, char *, size_t);
@@ -108,6 +144,9 @@ typedef void (*swmmvis_bridge_detach_fn)(void);
 typedef unsigned long (*swmmvis_bridge_thread_ident_fn)(void);
 typedef int (*swmmvis_bridge_interrupt_fn)(unsigned long);
 typedef const char *(*swmmvis_bridge_python_version_fn)(void);
+typedef int (*swmmvis_bridge_participant_call_fn)(void *, const char *, const swmmvis_bridge_step *,
+                                                  const char *, char *, size_t);
+typedef void (*swmmvis_bridge_participant_release_fn)(void *);
 
 #ifdef __cplusplus
 }
