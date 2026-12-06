@@ -28,7 +28,8 @@
  *   is listed untrusted; a script there is refused before Python starts and Sync is refused;
  *   then binds it to a new environment `ws`, trusts it from the Workspace dock's banner, Syncs a
  *   local wheel and runs its run configuration (with arguments) from the dock; an added folder
- *   bound to the base runs isolated in the base; saves the project.
+ *   bound to the base runs isolated in the base; a script in a sub-folder records its run in
+ *   the workspace's runs folder; saves the project.
  * - `workspaces-reopen` (launch 2, the saved `.oswp` opened): the workspace, its binding and
  *   trust come back, and Python starts in `ws` because of the project.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
@@ -1365,6 +1366,19 @@ private:
         configured["sessionInWs"] = session->property("environment").toString() == "ws";
         mReport["runConfiguration"] = configured;
         checks["runConfigurationRunsInTheBoundEnvironment"] = allTrue(configured);
+
+        // A script in a sub-folder records its run in the workspace's runs folder (A8).
+        QJsonObject nested;
+        QDir().mkpath(folder + "/sub");
+        QFile::copy(scripts.filePath("workspace_probe.py"), folder + "/sub/probe.py");
+        const auto nestedFolder = startRun(runs, folder + "/sub/probe.py", "job");
+        nested["folder"] = nestedFolder;
+        nested["finished"] =
+            !nestedFolder.isEmpty() && waitFor([runs] { return idle(runs); }, 120000);
+        nested["inWorkspaceRuns"] = nestedFolder.startsWith(folder + "/.swmmvis/runs/");
+        nested["notBesideTheScript"] = !QFileInfo::exists(folder + "/sub/.swmmvis");
+        mReport["nestedScript"] = nested;
+        checks["nestedScriptRecordsInItsWorkspace"] = allTrue(nested);
 
         // An added folder bound to the base runs isolated in the base; the session stays in ws.
         const auto added = run.filePath("added");

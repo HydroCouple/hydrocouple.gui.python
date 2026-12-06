@@ -16,7 +16,8 @@
  * Each run prints to its own Python Console channel, named after its run folder, and to
  * `stdout.log`; a traceback also goes to Output, located at the script line it came from.
  *
- * Every run writes `<script folder>/.swmmvis/runs/<UTC time>-<script name>/` with `run.json`
+ * Every run writes `<workspace>/.swmmvis/runs/<UTC time>-<script name>/` (for a script outside
+ * every workspace, `<script folder>/.swmmvis/runs/...`) with `run.json`
  * (script and its SHA-256, arguments, mode, times, status, exit, Python, environment and package versions,
  * engine ABI tag, application version, autosaves, snapshot), `stdout.log`, `outputs/` and, for isolated runs,
  * `snapshot/`. Before an interactive or job run, every project with an open model is autosaved.

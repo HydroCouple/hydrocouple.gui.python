@@ -313,8 +313,10 @@ void RunController::recoverCrashedRun()
 
 QString RunController::makeFolder(const QString &script) const
 {
+    // A workspace's scripts record in the workspace; any other script beside itself (A8).
     const QFileInfo file(script);
-    const QDir runs(file.dir().filePath(".swmmvis/runs"));
+    const auto workspace = mWorkspaces ? mWorkspaces->workspaceOf(script) : QString();
+    const QDir runs((workspace.isEmpty() ? file.path() : workspace) + "/.swmmvis/runs");
     const auto base = QDateTime::currentDateTimeUtc().toString("yyyyMMdd'T'HHmmss'Z'") + "-" +
                       file.completeBaseName();
     auto name = base;
