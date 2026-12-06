@@ -18,7 +18,7 @@ long-term support commitment.
 address used by the OpenSWMM Gymnasium project. If that channel is unavailable,
 contact [support@hydrocouple.org](mailto:support@hydrocouple.org).
 
-The source repository is planned as
+The source repository is
 [HydroCouple/hydrocouple.gui.python](https://github.com/HydroCouple/hydrocouple.gui.python).
 If private GitHub security advisories are enabled there, its Security tab may also
 be used. Source publication alone does not establish that an advisory workflow is

@@ -3,9 +3,9 @@
 Thank you for your interest in contributing to **openswmm.gui.python**! This document outlines the governance model, contribution workflow, and standards that keep the project healthy, reproducible, and scientifically rigorous. Please read it carefully before opening an issue, submitting a pull request, or proposing a major change.
 
 SWMMVis Automation adds Python scripting, Analysis Toolbox tools and runtime
-coupling to SWMMVis. Its public repository is planned as
-[HydroCouple/hydrocouple.gui.python](https://github.com/HydroCouple/hydrocouple.gui.python);
-no remote exists yet. The plugin ID is `org.hydrocouple.swmmvis.python` and the
+coupling to SWMMVis. Its public repository is hosted at
+[HydroCouple/hydrocouple.gui.python](https://github.com/HydroCouple/hydrocouple.gui.python).
+The plugin ID is `org.hydrocouple.swmmvis.python` and the
 Python import name is `swmmvis`. Automated review, repository protections and
 archival releases require separate configuration and verification. Contacts and
 contributor agreements below remain applicable.
