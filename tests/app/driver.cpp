@@ -4184,17 +4184,17 @@ private:
             folder + "/swmmvis-workspace.json",
             QJsonDocument(
                 QJsonObject{{"name", "Dock"},
-                            {"runs", QJsonArray{QJsonObject{
-                                         {"name", "Inflow"},
-                                         {"kind", "participant"},
-                                         {"driver", "inflow.py"},
-                                         {"interval", 0},
-                                         {"parameters", QJsonObject{{"flow", 0.1},
-                                                                    {"node", "J1"},
-                                                                    {"results", results}}}},
-                               QJsonObject{{"name", "Raising"},
-                                           {"kind", "participant"},
-                                           {"driver", "raising.py"}}}}})
+                            {"runs", QJsonArray{QJsonObject{{"name", "Inflow"},
+                                                            {"kind", "participant"},
+                                                            {"driver", "inflow.py"},
+                                                            {"interval", 0},
+                                                            {"parameters",
+                                                             QJsonObject{{"flow", 0.1},
+                                                                         {"node", "J1"},
+                                                                         {"results", results}}}},
+                                                QJsonObject{{"name", "Raising"},
+                                                            {"kind", "participant"},
+                                                            {"driver", "raising.py"}}}}})
                 .toJson());
         invoke<bool>(workspaces, "addFolder", folder);
         QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, folder);

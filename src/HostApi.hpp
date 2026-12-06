@@ -80,7 +80,7 @@ public:
     void setExtensions(PythonExtensions *extensions) { mExtensions = extensions; }
 
 private:
-    Participants *mParticipants = nullptr; ///< Borrowed; may be null.
+    Participants *mParticipants = nullptr;   ///< Borrowed; may be null.
     PythonExtensions *mExtensions = nullptr; ///< Borrowed; may be null.
     struct Scope;
     int answer(const QString &method, const QByteArray &arguments, QByteArray *reply);
