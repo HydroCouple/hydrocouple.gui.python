@@ -1,0 +1,27 @@
+{
+ "templates": [
+  {"file": "two_engine_exchange.py", "title": "Two-engine exchange",
+   "description": "An upstream model's outfall flows onto a downstream 2D surface each window; both engines' receipts are checked.",
+   "roles": ["upstream", "downstream"], "parameters": {"outfall": "", "cell": 0},
+   "interval": 300, "mode": "isolated"},
+  {"file": "external_inflow.py", "title": "External inflow from a Python model",
+   "description": "A linear reservoir written in Python feeds a node of the model each window.",
+   "roles": ["model"],
+   "parameters": {"node": "", "rain_m3_s": 1.0, "rain_seconds": 1800, "k_seconds": 900},
+   "interval": 300, "mode": "job"},
+  {"file": "control_loop.py", "title": "Real-time control loop",
+   "description": "Each window reads a node's depth and sets a link's setting toward a target depth.",
+   "roles": ["model"],
+   "parameters": {"node": "", "link": "", "target_depth": 0.5, "gain": 1.0},
+   "interval": 60, "mode": "isolated"},
+  {"file": "split_peers.py", "title": "1D-2D split peers",
+   "description": "The engine's native network and surface peers on one 2D model, exchanging at every step.",
+   "roles": ["model"], "parameters": {}, "interval": 60, "mode": "isolated"},
+  {"file": "runtime_2d.py", "title": "Two-domain 2D exchange",
+   "description": "Water and species enter a 2D model's surface and groundwater at exact exchange times, with their receipts.",
+   "roles": ["model"],
+   "parameters": {"surface_cell": 0, "groundwater_cell": 0, "flow_m3_s": 0.001, "species": "TSS",
+                  "concentration": 5},
+   "interval": 10, "mode": "isolated"}
+ ]
+}

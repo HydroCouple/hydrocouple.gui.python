@@ -103,7 +103,8 @@ add_custom_command(OUTPUT "${_swmmvis_python_stamp}" "${SWMMVIS_PYTHON_LIBRARY}"
     VERBATIM)
 
 # The pure-Python swmmvis package, staged after the runtime and again whenever it changes.
-file(GLOB_RECURSE _swmmvis_python_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/python/swmmvis/*.py")
+file(GLOB_RECURSE _swmmvis_python_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/python/swmmvis/*.py"
+    "${PROJECT_SOURCE_DIR}/python/swmmvis/*.json")
 set(_swmmvis_package_stamp "${CMAKE_BINARY_DIR}/swmmvis_package.stamp")
 add_custom_command(OUTPUT "${_swmmvis_package_stamp}"
     COMMAND "${CMAKE_COMMAND}"

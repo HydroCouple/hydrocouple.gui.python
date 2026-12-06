@@ -27,7 +27,8 @@
  *
  * New Tool writes a tool file from a template into a workspace's `tools/` folder and opens it;
  * Save Script as Tool writes a tool there that runs a workspace's script with `runpy`. ToolCatalog
- * registers both as soon as they are written.
+ * registers both as soon as they are written. New Coupling Run copies a coupling template that
+ * SWMMVis ships into the workspace's `coupling/` folder, adds its configuration and opens it.
  *
  * Double-clicking a located line in Output opens its file at that line. Colors follow the host's
  * theme.
@@ -89,6 +90,16 @@ public:
     /** @brief Write a tool that runs a workspace's script, as Save Script as Tool does, and open
      * it. @return The tool's file, or empty when it was refused (Output says why). */
     Q_INVOKABLE QString saveScriptAsTool(const QString &path);
+    /** @brief The coupling templates SWMMVis ships: maps of `file`, `title`, `description`,
+     * `roles`, `parameters`, `interval` and `mode`, from their `templates.json`. */
+    Q_INVOKABLE QVariantList couplingTemplates() const;
+    /** @brief Make a coupling run from a template, as New Coupling Run does: copy the template to
+     * `<workspace>/coupling/<name>.py`, add a configuration to `swmmvis-workspace.json` (the first
+     * role is the active model), list it and open the driver. @param[in] file The template's
+     * file name. @param[in] folder The workspace; empty for the first trusted project workspace,
+     * else the user workspace. @return The driver, or empty when refused (Output says why). */
+    Q_INVOKABLE QString newCoupling(const QString &file, const QString &name,
+                                    const QString &folder = {});
     /** @brief Rename the name at a one-based line and column of an open file, as Rename does.
      * @return False when no request could be sent (Output or the status bar says why). */
     Q_INVOKABLE bool rename(const QString &path, int line, int column, const QString &name);
@@ -130,6 +141,8 @@ private:
               QByteArray *output, QString *error) const;
     void problem(const QString &text);
     QString writeTool(const QString &folder, const QString &stem, const QByteArray &text, int line);
+    QString defaultWorkspace() const;
+    QString couplingTemplateFolder() const;
     Choice confirmEnvironment(const QString &path, bool offerIsolated);
     EditorView *viewOf(const ScriptDocument *document) const;
     OpenSWMM::Sdk::IModelInstance *instanceFor(const QString &path) const;

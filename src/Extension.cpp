@@ -17,6 +17,8 @@
  * a tool's panel runs it as a job, or isolated, and History shows its results. Installed packages
  * that advertise `swmmvis.tools` entry points add tools too, and are listed as this plugin's
  * children. "New Tool" writes a tool from a template; scripts call tools with `app.tools.run`.
+ * Coupling run configurations drive engines in step from a script; "New Coupling Run" makes one
+ * from a template.
  * Loading the plugin loads no Python.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
@@ -242,6 +244,27 @@ public:
             if (ok && !title.trimmed().isEmpty())
                 editor->newTool(title);
         });
+        auto *newCoupling = new QAction(tr("New Coupling Run"), host->lifetime());
+        newCoupling->setToolTip(
+            tr("Make a coupling run in the workspace from a template SWMMVis ships"));
+        connect(newCoupling, &QAction::triggered, editor, [host, editor]() {
+            QStringList titles, files;
+            for (const auto &value : editor->couplingTemplates()) {
+                titles << value.toMap()["title"].toString();
+                files << value.toMap()["file"].toString();
+            }
+            bool ok = false;
+            const auto title =
+                QInputDialog::getItem(host->ui()->mainWindow(), tr("New Coupling Run"),
+                                      tr("Template:"), titles, 0, false, &ok);
+            if (!ok || title.isEmpty())
+                return;
+            const auto name =
+                QInputDialog::getText(host->ui()->mainWindow(), tr("New Coupling Run"), tr("Name:"),
+                                      QLineEdit::Normal, title, &ok);
+            if (ok && !name.trimmed().isEmpty())
+                editor->newCoupling(files.value(titles.indexOf(title)), name);
+        });
         auto *stop = new QAction(tr("Stop"), host->lifetime());
         stop->setToolTip(tr("Stop the running script"));
         stop->setEnabled(false);
@@ -256,11 +279,12 @@ public:
                                 tr("Automation"),
                                 false,
                                 {{tr("Python"),
-                                  {"check", "open-script", "new-tool", "run-script",
+                                  {"check", "open-script", "new-tool", "new-coupling", "run-script",
                                    "run-interactive", "run-isolated", "stop"}}}};
         if (!host->ui()->registerAction("check", check) ||
             !host->ui()->registerAction("open-script", open) ||
             !host->ui()->registerAction("new-tool", newTool) ||
+            !host->ui()->registerAction("new-coupling", newCoupling) ||
             !host->ui()->registerAction("run-script", job) ||
             !host->ui()->registerAction("run-interactive", interactive) ||
             !host->ui()->registerAction("run-isolated", isolated) ||

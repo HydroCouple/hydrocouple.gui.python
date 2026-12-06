@@ -73,6 +73,11 @@
  *   run, and coupling.json names the snapshot and the copy; the run's upstream output is the open
  *   model's active results and a time-series plot of O1 opens from it, and the outputs are File
  *   results in History; "Slow" is canceled from History within 3 s and its child process is gone.
+ * - `coupling-templates`: waits for the model; trusts the project's workspace; New Coupling Run
+ *   (its invokable) makes "Inflow" from external_inflow.py, which runs as a job and hands volume
+ *   to J1; "Control" from control_loop.py runs isolated and moves W1's setting within [0, 1];
+ *   "Peers" from split_peers.py runs on AUTOMATION_TEST_SCRIPTS/../data/split_peers.inp and
+ *   settles, with History saying how.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -212,7 +217,8 @@ public:
             scenario == "workspaces-reopen" || scenario == "editor" ||
             scenario == "editor-reopen" || scenario == "language" || scenario == "tools" ||
             scenario == "tools-run" || scenario == "tools-compose" ||
-            scenario == "tools-compose-reopen" || scenario == "coupling") {
+            scenario == "tools-compose-reopen" || scenario == "coupling" ||
+            scenario == "coupling-templates") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -403,6 +409,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveToolsComposeReopen);
             else if (mReport["scenario"] == "coupling")
                 QTimer::singleShot(500, this, &AutomationDriver::driveCoupling);
+            else if (mReport["scenario"] == "coupling-templates")
+                QTimer::singleShot(500, this, &AutomationDriver::driveCouplingTemplates);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -3126,6 +3134,206 @@ private:
         slow["recordStopped"] = slowRecord["status"].toString() == "stopped";
         mReport["slow"] = slow;
         checks["cancelEndsTheChild"] = allTrue(slow);
+
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    /** @brief A coupling configuration's entry in a workspace's swmmvis-workspace.json. */
+    static QJsonObject configurationIn(const QString &workspace, const QString &name)
+    {
+        for (const auto &value : readJson(workspace + "/swmmvis-workspace.json")["runs"].toArray())
+            if (value.toObject()["name"].toString() == name)
+                return value.toObject();
+        return {};
+    }
+    /** @brief Change a configuration's parameters or models in the file, then refresh. */
+    static void updateConfiguration(QObject *workspaces, const QString &workspace,
+                                    const QString &name, const QString &field,
+                                    const QJsonObject &values)
+    {
+        const auto path = workspace + "/swmmvis-workspace.json";
+        auto document = readJson(path);
+        auto runs = document["runs"].toArray();
+        for (int i = 0; i < runs.size(); ++i) {
+            auto run = runs[i].toObject();
+            if (run["name"].toString() != name)
+                continue;
+            auto current = run[field].toObject();
+            for (auto it = values.begin(); it != values.end(); ++it)
+                current[it.key()] = it.value();
+            run[field] = current;
+            runs[i] = run;
+        }
+        document["runs"] = runs;
+        writeText(path, QJsonDocument(document).toJson());
+        QMetaObject::invokeMethod(workspaces, "refresh", Qt::DirectConnection);
+    }
+
+    void driveCouplingTemplates()
+    {
+        QJsonObject checks;
+        auto *catalog = pluginObject("tools");
+        auto *workspaces = pluginObject("workspaces");
+        auto *runs = pluginObject("runs");
+        auto *editor = pluginObject("editor");
+        checks["found"] = catalog && workspaces && runs && editor;
+        if (!checks["found"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto tests = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"));
+        const auto scripts = run.filePath("scripts");
+        QDir().mkpath(scripts + "/models");
+        QFile::copy(tests.filePath("../data/split_peers.inp"), scripts + "/models/split_peers.inp");
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, scripts);
+        const QString base = "py.coupling.weir-model-scripts.";
+        const auto idle = [runs] { return runs->property("state").toString() == "idle"; };
+        const auto toolParameters = [catalog](const QString &id) {
+            for (const auto &tool : invoke<QVariantList>(catalog, "tools"))
+                if (tool.toMap()["id"].toString() == id)
+                    return QJsonObject::fromVariantMap(
+                        tool.toMap()["configuration"].toMap()["parameters"].toMap());
+            return QJsonObject{};
+        };
+        const auto runFromToolbox = [&](const QString &title, const QString &id) {
+            // The toolbox rebuilds its tree on the next turn of the event loop after a change.
+            waitFor([&] { return !toolboxPath(title).isEmpty(); }, 30000);
+            QJsonObject result{{"path", QJsonArray::fromStringList(toolboxPath(title))}};
+            result["activated"] = openToolRow(title);
+            auto *panel = toolPanel(id);
+            result["opened"] = panel != nullptr;
+            if (!panel) {
+                QJsonArray panels;
+                for (auto *widget : QApplication::allWidgets())
+                    if (widget->objectName().startsWith("ext." + pluginId + ".tool.panel."))
+                        panels.append(widget->objectName());
+                result["panels"] = panels;
+                return result;
+            }
+            result["clicked"] = clickPart(panel, "run");
+            result["settled"] = waitFor(
+                [&] {
+                    const auto status = historyStatus(id);
+                    return (status == "Completed" || status == "Completed with warnings" ||
+                            status == "Failed" || status == "Canceled") &&
+                           idle();
+                },
+                180000);
+            result["history"] = historyRecord(id);
+            result["folder"] = runs->property("folder").toString();
+            result["record"] = readJson(result["folder"].toString() + "/run.json");
+            return result;
+        };
+
+        // New Coupling Run: external_inflow.py as "Inflow".
+        QJsonObject made;
+        const auto driver = invoke<QString>(editor, "newCoupling", QString("external_inflow.py"),
+                                            QString("Inflow"), QString());
+        made["driver"] = driver;
+        made["written"] = driver == scripts + "/coupling/inflow.py" && QFileInfo::exists(driver);
+        made["opened"] = waitFor([&] { return editorText(driver) != nullptr; }, 10000);
+        const auto inflow = configurationIn(scripts, "Inflow");
+        made["configuration"] = inflow;
+        made["configured"] =
+            inflow["kind"].toString() == "coupling" &&
+            inflow["driver"].toString() == "coupling/inflow.py" &&
+            inflow["models"].toObject()["model"].toString() == "../weir_model.inp" &&
+            inflow["mode"].toString() == "job";
+        made["listed"] = waitFor(
+            [&] {
+                return toolboxPath("Inflow") == QStringList{"Python tools", "Coupling", "Inflow"};
+            },
+            30000);
+        mReport["made"] = made;
+        checks["newCouplingRunMakesAConfiguration"] = allTrue(made);
+        if (!checks["newCouplingRunMakesAConfiguration"].toBool()) { // nothing below can run
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+
+        // Inflow runs as a job and hands volume to J1.
+        QJsonObject inflowRun;
+        updateConfiguration(workspaces, scripts, "Inflow", "parameters", {{"node", "J1"}});
+        inflowRun["updated"] = waitFor(
+            [&] { return toolParameters(base + "inflow")["node"].toString() == "J1"; }, 30000);
+        const auto inflowResult = runFromToolbox("Inflow", base + "inflow");
+        inflowRun["run"] = inflowResult;
+        inflowRun["completed"] =
+            inflowResult["history"].toObject()["status"].toString() == "Completed";
+        inflowRun["job"] = inflowResult["record"].toObject()["mode"].toString() == "job";
+        inflowRun["csv"] =
+            QFileInfo::exists(inflowResult["folder"].toString() + "/outputs/inflow.csv");
+        inflowRun["volumeHanded"] = inflowResult["history"]
+                                        .toObject()["results"]
+                                        .toObject()["Inflow volume m³"]
+                                        .toString()
+                                        .toDouble() > 0;
+        mReport["inflow"] = inflowRun;
+        checks["externalInflowRunsAsAJob"] = allTrue(inflowRun);
+
+        // Control runs isolated and moves W1's setting within [0, 1].
+        QJsonObject control;
+        invoke<QString>(editor, "newCoupling", QString("control_loop.py"), QString("Control"),
+                        QString());
+        updateConfiguration(workspaces, scripts, "Control", "parameters",
+                            {{"node", "J2"}, {"link", "W1"}, {"target_depth", 0.6}});
+        control["updated"] = waitFor(
+            [&] { return toolParameters(base + "control")["link"].toString() == "W1"; }, 30000);
+        const auto controlResult = runFromToolbox("Control", base + "control");
+        control["run"] = controlResult;
+        control["completed"] =
+            controlResult["history"].toObject()["status"].toString() == "Completed";
+        control["isolated"] = controlResult["record"].toObject()["mode"].toString() == "isolated";
+        QSet<QString> settings;
+        bool inRange = true;
+        const auto rows = readText(controlResult["folder"].toString() + "/outputs/control.csv")
+                              .split('\n', Qt::SkipEmptyParts);
+        for (const auto &row : rows.mid(1)) {
+            const auto setting = row.section(',', -1).toDouble();
+            inRange = inRange && setting >= 0 && setting <= 1;
+            settings.insert(row.section(',', -1));
+        }
+        control["rows"] = int(rows.size()) - 1;
+        control["settingsInRange"] = inRange && rows.size() > 2;
+        control["settingChanges"] = settings.size() >= 2;
+        mReport["control"] = control;
+        checks["controlLoopRunsIsolated"] = allTrue(control);
+
+        // Peers settles, and History says how.
+        QJsonObject peers;
+        invoke<QString>(editor, "newCoupling", QString("split_peers.py"), QString("Peers"),
+                        QString());
+        updateConfiguration(workspaces, scripts, "Peers", "models",
+                            {{"model", "models/split_peers.inp"}});
+        peers["updated"] = waitFor(
+            [&] {
+                for (const auto &tool : invoke<QVariantList>(catalog, "tools"))
+                    if (tool.toMap()["id"].toString() == base + "peers")
+                        return tool.toMap()["configuration"]
+                            .toMap()["models"]
+                            .toMap()["model"]
+                            .toString()
+                            .endsWith("split_peers.inp");
+                return false;
+            },
+            30000);
+        const auto peersResult = runFromToolbox("Peers", base + "peers");
+        peers["run"] = peersResult;
+        peers["settled"] = peersResult["settled"];
+        peers["status"] = peersResult["history"].toObject()["status"];
+        peers["saysHow"] = !peersResult["history"].toObject()["summary"].toString().isEmpty();
+        mReport["peers"] = peers;
+        checks["splitPeersSettles"] = allTrue(peers);
 
         mReport["output"] = output();
         bool ok = true;

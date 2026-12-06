@@ -24,6 +24,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -43,6 +44,18 @@ namespace SwmmvisAutomation
 {
 namespace
 {
+/** @brief Lowercase letters and digits joined by underscores, with prefix before a leading digit:
+ * "Flow check" -> flow_check. */
+QString snakeName(const QString &text, const QString &prefix)
+{
+    QString stem;
+    for (const QChar c : text.toLower())
+        stem += (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ? c : QChar('_');
+    stem = stem.split('_', Qt::SkipEmptyParts).join('_');
+    if (stem.isEmpty() || stem.front().isDigit())
+        stem.prepend(prefix);
+    return stem;
+}
 const char *const problemsChannel = "problems";
 
 bool isCellMarker(const QTextBlock &block)
@@ -125,21 +138,9 @@ QString EditorController::newTool(const QString &title, const QString &folder)
         mHost->console()->append("warning", tr("A new tool needs a title."));
         return {};
     }
-    auto workspace = folder;
-    for (const auto &candidate : workspace.isEmpty() ? mWorkspaces->folders() : QStringList())
-        if (mWorkspaces->kind(candidate) == "project" && mWorkspaces->isTrusted(candidate)) {
-            workspace = candidate;
-            break;
-        }
-    if (workspace.isEmpty())
-        workspace = WorkspaceModel::userFolder();
+    const auto workspace = folder.isEmpty() ? defaultWorkspace() : folder;
     // A file name and id from the title: "Flow check" -> flow_check.py, flow-check.
-    QString stem;
-    for (const QChar c : name.toLower())
-        stem += (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ? c : QChar('_');
-    stem = stem.split('_', Qt::SkipEmptyParts).join('_');
-    if (stem.isEmpty() || stem.front().isDigit())
-        stem.prepend("tool_");
+    const auto stem = snakeName(name, "tool_");
     const auto text = "\"\"\"A Python tool for the Analysis Toolbox.\"\"\"\n"
                       "from swmmvis import params as p\n"
                       "from swmmvis import tool\n\n\n"
@@ -151,6 +152,105 @@ QString EditorController::newTool(const QString &title, const QString &folder)
                       "    ctx.progress(0.5, \"Working\")\n"
                       "    ctx.result_value(\"Value\", value)\n";
     return writeTool(workspace, stem, text, 7);
+}
+
+QVariantList EditorController::couplingTemplates() const
+{
+    QVariantList list;
+    QFile file(couplingTemplateFolder() + "/templates.json");
+    if (file.open(QIODevice::ReadOnly))
+        for (const auto &value :
+             QJsonDocument::fromJson(file.readAll()).object()["templates"].toArray())
+            list << value.toObject().toVariantMap();
+    return list;
+}
+
+QString EditorController::newCoupling(const QString &file, const QString &name,
+                                      const QString &folder)
+{
+    const auto title = name.simplified();
+    const auto refuse = [this](const QString &text) {
+        mHost->console()->append("warning", text);
+        return QString();
+    };
+    if (title.isEmpty())
+        return refuse(tr("A coupling run needs a name."));
+    QVariantMap entry;
+    for (const auto &value : couplingTemplates())
+        if (value.toMap()["file"].toString() == file)
+            entry = value.toMap();
+    const auto source = couplingTemplateFolder() + "/" + file;
+    if (entry.isEmpty() || !QFileInfo(source).isFile())
+        return refuse(tr("SWMMVis has no coupling template %1.").arg(file));
+    const auto workspace = folder.isEmpty() ? defaultWorkspace() : folder;
+    // The configuration goes into the workspace's file, which must stay readable JSON.
+    const auto jsonPath = workspace + "/swmmvis-workspace.json";
+    QJsonObject document;
+    if (QFile json(jsonPath); json.exists()) {
+        QJsonParseError parse{};
+        if (!json.open(QIODevice::ReadOnly) ||
+            (document = QJsonDocument::fromJson(json.readAll(), &parse).object(),
+             parse.error != QJsonParseError::NoError))
+            return refuse(tr("%1 is not readable JSON; %2 was not added.")
+                              .arg(QDir::toNativeSeparators(jsonPath), title));
+    }
+    const QDir coupling(workspace + "/coupling");
+    const auto stem = snakeName(title, "coupling_");
+    auto driver = coupling.filePath(stem + ".py");
+    for (int i = 2; QFileInfo::exists(driver); ++i)
+        driver = coupling.filePath(stem + "_" + QString::number(i) + ".py");
+    if (!QDir().mkpath(coupling.path()) || !QFile::copy(source, driver))
+        return refuse(tr("%1 could not be written.").arg(QDir::toNativeSeparators(driver)));
+    // The first role is the active model; the others are for the user to fill in.
+    QJsonObject models;
+    const auto roles = entry["roles"].toStringList();
+    auto *active = mHost->activeInstance();
+    for (const auto &role : roles)
+        models[role] = role == roles.first() && active && active->isOpen()
+                           ? QDir(workspace).relativeFilePath(active->inpPath())
+                           : QString();
+    auto runs = document["runs"].toArray();
+    auto unique = title;
+    const auto taken = [&runs](const QString &candidate) {
+        for (const auto &run : std::as_const(runs))
+            if (run.toObject()["name"].toString() == candidate)
+                return true;
+        return false;
+    };
+    for (int i = 2; taken(unique); ++i)
+        unique = title + " " + QString::number(i);
+    runs.append(
+        QJsonObject{{"name", unique},
+                    {"kind", "coupling"},
+                    {"driver", QDir(workspace).relativeFilePath(driver)},
+                    {"models", models},
+                    {"interval", entry["interval"].toDouble()},
+                    {"parameters", QJsonObject::fromVariantMap(entry["parameters"].toMap())},
+                    {"mode", entry["mode"].toString()}});
+    document["runs"] = runs;
+    QSaveFile out(jsonPath);
+    if (!out.open(QIODevice::WriteOnly) || out.write(QJsonDocument(document).toJson()) < 0 ||
+        !out.commit())
+        return refuse(
+            tr("%1 could not be written; %2 is in %3 but not configured.")
+                .arg(QDir::toNativeSeparators(jsonPath), title, QDir::toNativeSeparators(driver)));
+    mWorkspaces->refresh();
+    open(driver, 1);
+    return driver;
+}
+
+QString EditorController::defaultWorkspace() const
+{
+    for (const auto &candidate : mWorkspaces->folders())
+        if (mWorkspaces->kind(candidate) == "project" && mWorkspaces->isTrusted(candidate))
+            return candidate;
+    return WorkspaceModel::userFolder();
+}
+
+QString EditorController::couplingTemplateFolder() const
+{
+    return mWorkspaces->environments()->pythonHome() + "/" SWMMVIS_SITE_RELATIVE
+                                                       "/swmmvis/templates/coupling";
 }
 
 QString EditorController::saveScriptAsTool(const QString &path)
