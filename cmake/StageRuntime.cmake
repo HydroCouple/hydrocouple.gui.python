@@ -24,6 +24,7 @@ function(_fetch url sha256 out)
 endfunction()
 _fetch("${RUNTIME_URL}" "${RUNTIME_SHA256}" _archive)
 _fetch("${NUMPY_URL}" "${NUMPY_SHA256}" _numpy)
+_fetch("${RUFF_URL}" "${RUFF_SHA256}" _ruff)
 
 file(REMOVE_RECURSE "${RUNTIME_DIR}/python")
 file(MAKE_DIRECTORY "${RUNTIME_DIR}")
@@ -34,14 +35,15 @@ if(NOT EXISTS "${_python}")
     message(FATAL_ERROR "The runtime archive has no ${PYTHON_RELATIVE}")
 endif()
 execute_process(COMMAND "${_python}" -I -m pip install --no-index --no-cache-dir
-        --disable-pip-version-check --no-warn-script-location "${_numpy}" "${OPENSWMM_WHEEL}"
+        --disable-pip-version-check --no-warn-script-location "${_numpy}" "${_ruff}"
+        "${OPENSWMM_WHEEL}"
     RESULT_VARIABLE _pip OUTPUT_FILE "${LOG_DIR}/runtime-pip.log"
     ERROR_FILE "${LOG_DIR}/runtime-pip.log")
 if(NOT _pip EQUAL 0)
     message(FATAL_ERROR "Installing the protected wheels failed; see ${LOG_DIR}/runtime-pip.log")
 endif()
 file(REMOVE_RECURSE "${RUNTIME_DIR}/wheels")
-file(COPY "${_numpy}" "${OPENSWMM_WHEEL}" DESTINATION "${RUNTIME_DIR}/wheels")
+file(COPY "${_numpy}" "${_ruff}" "${OPENSWMM_WHEEL}" DESTINATION "${RUNTIME_DIR}/wheels")
 # Read the tag the wheel was compiled against without loading any engine library.
 execute_process(COMMAND "${_python}" -I -c
         "import importlib.util,pathlib;s=importlib.util.find_spec('openswmm');p=pathlib.Path(s.submodule_search_locations[0],'_external_engine.py');n={};exec(p.read_text(),n);print(n['ENGINE_ABI_TAG'])"
@@ -54,5 +56,5 @@ if(NOT _wheel_tag STREQUAL HOST_ABI_TAG)
     message(FATAL_ERROR "The openswmm wheel was built for engine ABI '${_wheel_tag}'; the SDK "
         "names '${HOST_ABI_TAG}'")
 endif()
-file(WRITE "${STAMP}" "${RUNTIME_URL}\n${NUMPY_URL}\n${OPENSWMM_WHEEL}\n${_wheel_tag}\n")
+file(WRITE "${STAMP}" "${RUNTIME_URL}\n${NUMPY_URL}\n${RUFF_URL}\n${OPENSWMM_WHEEL}\n${_wheel_tag}\n")
 message(STATUS "Base runtime staged in ${RUNTIME_DIR}/python (engine ABI ${_wheel_tag})")

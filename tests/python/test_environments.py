@@ -60,9 +60,9 @@ class EnvironmentToolTest(unittest.TestCase):
         self.wheels = self.folder / "wheels"
         self.log = self.folder / "commands.log"
 
-    def run_logged(self, command, env=None):
+    def run_logged(self, command, env=None, input=None, cwd=None):
         result = subprocess.run([str(c) for c in command], capture_output=True, text=True,
-                                env=env, timeout=300)
+                                env=env, timeout=300, input=input, cwd=cwd)
         with open(self.log, "a", encoding="utf-8") as log:
             log.write(f"$ {' '.join(str(c) for c in command)}\nexit {result.returncode}\n"
                       f"{result.stdout}{result.stderr}\n")
@@ -102,6 +102,27 @@ class EnvironmentToolTest(unittest.TestCase):
         module, prefix = probe.stdout.splitlines()
         self.assertTrue(Path(module).is_relative_to(SITE))
         self.assertEqual(Path(prefix).resolve(), env.resolve())
+
+    def test_ruff_is_protected_and_formats_offline(self):
+        self.assertIn("ruff==", CONSTRAINTS.read_text(encoding="utf-8"))
+        self.assertTrue(list((CONSTRAINTS.parent / "wheels").glob("ruff-*.whl")))
+        ruff = BASE / ("Scripts/ruff.exe" if os.name == "nt" else "bin/ruff")
+        formatted = self.run_logged([ruff, "format", "--no-cache", "--stdin-filename", "probe.py",
+                                     "-"], env=OFFLINE, input="x=( 1,2 )\n", cwd=self.folder)
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertEqual(formatted.stdout, "x = (1, 2)\n")
+        checked = self.run_logged([ruff, "check", "--no-cache", "--output-format", "json",
+                                   "--exit-zero", "--stdin-filename", "probe.py", "-"],
+                                  env=OFFLINE, input="import os\n", cwd=self.folder)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual([d["code"] for d in json.loads(checked.stdout)], ["F401"])
+        self.assertFalse((self.folder / ".ruff_cache").exists())
+        env = self.create()
+        make_wheel(self.wheels, "ruff", "0.0.1")
+        refused = self.tool("pip", env, "--offline", "--", "install", "--find-links", self.wheels,
+                            "ruff==0.0.1")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("constraint", refused.stdout + refused.stderr)
 
     def test_replacing_openswmm_is_refused_by_pip(self):
         env = self.create()
