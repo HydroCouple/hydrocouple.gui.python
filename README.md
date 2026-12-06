@@ -10,9 +10,9 @@ Python scripting for SWMMVis, as a plugin built against the installed SWMMVis GU
 
 The plugin adds an **Automation** ribbon tab with **Check Python**, **Open Script**, **Run
 Script**, **Run Interactive**, **Run Isolated** and **Stop**, a **Python Console** dock, a
-**Workspace** dock, editor tabs (see [Editor](#editor)) and a **Python** page in Preferences for
-environments (see [Environments](#environments)). Loading the plugin loads no
-Python. The first use of a command or of the console:
+**Workspace** dock, editor tabs (see [Editor](#editor)), Python tools in the Analysis Toolbox
+(see [Python tools](#python-tools)) and a **Python** page in Preferences for environments (see
+[Environments](#environments)). Loading the plugin loads no Python. The first use of a command or of the console:
 
 1. loads the bundled `libpython` and the bridge library beside the plugin;
 2. starts the interpreter, isolated from the user's environment, in the default environment;
@@ -234,6 +234,42 @@ environment than the one Python runs in, a message box offers:
 - running in Python's environment;
 - Cancel.
 
+## Python tools
+
+A Python tool is a function in a file in a workspace's `tools/` folder:
+
+```python
+from swmmvis import tool, params as p
+
+@tool(title="Peak flow summary", toolset=["Results"], tags=["results", "statistics"])
+def run(ctx, nodes: p.Objects("node", multiple=True), threshold: p.Float(0.5, unit="cms")):
+    """Summarize peak flows at nodes."""
+    ...
+```
+
+- **Where it appears.** The tool is listed in the Analysis Toolbox under **Python tools** › the
+  workspace's name › its toolset, with its tags.
+- **Defaults.**
+  - The id is the function's name, so `run` here, with `-` for `_`; the toolbox's id is
+    `py.<workspace>.<id>`.
+  - The title is the function's name in words.
+  - The description is the docstring's first paragraph.
+  - The tags are `["python"]`.
+- **Parameter types.** Every parameter after the first (the run's context) has a type from
+  `swmmvis.params`: `Session`, `Objects`, `Layer`, `Results1D`, `Results2D`, `FileIn`, `FileOut`,
+  `FolderIn`, `FolderOut`, `Float`, `Integer`, `Boolean`, `Text`, `Choice`, `DateTimeRange` and
+  `TimeSeriesName`. A plain `float`, `int`, `bool` or `str` with a default also works.
+- **Read, not imported.** SWMMVis reads tools from the file's syntax tree, in a child process of
+  its own Python (`python -I -B -m swmmvis._toolscan`), and imports nothing. So the decorator's and
+  types' arguments must be literals. Finding tools runs no code from the file and starts no Python
+  in SWMMVis.
+- **Errors.** A tool that cannot be read is left out, and Output names its file and line.
+- **Trust.** Only trusted workspaces have tools. Distrusting a workspace removes its tools.
+- **Edits.** Saving a tool file updates its tools within a moment; new files add tools and deleted
+  files remove them.
+- **Panels.** Tools have no panel yet, so opening a tool is refused and nothing runs. Listing
+  tools creates no panel.
+
 ## Base runtime
 
 `cmake/BaseRuntime.cmake` pins every download by URL and SHA-256:
@@ -286,6 +322,8 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_workspaces_in_app` | Two starts of the real SWMMVis in one run folder. First, with `tests/data/weir_model.inp`: the project's workspace `<run>/scripts` is listed and not trusted; `tests/scripts/workspace_probe.py` there is refused with the reason before Python starts and nothing is written; Sync is refused; the workspace is bound to a new environment `ws`; the dock shows the folder's files, the run configuration and `ws: Ready`, and its banner's Trust trusts it; Sync then installs a local wheel from `requirements.txt`; the run configuration runs from the dock in `ws` with its arguments, which `run.json` records; an added folder bound to the base runs isolated in the base while Python stays in `ws`; a script in a sub-folder records its run in the workspace's `.swmmvis/runs`; Save writes the binding, and not the trust, into the `.oswp`. Then the saved `.oswp` reopens with the settings the first start ended with (the application clears a test run's settings at each start, so the driver loads first and puts them back): the workspace, its binding and its trust return, and Python starts in `ws` because of the project. |
 | `automation_editor_in_app` | Two starts of the real SWMMVis in one run folder with `tests/data/weir_model.inp`. First: a file of the project's workspace opens in an editor tab. Typing makes it dirty. Save formats it with ruff, writes it, and puts ruff's F401 for its unused import at line 2 into the document's problems and the Problems channel. Run Cell runs two `# %%` cells in the console's namespace (the second reads the first's name and writes `42`), each with `cell.py` and `cell.firstLine` in the workspace's `.swmmvis/runs`. A failing cell's traceback is located in Output at the file's line. Run Selection runs only the selected line. Comment toggles twice, and `open(path, 5)` goes to line 5. A file of an untrusted added folder does not run, and Output says why. A file of a trusted folder bound to another environment gets the mismatch box (Run Isolated, Run in Python's environment, Cancel), and Cancel runs nothing. The opposite palette on the main window changes the keyword color, and the text uses it. Save writes the tab's path, line 5 and column 3 into the `.oswp`. Then the `.oswp` reopens: the tab returns with that file, cursor and clean text. |
 | `automation_language_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. Environments `alpha` (with a local `demo_pkg` wheel) and `beta`, and trusted added folders bound to each. Typing `.` after `openswmm.engine.` offers `Solver` (from the bindings' stubs) in both. Completing `import demo_` offers `demo_pkg` under alpha and nothing under beta. Hover on `Solver` shows its documentation. Go to Definition opens `openswmm/engine/_solver.pyi` at `class Solver`, read-only. Typing `Solver(` shows its signature with the first parameter in bold. Rename turns a function and its use into `surface`. Organize Imports sorts `import sys` / `import os`. A file of an untrusted folder gets no completion and no server, and there are two servers in all. The runtime is unchanged afterwards, so jedi's inspection subprocess wrote no bytecode into it. |
+| `automation_toolscan` | `swmmvis._toolscan` on the base runtime, as SWMMVis runs it: a tool's id, title, docstring description, toolset, tags and typed parameters are read from a file whose import would write a marker, and the marker never appears; aliases of `swmmvis`, `tool` and `swmmvis.params`, bare `@tool`, plain annotated defaults and `validate`; a non-literal argument, an unknown type, a missing annotation, a bad tag or id, a missing context, a duplicate id and a bad category each leave out only their tool, at the decorator's line; a syntax error and a missing file; the scanner's table of types matches `swmmvis.params`; the decorator returns the function unchanged; the runtime is unchanged. |
+| `automation_tools_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. A tool file in the project's workspace registers nothing while the workspace is untrusted. Once trusted, the tool is in the Analysis Toolbox under Python tools › weir_model scripts › Results, with id `py.weir-model-scripts.peak-flow-summary`, its docstring and its tags; the marker its import would write is absent and Python has not started. Editing its title and tags updates the toolbox; a new file adds a tool, a deleted file removes it; a file with a non-literal title is reported in Output at its line. 200 generated tool files in an added trusted folder register, with the time recorded, and no tool dock or panel widget exists; distrusting the folder removes them. The runtime is unchanged. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

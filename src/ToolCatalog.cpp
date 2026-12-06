@@ -1,0 +1,413 @@
+/**
+ * @file ToolCatalog.cpp
+ * @brief Python tools found by syntax tree and registered in the Analysis Toolbox; see
+ * ToolCatalog.hpp.
+ * @author Caleb Buahin <caleb.buahin@gmail.com>
+ * @date 2026
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license GPL-3.0-or-later
+ */
+#include "ToolCatalog.hpp"
+#include "EnvironmentModel.hpp"
+#include "WorkspaceModel.hpp"
+
+#include <sdk/ExtensionHost.hpp>
+#include <sdk/IToolbox.hpp>
+#include <sdk/IUiHost.hpp>
+
+#include <QAction>
+#include <QDir>
+#include <QFileInfo>
+#include <QFileSystemWatcher>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QProcess>
+#include <QSet>
+#include <QTimer>
+
+using namespace OpenSWMM::Sdk;
+
+namespace SwmmvisAutomation
+{
+namespace
+{
+/** @brief Lowercase letters and digits joined by single hyphens. */
+QString slug(const QString &text)
+{
+    QString out;
+    for (const QChar c : text.toLower()) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            out += c;
+        else if (!out.isEmpty() && !out.endsWith('-'))
+            out += '-';
+    }
+    while (out.endsWith('-'))
+        out.chop(1);
+    return out;
+}
+QString toolsFolder(const QString &folder)
+{
+    return folder + "/tools";
+}
+QStringList pythonFiles(const QString &folder)
+{
+    QStringList files;
+    for (const auto &name : QDir(folder).entryList({"*.py"}, QDir::Files, QDir::Name))
+        files << QDir(folder).filePath(name);
+    return files;
+}
+}
+
+ToolCatalog::ToolCatalog(ExtensionHost *host, WorkspaceModel *workspaces,
+                         EnvironmentModel *environments, QObject *parent)
+    : QObject(parent), mHost(host), mWorkspaces(workspaces), mEnvironments(environments),
+      mWatcher(new QFileSystemWatcher(this))
+{
+    connect(mWatcher, &QFileSystemWatcher::directoryChanged, this, &ToolCatalog::pathChanged);
+    connect(mWatcher, &QFileSystemWatcher::fileChanged, this, &ToolCatalog::pathChanged);
+    connect(mWorkspaces, &WorkspaceModel::changed, this, &ToolCatalog::updateSources);
+    updateSources();
+}
+
+ToolCatalog::~ToolCatalog()
+{
+    for (auto &source : mSources)
+        if (source.scan)
+            source.scan->disconnect(this);
+}
+
+QVariantList ToolCatalog::tools() const
+{
+    QVariantList list;
+    for (const auto &entry : mTools)
+        list << entry.tool;
+    return list;
+}
+
+QVariantList ToolCatalog::errors() const
+{
+    QVariantList list;
+    for (const auto &errors : mErrors)
+        list << errors;
+    return list;
+}
+
+void ToolCatalog::rescan()
+{
+    for (auto it = mSources.cbegin(); it != mSources.cend(); ++it)
+        scan(it.key());
+}
+
+QVariantMap ToolCatalog::tool(const QString &id) const
+{
+    return mTools.value(id).tool;
+}
+
+void ToolCatalog::updateSources()
+{
+    // The trusted workspaces, in the model's order, with unique slugs.
+    QHash<QString, QPair<QString, QString>> wanted; // folder -> (slug, title)
+    QSet<QString> slugs;
+    for (const auto &folder : mWorkspaces->folders()) {
+        if (!mWorkspaces->isTrusted(folder))
+            continue;
+        const auto title = mWorkspaces->name(folder);
+        auto base = mWorkspaces->kind(folder) == "user" ? QStringLiteral("user") : slug(title);
+        if (base.isEmpty())
+            base = QStringLiteral("workspace");
+        auto unique = base;
+        for (int i = 2; slugs.contains(unique); ++i)
+            unique = base + "-" + QString::number(i);
+        slugs << unique;
+        wanted.insert(folder, {unique, title});
+    }
+    QStringList dropped;
+    for (auto it = mSources.cbegin(); it != mSources.cend(); ++it)
+        if (!wanted.contains(it.key()) ||
+            wanted[it.key()] != qMakePair(it->slug, it->title)) // ids change: register again
+            dropped << it.key();
+    for (const auto &folder : dropped)
+        dropSource(folder);
+    for (auto it = wanted.cbegin(); it != wanted.cend(); ++it) {
+        if (mSources.contains(it.key()))
+            continue;
+        Source source;
+        source.slug = it->first;
+        source.title = it->second;
+        source.timer = new QTimer(this);
+        source.timer->setSingleShot(true);
+        source.timer->setInterval(200);
+        connect(source.timer, &QTimer::timeout, this, [this, folder = it.key()] { scan(folder); });
+        mSources.insert(it.key(), source);
+        scan(it.key());
+    }
+    if (!dropped.isEmpty())
+        emit changed();
+}
+
+void ToolCatalog::dropSource(const QString &folder)
+{
+    for (const auto &id : mTools.keys())
+        if (mTools[id].folder == folder)
+            unregisterTool(id);
+    mErrors.remove(folder);
+    auto source = mSources.take(folder);
+    if (source.scan) {
+        source.scan->disconnect(this);
+        source.scan->kill();
+        source.scan->deleteLater();
+    }
+    delete source.timer;
+    QStringList paths{folder, toolsFolder(folder)};
+    paths += pythonFiles(toolsFolder(folder));
+    const auto watched = mWatcher->files() + mWatcher->directories();
+    for (const auto &path : paths)
+        if (watched.contains(path))
+            mWatcher->removePath(path);
+}
+
+void ToolCatalog::watch(const QString &folder)
+{
+    // The tools folder and each file in it, or the workspace until it has a tools folder. A
+    // file replaced by an atomic save loses its watch, so this runs before every scan.
+    const auto tools = toolsFolder(folder);
+    QStringList paths;
+    if (QFileInfo(tools).isDir())
+        paths << tools << pythonFiles(tools);
+    else if (QFileInfo(folder).isDir())
+        paths << folder;
+    const auto watched = mWatcher->files() + mWatcher->directories();
+    for (const auto &path : paths)
+        if (!watched.contains(path))
+            mWatcher->addPath(path);
+}
+
+void ToolCatalog::pathChanged(const QString &path)
+{
+    for (auto it = mSources.cbegin(); it != mSources.cend(); ++it) {
+        const auto tools = toolsFolder(it.key());
+        if (path == it.key() || path == tools || QFileInfo(path).path() == tools)
+            it->timer->start();
+    }
+}
+
+void ToolCatalog::scan(const QString &folder)
+{
+    auto it = mSources.find(folder);
+    if (it == mSources.end())
+        return;
+    if (it->scan) {
+        it->again = true;
+        return;
+    }
+    watch(folder);
+    const auto files = pythonFiles(toolsFolder(folder));
+    if (files.isEmpty()) {
+        apply(folder, {});
+        return;
+    }
+    auto *process = new QProcess(this);
+    it->scan = process;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    for (const auto *name : {"PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP"})
+        environment.remove(name);
+    environment.insert("PYTHONDONTWRITEBYTECODE", "1");
+    environment.insert("PYTHONNOUSERSITE", "1");
+    process->setProcessEnvironment(environment);
+    process->setProgram(mEnvironments->basePython());
+    process->setArguments({"-I", "-B", "-m", "swmmvis._toolscan"});
+    process->setWorkingDirectory(folder);
+    const auto done = [this, folder, process](const QString &failure) {
+        auto source = mSources.find(folder);
+        process->deleteLater();
+        if (source == mSources.end() || source->scan != process)
+            return;
+        source->scan = nullptr;
+        if (failure.isEmpty()) {
+            QJsonParseError parse{};
+            const auto answer = QJsonDocument::fromJson(process->readAllStandardOutput(), &parse);
+            if (parse.error == QJsonParseError::NoError)
+                apply(folder, answer.object()["files"].toObject());
+            else
+                warn(tr("Python tools in %1 could not be read: %2")
+                         .arg(QDir::toNativeSeparators(toolsFolder(folder)), parse.errorString()),
+                     {}, 0);
+        } else {
+            warn(tr("Python tools in %1 could not be read: %2")
+                     .arg(QDir::toNativeSeparators(toolsFolder(folder)), failure),
+                 {}, 0);
+        }
+        source = mSources.find(folder);
+        if (source != mSources.end() && source->again) {
+            source->again = false;
+            scan(folder);
+        }
+    };
+    connect(process, &QProcess::finished, this,
+            [process, done](int code, QProcess::ExitStatus status) {
+                done(status == QProcess::NormalExit && code == 0
+                         ? QString()
+                         : QString::fromUtf8(process->readAllStandardError()).trimmed());
+            });
+    connect(process, &QProcess::errorOccurred, this, [process, done](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            done(process->errorString());
+    });
+    process->start();
+    process->write(QJsonDocument(QJsonObject{{"files", QJsonArray::fromStringList(files)}})
+                       .toJson(QJsonDocument::Compact));
+    process->closeWriteChannel();
+}
+
+void ToolCatalog::apply(const QString &folder, const QJsonObject &files)
+{
+    auto &source = mSources[folder];
+    QVariantList errors;
+    QMap<QString, QVariantMap> found;
+    auto paths = files.keys();
+    paths.sort();
+    for (const auto &path : paths) {
+        const auto file = files[path].toObject();
+        for (const auto &value : file["errors"].toArray()) {
+            auto error = value.toObject().toVariantMap();
+            error["file"] = path;
+            errors << error;
+        }
+        for (const auto &value : file["tools"].toArray()) {
+            auto tool = value.toObject().toVariantMap();
+            const auto id = "py." + source.slug + "." + tool["id"].toString();
+            if (found.contains(id)) {
+                errors << QVariantMap{
+                    {"file", path},
+                    {"line", tool["line"]},
+                    {"function", tool["function"]},
+                    {"message", tr("id %1 is already used in %2")
+                                    .arg(tool["id"].toString(),
+                                         QFileInfo(found[id]["file"].toString()).fileName())}};
+                continue;
+            }
+            tool["localId"] = tool["id"];
+            tool["id"] = id;
+            tool["source"] = source.slug;
+            tool["sourceTitle"] = source.title;
+            tool["workspace"] = folder;
+            tool["file"] = path;
+            found.insert(id, tool);
+        }
+    }
+    // Output says each distinct error once.
+    QStringList reported;
+    for (const auto &value : errors) {
+        const auto error = value.toMap();
+        const auto key = error["file"].toString() + ":" + error["line"].toString() + ":" +
+                         error["message"].toString();
+        reported << key;
+        if (source.reported.contains(key))
+            continue;
+        const auto function = error["function"].toString();
+        warn(function.isEmpty() ? tr("%1:%2: no tools read from this file: %3")
+                                      .arg(QDir::toNativeSeparators(error["file"].toString()))
+                                      .arg(error["line"].toInt())
+                                      .arg(error["message"].toString())
+                                : tr("%1:%2: tool %3 is not registered: %4")
+                                      .arg(QDir::toNativeSeparators(error["file"].toString()))
+                                      .arg(error["line"].toInt())
+                                      .arg(function, error["message"].toString()),
+             error["file"].toString(), error["line"].toInt());
+    }
+    source.reported = reported;
+    mErrors[folder] = errors;
+
+    for (const auto &id : mTools.keys())
+        if (mTools[id].folder == folder && !found.contains(id))
+            unregisterTool(id);
+    for (auto it = found.cbegin(); it != found.cend(); ++it) {
+        const auto existing = mTools.find(it.key());
+        if (existing == mTools.end()) {
+            registerTool(folder, it.value());
+        } else if (existing->tool == it.value()) {
+            continue;
+        } else if (existing->tool["tags"] != it.value()["tags"] ||
+                   existing->tool["toolset"] != it.value()["toolset"]) {
+            // The toolbox keeps a tool's tags and folders from its registration.
+            unregisterTool(it.key());
+            registerTool(folder, it.value());
+        } else {
+            existing->tool = it.value();
+            existing->action->setText(it.value()["title"].toString());
+            existing->action->setToolTip(it.value()["description"].toString());
+            emit toolChanged(it.key());
+        }
+    }
+    emit changed();
+}
+
+void ToolCatalog::registerTool(const QString &folder, const QVariantMap &tool)
+{
+    auto *toolbox = qobject_cast<IToolbox *>(mHost->lifetime());
+    if (!toolbox) {
+        if (!mToldNoToolbox)
+            warn(tr("This SWMMVis has no Analysis Toolbox for Python tools."), {}, 0);
+        mToldNoToolbox = true;
+        return;
+    }
+    const auto id = tool["id"].toString();
+    const auto file = tool["file"].toString();
+    const int line = tool["line"].toInt();
+    auto *action = new QAction(tool["title"].toString(), this);
+    action->setToolTip(tool["description"].toString());
+    if (!mHost->ui()->registerAction(id, action)) {
+        delete action;
+        warn(tr("%1:%2: tool %3 is not registered: its command could not be added.")
+                 .arg(QDir::toNativeSeparators(file))
+                 .arg(line)
+                 .arg(tool["function"].toString()),
+             file, line);
+        return;
+    }
+    const auto &source = mSources[folder];
+    QList<ToolsetSpec> toolsets{{source.slug, source.title}};
+    for (const auto &name : tool["toolset"].toStringList()) {
+        const auto key = slug(name);
+        toolsets.append({key.isEmpty() ? QStringLiteral("toolset") : key, name});
+    }
+    const ToolSpec spec{id,
+                        id,
+                        tool["description"].toString(),
+                        toolsets,
+                        tool["tags"].toStringList(),
+                        tr("Python tools")};
+    QString error;
+    // The panel arrives with slice 2t.2; until then the toolbox refuses to open the tool.
+    const auto create = [](ExtensionHost *) -> QWidget * { return nullptr; };
+    if (!toolbox->registerTool(spec, this, create, &error)) {
+        mHost->ui()->unregisterAction(id);
+        delete action;
+        warn(tr("%1:%2: tool %3 is not registered: %4")
+                 .arg(QDir::toNativeSeparators(file))
+                 .arg(line)
+                 .arg(tool["function"].toString(), error),
+             file, line);
+        return;
+    }
+    mTools.insert(id, {folder, tool, action});
+}
+
+void ToolCatalog::unregisterTool(const QString &id)
+{
+    const auto entry = mTools.take(id);
+    if (auto *toolbox = qobject_cast<IToolbox *>(mHost->lifetime()))
+        toolbox->unregisterTool(id);
+    mHost->ui()->unregisterAction(id);
+    // At once, so a tool registered again under this id never meets the old action.
+    delete entry.action;
+}
+
+void ToolCatalog::warn(const QString &text, const QString &file, int line)
+{
+    if (file.isEmpty())
+        mHost->console()->append("warning", text);
+    else
+        mHost->console()->appendLocation("warning", text, file, line);
+}
+}

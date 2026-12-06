@@ -44,6 +44,13 @@
  *   trusted folders; completion after `openswmm.engine.` offers `Solver` in both; `import demo_`
  *   completes `demo_pkg` under alpha only; hover and Go to Definition on `Solver`; signature help;
  *   Rename; Organize Imports; an untrusted folder's file gets no completion and no server.
+ * - `tools`: waits for the model; a tool file in the project's workspace `<run>/scripts/tools`
+ *   registers nothing while the workspace is untrusted; once trusted, the tool is in the Analysis
+ *   Toolbox under Python tools › workspace › toolset with its title and tags, its import-time
+ *   marker was never written and Python has not started; editing its title and tags updates it,
+ *   a new file adds a tool, a deleted one removes it, and a file with an error is reported in
+ *   Output; 200 generated tools in an added trusted folder register with no tool dock or panel
+ *   created; distrusting that folder removes them.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -171,7 +178,7 @@ public:
         if (scenario == "section4" || scenario == "modes" || scenario == "console" ||
             scenario == "environments" || scenario == "workspaces" ||
             scenario == "workspaces-reopen" || scenario == "editor" ||
-            scenario == "editor-reopen" || scenario == "language") {
+            scenario == "editor-reopen" || scenario == "language" || scenario == "tools") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -351,6 +358,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveEditorReopen);
             else if (mReport["scenario"] == "language")
                 QTimer::singleShot(500, this, &AutomationDriver::driveLanguage);
+            else if (mReport["scenario"] == "tools")
+                QTimer::singleShot(500, this, &AutomationDriver::driveTools);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -2053,6 +2062,232 @@ private:
         checks["untrustedGetsNoServer"] = allTrue(untrusted);
 
         mReport["commands"] = commands;
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    /** @brief The Analysis Toolbox's tree of tools. */
+    static QTreeView *toolboxTree()
+    {
+        for (auto *widget : QApplication::allWidgets())
+            if (widget->objectName() == "treeViewAnalysisToolbox")
+                return qobject_cast<QTreeView *>(widget);
+        return nullptr;
+    }
+    /** @brief The captions from the toolbox's root to the row whose caption is title; empty
+     * when no row has it. */
+    static QStringList toolboxPath(const QString &title, QModelIndex *found = nullptr)
+    {
+        auto *tree = toolboxTree();
+        if (!tree || !tree->model())
+            return {};
+        auto *model = tree->model();
+        std::function<QStringList(const QModelIndex &)> visit = [&](const QModelIndex &parent) {
+            for (int row = 0; row < model->rowCount(parent); ++row) {
+                const auto index = model->index(row, 0, parent);
+                const auto text = index.data().toString();
+                if (text == title && model->rowCount(index) == 0) {
+                    if (found)
+                        *found = index;
+                    return QStringList{text};
+                }
+                if (auto below = visit(index); !below.isEmpty())
+                    return QStringList{text} + below;
+            }
+            return QStringList{};
+        };
+        return visit({});
+    }
+    /** @brief Toolbox rows (tools, not folders) whose caption starts with prefix. */
+    static int toolboxCount(const QString &prefix)
+    {
+        auto *tree = toolboxTree();
+        if (!tree || !tree->model())
+            return 0;
+        auto *model = tree->model();
+        std::function<int(const QModelIndex &)> visit = [&](const QModelIndex &parent) {
+            int count = 0;
+            for (int row = 0; row < model->rowCount(parent); ++row) {
+                const auto index = model->index(row, 0, parent);
+                count += model->rowCount(index) ? visit(index)
+                                                : index.data().toString().startsWith(prefix);
+            }
+            return count;
+        };
+        return visit({});
+    }
+    /** @brief What the toolbox shows below the tree for the tool titled title. */
+    static QString toolboxDescription(const QString &title)
+    {
+        QModelIndex index;
+        auto *tree = toolboxTree();
+        if (!tree || toolboxPath(title, &index).isEmpty())
+            return {};
+        tree->setCurrentIndex(index);
+        QCoreApplication::processEvents();
+        QWidget *panel = tree;
+        while (panel && panel->objectName() != "analysisToolboxPanel")
+            panel = panel->parentWidget();
+        QString text;
+        for (auto *label : panel ? panel->findChildren<QLabel *>() : QList<QLabel *>{})
+            if (label->wordWrap() && label->text().contains('\n'))
+                text = label->text();
+        return text;
+    }
+    /** @brief Widgets whose objectName starts with prefix. */
+    static int widgetsNamed(const QString &prefix)
+    {
+        int count = 0;
+        for (auto *widget : QApplication::allWidgets())
+            count += widget->objectName().startsWith(prefix);
+        return count;
+    }
+    static QByteArray toolSource(const QString &title, const QString &tags,
+                                 const QString &marker = {})
+    {
+        QByteArray text = "from swmmvis import tool, params as p\n\n";
+        if (!marker.isEmpty())
+            text += "open(" + PythonLiteral(marker) + ", \"w\").write(\"imported\")\n\n";
+        text += "\n@tool(id=\"peak-flow-summary\", title=" + PythonLiteral(title) +
+                ",\n      toolset=[\"Results\"], tags=" + tags.toUtf8() +
+                ")\ndef run(ctx, nodes: p.Objects(\"node\", multiple=True),\n"
+                "        threshold: p.Float(0.5, unit=\"flow\")):\n"
+                "    \"\"\"Summarize peak flows at nodes.\"\"\"\n"
+                "    ctx.result_value(\"Peak\", \"1\")\n";
+        return text;
+    }
+    static QByteArray PythonLiteral(const QString &text)
+    {
+        return QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact).mid(1).chopped(1);
+    }
+
+    void driveTools()
+    {
+        QJsonObject checks;
+        auto *catalog = pluginObject("tools");
+        auto *workspaces = pluginObject("workspaces");
+        auto *python = findSession(findAction());
+        checks["toolsFound"] = catalog && workspaces && python;
+        if (!checks["toolsFound"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto scripts = run.filePath("scripts");
+        const auto tools = scripts + "/tools";
+        QDir().mkpath(tools);
+        const auto marker = run.filePath("imported-peak.txt");
+        const auto peak = tools + "/peak.py";
+        const QString title = "Peak flow summary";
+        const auto toolIds = [catalog]() {
+            QStringList ids;
+            for (const auto &tool : invoke<QVariantList>(catalog, "tools"))
+                ids << tool.toMap()["id"].toString();
+            return ids;
+        };
+
+        // An untrusted workspace's tool file registers nothing.
+        QJsonObject untrusted;
+        writeText(peak, toolSource(title, "[\"results\", \"statistics\"]", marker));
+        untrusted["projectWorkspaceUntrusted"] = !invoke<bool>(workspaces, "isTrusted", scripts);
+        untrusted["noToolAfter3s"] = !waitFor([&] { return !toolboxPath(title).isEmpty(); }, 3000);
+        untrusted["catalogHasNoProjectTool"] = toolIds().filter("peak-flow-summary").isEmpty();
+        mReport["untrusted"] = untrusted;
+        checks["untrustedRegistersNothing"] = allTrue(untrusted);
+
+        // Trusted: the tool is in the toolbox, with its folders and tags, and was not imported.
+        QJsonObject registered;
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, scripts);
+        registered["appeared"] = waitFor([&] { return !toolboxPath(title).isEmpty(); }, 30000);
+        const auto path = toolboxPath(title);
+        registered["path"] = QJsonArray::fromStringList(path);
+        registered["underPythonTools"] =
+            path == QStringList{"Python tools", "weir_model scripts", "Results", title};
+        const auto description = toolboxDescription(title);
+        registered["description"] = description;
+        registered["tagsShown"] = description.contains("results, statistics");
+        registered["docstringShown"] = description.startsWith("Summarize peak flows at nodes.");
+        registered["ids"] = QJsonArray::fromStringList(toolIds());
+        registered["id"] = toolIds().contains("py.weir-model-scripts.peak-flow-summary");
+        registered["notImported"] = !QFileInfo::exists(marker);
+        registered["pythonNotStarted"] = python->property("state").toString() == "not-started";
+        mReport["registered"] = registered;
+        checks["workspaceToolAppearsWithTagsAndNoImport"] = allTrue(registered);
+
+        // Editing the file updates the tool without a restart.
+        QJsonObject edited;
+        const QString renamed = "Peak flow report";
+        writeText(peak, toolSource(renamed, "[\"results\", \"statistics\", \"report\"]", marker));
+        edited["titleUpdated"] = waitFor(
+            [&] { return !toolboxPath(renamed).isEmpty() && toolboxPath(title).isEmpty(); }, 30000);
+        edited["tagsUpdated"] = waitFor(
+            [&] { return toolboxDescription(renamed).contains("results, statistics, report"); },
+            30000);
+        edited["stillNotImported"] = !QFileInfo::exists(marker);
+        const auto second = tools + "/second.py";
+        writeText(second, "import swmmvis\n\n\n@swmmvis.tool(tags=[\"extra\"])\n"
+                          "def second_tool(ctx):\n    pass\n");
+        edited["newFileAdds"] =
+            waitFor([&] { return !toolboxPath("Second tool").isEmpty(); }, 30000);
+        QFile::remove(second);
+        edited["deletedFileRemoves"] =
+            waitFor([&] { return toolboxPath("Second tool").isEmpty(); }, 30000);
+        writeText(tools + "/broken.py", "from swmmvis import tool\n\nTITLE = 'x'\n\n\n"
+                                        "@tool(title=TITLE)\ndef broken(ctx):\n    pass\n");
+        edited["errorReported"] = waitFor(
+            [&] {
+                for (const auto &error : invoke<QVariantList>(catalog, "errors")) {
+                    const auto map = error.toMap();
+                    if (map["file"].toString().endsWith("broken.py") && map["line"].toInt() == 6)
+                        return output().contains("broken.py");
+                }
+                return false;
+            },
+            30000);
+        edited["pythonNotStarted"] = python->property("state").toString() == "not-started";
+        mReport["edited"] = edited;
+        checks["editingUpdatesWithoutRestart"] = allTrue(edited);
+
+        // 200 tools in an added folder register with no panel created.
+        QJsonObject many;
+        const auto folder = run.filePath("many");
+        QDir().mkpath(folder + "/tools");
+        for (int i = 0; i < 200; ++i) {
+            const auto number = QString("%1").arg(i, 3, 10, QChar('0'));
+            writeText(folder + "/tools/tool_" + number + ".py",
+                      "from swmmvis import tool, params as p\n\n\n@tool(id=\"t" + number.toUtf8() +
+                          "\", title=\"Generated tool " + number.toUtf8() +
+                          "\", tags=[\"generated\"])\ndef run(ctx, x: p.Float(1.0)):\n"
+                          "    return x\n");
+        }
+        QElapsedTimer timer;
+        timer.start();
+        invoke<bool>(workspaces, "addFolder", folder);
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, folder);
+        many["cataloged"] =
+            waitFor([&] { return toolIds().filter("py.many.t").size() == 200; }, 120000);
+        many["catalogMilliseconds"] = qint64(timer.elapsed());
+        many["registered"] =
+            waitFor([&] { return toolboxCount("Generated tool ") == 200; }, 120000);
+        many["milliseconds"] = qint64(timer.elapsed());
+        many["count"] = toolboxCount("Generated tool ");
+        many["catalogCount"] = int(toolIds().filter("py.many.t").size());
+        many["catalogHasAll"] = many["catalogCount"].toInt() == 200;
+        many["noToolDock"] = widgetsNamed("ext." + pluginId + ".toolpanel.") == 0;
+        many["noPanel"] = widgetsNamed("ext." + pluginId + ".tool.panel") == 0;
+        many["pythonNotStarted"] = python->property("state").toString() == "not-started";
+        QMetaObject::invokeMethod(workspaces, "distrust", Qt::DirectConnection, folder);
+        many["distrustRemoves"] =
+            waitFor([&] { return toolboxCount("Generated tool ") == 0; }, 30000);
+        mReport["many"] = many;
+        checks["twoHundredToolsWithNoPanel"] = allTrue(many);
+
         mReport["output"] = output();
         bool ok = true;
         for (const auto &value : checks)

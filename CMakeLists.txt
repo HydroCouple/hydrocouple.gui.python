@@ -43,6 +43,7 @@ openswmmvis_add_extension(swmmvis_python
             src/ScriptDocument.cpp src/ScriptDocument.hpp src/CodeEdit.cpp src/CodeEdit.hpp
             src/EditorView.cpp src/EditorView.hpp src/EditorController.cpp src/EditorController.hpp
             src/LanguageClient.cpp src/LanguageClient.hpp
+            src/ToolCatalog.cpp src/ToolCatalog.hpp
             src/bridge/swmmvis_bridge.h)
 target_compile_features(swmmvis_python PRIVATE cxx_std_20)
 target_compile_definitions(swmmvis_python PRIVATE
@@ -198,5 +199,25 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_language_in_app PROPERTIES TIMEOUT 660)
+
+        # Package 2t.
+        set(_evidence_2t "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2t")
+        add_test(NAME automation_toolscan COMMAND
+            "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
+            "${PROJECT_SOURCE_DIR}/tests/python/test_toolscan.py"
+            --evidence "${_evidence_2t}/toolscan")
+        set_tests_properties(automation_toolscan PROPERTIES TIMEOUT 120)
+        add_test(NAME automation_tools_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${_evidence_2t}/tools-in-app"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=tools -DTIMEOUT=420
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_tools_in_app PROPERTIES TIMEOUT 480)
     endif()
 endif()

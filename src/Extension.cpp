@@ -12,7 +12,9 @@
  * scripts run only once the user trusts it. "Open Script" and the Workspace dock open Python files
  * in editor tabs, which save with the project and format and check with ruff on save; an editor
  * runs its file, a `# %%` cell or a selection, and completes, explains and renames names through
- * a language server for its workspace. Loading the plugin loads no Python.
+ * a language server for its workspace. Python tools in a trusted workspace's `tools/` folder appear
+ * in the Analysis Toolbox, read from their syntax tree by a child process of the bundled Python.
+ * Loading the plugin loads no Python.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -31,6 +33,7 @@
 #include "RunController.hpp"
 #include "RuntimeLayout.hpp"
 #include "ScriptDocument.hpp"
+#include "ToolCatalog.hpp"
 #include "WorkspaceModel.hpp"
 #include "WorkspacePanel.hpp"
 
@@ -100,6 +103,8 @@ public:
         auto *workspaces = new WorkspaceModel(host, environments, host->lifetime());
         workspaces->setObjectName("ext." + info().id + ".workspaces");
         environmentJobs->setWorkspaces(workspaces);
+        auto *tools = new ToolCatalog(host, workspaces, environments, host->lifetime());
+        tools->setObjectName("ext." + info().id + ".tools");
         mSession->setEnvironmentResolver([environments, workspaces,
                                           host]() -> PythonSession::Environment {
             const auto project = workspaces->projectEnvironment();
@@ -246,7 +251,7 @@ public:
     }
     QStringList contributions() const override
     {
-        return {"ribbon", "dock", "document-view", "preferences"};
+        return {"ribbon", "dock", "document-view", "preferences", "toolbox"};
     }
 
 private:

@@ -10,11 +10,14 @@
     with inst.solver(read=True) as s:
         crest = s.links["W1"].weir.crest_height
 """
+from . import params
 from ._errors import GuiThreadError, HostError, ReadOnlyError, SwmmvisError
 from ._model import App, Artifacts, Instance, Plots, Run, Selection, Snapshot
 from ._run import RunContext, current_run
+from ._tools import tool
 
 app = App()
 
 __all__ = ["app", "App", "Artifacts", "current_run", "GuiThreadError", "HostError", "Instance",
-           "Plots", "ReadOnlyError", "Run", "RunContext", "Selection", "Snapshot", "SwmmvisError"]
+           "params", "Plots", "ReadOnlyError", "Run", "RunContext", "Selection", "Snapshot",
+           "SwmmvisError", "tool"]

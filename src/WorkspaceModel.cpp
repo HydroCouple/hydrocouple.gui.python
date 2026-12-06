@@ -144,6 +144,12 @@ QString WorkspaceModel::kind(const QString &folder) const
     return row < 0 ? QString() : mEntries[row].kind;
 }
 
+QString WorkspaceModel::name(const QString &folder) const
+{
+    const int row = rowOf(folder);
+    return row < 0 ? QString() : mEntries[row].name;
+}
+
 QString WorkspaceModel::environment(const QString &folder) const
 {
     const int row = rowOf(folder);

@@ -64,6 +64,8 @@ public:
     Q_INVOKABLE QStringList folders() const;
     /** @brief `project`, `user` or `added`; empty when folder is not a workspace. */
     Q_INVOKABLE QString kind(const QString &folder) const;
+    /** @brief The workspace's name: its json's `name`, else by kind; empty when not listed. */
+    Q_INVOKABLE QString name(const QString &folder) const;
     /** @brief The stored binding: an environment name, or empty for none. */
     Q_INVOKABLE QString environment(const QString &folder) const;
     /** @brief The environment the workspace uses: its binding, its json's, or the default. */
