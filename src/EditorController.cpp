@@ -11,6 +11,7 @@
 #include "ConsoleModel.hpp"
 #include "EditorView.hpp"
 #include "EnvironmentModel.hpp"
+#include "LanguageClient.hpp"
 #include "PythonSession.hpp"
 #include "RunController.hpp"
 #include "ScriptDocument.hpp"
@@ -33,6 +34,7 @@
 #include <QRegularExpression>
 #include <QTextBlock>
 #include <QTextDocument>
+#include <QToolTip>
 
 using namespace OpenSWMM::Sdk;
 
@@ -57,10 +59,10 @@ QString environmentName(const QString &name)
 
 EditorController::EditorController(ExtensionHost *host, DocumentRegistry *documents,
                                    RunController *runs, WorkspaceModel *workspaces,
-                                   PythonSession *session, ConsoleModel *console, QString prefix,
-                                   QObject *parent)
+                                   PythonSession *session, ConsoleModel *console,
+                                   LanguageClient *language, QString prefix, QObject *parent)
     : QObject(parent), mHost(host), mDocuments(documents), mRuns(runs), mWorkspaces(workspaces),
-      mSession(session), mConsole(console), mPrefix(std::move(prefix))
+      mSession(session), mConsole(console), mLanguage(language), mPrefix(std::move(prefix))
 {
     setObjectName(mPrefix + ".editor");
     host->observe(this, [this](const QString &event, const QVariantMap &) {
@@ -119,8 +121,10 @@ EditorView *EditorController::createView()
 {
     auto *view = new EditorView(this, mPrefix);
     view->editor()->setColors(EditorColors::from(mHost));
-    if (auto *document = mPending.isEmpty() ? nullptr : mDocuments->find(mPending))
+    if (auto *document = mPending.isEmpty() ? nullptr : mDocuments->find(mPending)) {
         view->setScriptDocument(document);
+        view->editor()->setReadOnly(isProtected(document->path()));
+    }
     mViews << view;
     return view;
 }
@@ -137,6 +141,7 @@ void EditorController::restore(EditorView *view, const QJsonObject &state)
         return;
     }
     view->setScriptDocument(document);
+    view->editor()->setReadOnly(isProtected(document->path()));
     view->restoreCursor(state["line"].toInt(1), state["column"].toInt(1),
                         state["firstVisibleLine"].toInt(1));
 }
@@ -215,6 +220,11 @@ void EditorController::runCode(EditorView *view, bool selection)
 
 bool EditorController::saveDocument(ScriptDocument *document)
 {
+    if (isProtected(document->path())) {
+        mHost->console()->append("warning", tr("%1 belongs to SWMMVis's Python and is not saved.")
+                                                .arg(QDir::toNativeSeparators(document->path())));
+        return false;
+    }
     auto *settings = mHost->settings();
     if (settings->value("formatOnSave", true).toBool())
         format(document);
@@ -241,7 +251,11 @@ void EditorController::format(ScriptDocument *document)
             tr("%1 was saved without formatting: %2").arg(QDir::toNativeSeparators(path), error));
         return;
     }
-    const auto text = QString::fromUtf8(output);
+    replaceText(document, QString::fromUtf8(output));
+}
+
+void EditorController::replaceText(ScriptDocument *document, const QString &text)
+{
     if (text == document->document()->toPlainText())
         return;
     // One undo step; the cursor stays on its line and column.
@@ -255,6 +269,246 @@ void EditorController::format(ScriptDocument *document)
     if (view)
         view->restoreCursor(state["line"].toInt(), state["column"].toInt(),
                             state["firstVisibleLine"].toInt());
+}
+
+bool EditorController::ask(EditorView *view, const QString &method, const QJsonObject &params,
+                           std::function<void(EditorView *, const QJsonValue &)> reply)
+{
+    auto *document = view->scriptDocument();
+    if (!document)
+        return false;
+    QString why;
+    const bool sent = mLanguage->request(
+        document, method, params,
+        [view = QPointer<EditorView>(view), reply = std::move(reply)](const QJsonValue &result) {
+            if (view)
+                reply(view, result);
+        },
+        &why);
+    if (!sent) {
+        const auto root = mLanguage->rootOf(document->path());
+        if (!mTold.contains(root)) {
+            mTold << root;
+            mHost->ui()->statusMessage(why, 8000);
+        }
+    }
+    return sent;
+}
+
+namespace
+{
+QJsonObject position(const QTextCursor &cursor)
+{
+    return {{"position",
+             QJsonObject{{"line", cursor.blockNumber()}, {"character", cursor.positionInBlock()}}}};
+}
+/** @brief The position of an LSP {line, character} in document. */
+int offset(QTextDocument *document, const QJsonObject &where)
+{
+    const auto block = document->findBlockByNumber(where["line"].toInt());
+    if (!block.isValid())
+        return document->characterCount() - 1;
+    return block.position() + std::clamp(where["character"].toInt(), 0, int(block.length()) - 1);
+}
+}
+
+void EditorController::complete(EditorView *view)
+{
+    const bool sent = ask(view, "textDocument/completion", position(view->editor()->textCursor()),
+                          [](EditorView *view, const QJsonValue &result) {
+                              const auto items =
+                                  result.isArray() ? result.toArray() : result["items"].toArray();
+                              QStringList labels;
+                              for (const auto &item : items)
+                                  labels << item.toObject()["label"].toString();
+                              view->editor()->showCompletions(labels);
+                          });
+    if (!sent)
+        view->editor()->showCompletions({});
+}
+
+void EditorController::signature(EditorView *view)
+{
+    ask(view, "textDocument/signatureHelp", position(view->editor()->textCursor()),
+        [](EditorView *view, const QJsonValue &result) {
+            const auto signatures = result["signatures"].toArray();
+            if (signatures.isEmpty())
+                return;
+            const auto chosen = signatures[std::clamp(result["activeSignature"].toInt(), 0,
+                                                      int(signatures.size()) - 1)]
+                                    .toObject();
+            const auto label = chosen["label"].toString();
+            const auto parameters = chosen["parameters"].toArray();
+            const int active = result["activeParameter"].toInt(chosen["activeParameter"].toInt(-1));
+            int from = -1, to = -1;
+            if (active >= 0 && active < parameters.size()) {
+                const auto name = parameters[active]["label"];
+                if (name.isArray()) {
+                    from = name[0].toInt();
+                    to = name[1].toInt();
+                } else {
+                    from = int(label.indexOf(name.toString()));
+                    to = from < 0 ? -1 : from + int(name.toString().size());
+                }
+            }
+            const auto html = from >= 0 ? label.left(from).toHtmlEscaped() + "<b>" +
+                                              label.mid(from, to - from).toHtmlEscaped() + "</b>" +
+                                              label.mid(to).toHtmlEscaped()
+                                        : label.toHtmlEscaped();
+            auto *edit = view->editor();
+            QToolTip::showText(edit->viewport()->mapToGlobal(edit->cursorRect().bottomLeft()),
+                               "<code>" + html + "</code>", edit->viewport());
+        });
+}
+
+void EditorController::hover(EditorView *view, const QTextCursor &cursor,
+                             const QPoint &globalPosition)
+{
+    ask(view, "textDocument/hover", position(cursor),
+        [globalPosition](EditorView *view, const QJsonValue &result) {
+            const auto contents = result["contents"];
+            QString markdown;
+            if (contents.isObject())
+                markdown = contents["value"].toString();
+            else if (contents.isString())
+                markdown = contents.toString();
+            else
+                for (const auto &part : contents.toArray())
+                    markdown +=
+                        (part.isString() ? part.toString() : part.toObject()["value"].toString()) +
+                        "\n\n";
+            if (markdown.trimmed().isEmpty())
+                return;
+            QTextDocument text;
+            text.setMarkdown(markdown.left(4000));
+            QToolTip::showText(globalPosition, text.toHtml(), view->editor()->viewport());
+        });
+}
+
+void EditorController::goToDefinition(EditorView *view)
+{
+    ask(view, "textDocument/definition", position(view->editor()->textCursor()),
+        [this](EditorView *, const QJsonValue &result) {
+            const auto first = result.isArray() ? result.toArray().first() : result;
+            const auto uri = first["uri"].toString(first["targetUri"].toString());
+            const auto range =
+                first["range"].isObject() ? first["range"] : first["targetSelectionRange"];
+            if (uri.isEmpty()) {
+                mHost->ui()->statusMessage(tr("No definition found."));
+                return;
+            }
+            const auto start = range["start"].toObject();
+            open(LanguageClient::pathOf(uri), start["line"].toInt() + 1,
+                 start["character"].toInt() + 1);
+        });
+}
+
+bool EditorController::rename(const QString &path, int line, int column, const QString &name)
+{
+    auto *document = mDocuments->find(path);
+    auto *view = document ? viewOf(document) : nullptr;
+    if (!view)
+        return false;
+    QTextCursor cursor(document->document()->findBlockByNumber(line - 1));
+    cursor.setPosition(cursor.block().position() + column - 1);
+    auto params = position(cursor);
+    params["newName"] = name;
+    return ask(
+        view, "textDocument/rename", params,
+        [this, path, name](EditorView *, const QJsonValue &result) {
+            // Every change must be inside the file's workspace.
+            QHash<QString, QJsonArray> edits;
+            bool other = false;
+            const auto changes = result["changes"].toObject();
+            for (auto it = changes.begin(); it != changes.end(); ++it)
+                for (const auto &edit : it.value().toArray())
+                    edits[LanguageClient::pathOf(it.key())].append(edit);
+            for (const auto &change : result["documentChanges"].toArray()) {
+                other = other || change.toObject().contains("kind");
+                for (const auto &edit : change.toObject()["edits"].toArray())
+                    edits[LanguageClient::pathOf(
+                              change.toObject()["textDocument"].toObject()["uri"].toString())]
+                        .append(edit);
+            }
+            if (edits.isEmpty()) {
+                mHost->ui()->statusMessage(tr("Nothing to rename here."));
+                return;
+            }
+            const auto root = mLanguage->rootOf(path);
+            for (auto it = edits.begin(); it != edits.end(); ++it)
+                other = other || !DocumentRegistry::identity(it.key()).startsWith(root + '/') ||
+                        isProtected(it.key());
+            if (other) {
+                mHost->console()->append(
+                    "warning", tr("The rename to %1 was not applied: it would change files "
+                                  "outside %2, or create, move or delete files.")
+                                   .arg(name, QDir::toNativeSeparators(root)));
+                return;
+            }
+            for (auto it = edits.begin(); it != edits.end(); ++it) {
+                const bool wasOpen = mDocuments->find(it.key()) != nullptr;
+                QString error;
+                auto *target = mDocuments->open(it.key(), &error);
+                if (!target) {
+                    mHost->console()->append("error",
+                                             tr("Cannot rename in %1: %2")
+                                                 .arg(QDir::toNativeSeparators(it.key()), error));
+                    continue;
+                }
+                // From the end, so earlier positions stay valid.
+                auto list = it.value().toVariantList();
+                std::sort(list.begin(), list.end(), [](const QVariant &a, const QVariant &b) {
+                    const auto x = a.toMap()["range"].toMap()["start"].toMap();
+                    const auto y = b.toMap()["range"].toMap()["start"].toMap();
+                    return std::pair(x["line"].toInt(), x["character"].toInt()) >
+                           std::pair(y["line"].toInt(), y["character"].toInt());
+                });
+                QTextCursor edit(target->document());
+                edit.beginEditBlock();
+                for (const auto &value : list) {
+                    const auto change = QJsonObject::fromVariantMap(value.toMap());
+                    edit.setPosition(
+                        offset(target->document(), change["range"]["start"].toObject()));
+                    edit.setPosition(offset(target->document(), change["range"]["end"].toObject()),
+                                     QTextCursor::KeepAnchor);
+                    edit.insertText(change["newText"].toString());
+                }
+                edit.endEditBlock();
+                if (!wasOpen && !target->save(&error))
+                    mHost->console()->append(
+                        "error",
+                        tr("Cannot save %1: %2").arg(QDir::toNativeSeparators(it.key()), error));
+            }
+            mHost->console()->append(
+                "info", tr("Renamed to %1 in %2 file(s).").arg(name).arg(edits.size()));
+        });
+}
+
+void EditorController::organizeImports(EditorView *view)
+{
+    auto *document = view->scriptDocument();
+    if (!document || view->editor()->isReadOnly())
+        return;
+    const auto path = document->path();
+    const auto text = document->document()->toPlainText();
+    QByteArray output;
+    QString error;
+    if (!ruff({"check", "--no-cache", "--select", "I", "--fix", "--exit-zero", "--stdin-filename",
+               path, "-"},
+              path, text.toUtf8(), &output, &error)) {
+        problem(tr("The imports of %1 were not organized: %2")
+                    .arg(QDir::toNativeSeparators(path), error));
+        return;
+    }
+    if (!output.isEmpty() || text.isEmpty())
+        replaceText(document, QString::fromUtf8(output));
+}
+
+bool EditorController::isProtected(const QString &path) const
+{
+    const auto runtime =
+        DocumentRegistry::identity(QFileInfo(mSession->layout().pythonHome).path());
+    return DocumentRegistry::identity(path).startsWith(runtime + '/');
 }
 
 void EditorController::lint(ScriptDocument *document)

@@ -40,6 +40,10 @@
  *   gets the mismatch box; a dark palette on the main window changes the keyword color; moves the
  *   cursor and saves the project.
  * - `editor-reopen` (launch 2): the editor returns with its file and cursor.
+ * - `language`: waits for the model; environments `alpha` (with `demo_pkg`) and `beta` bound to two
+ *   trusted folders; completion after `openswmm.engine.` offers `Solver` in both; `import demo_`
+ *   completes `demo_pkg` under alpha only; hover and Go to Definition on `Solver`; signature help;
+ *   Rename; Organize Imports; an untrusted folder's file gets no completion and no server.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -91,6 +95,7 @@
 #include <QTextDocument>
 #include <QThread>
 #include <QTimer>
+#include <QToolTip>
 #include <QUndoStack>
 #include <QWidget>
 
@@ -166,7 +171,7 @@ public:
         if (scenario == "section4" || scenario == "modes" || scenario == "console" ||
             scenario == "environments" || scenario == "workspaces" ||
             scenario == "workspaces-reopen" || scenario == "editor" ||
-            scenario == "editor-reopen") {
+            scenario == "editor-reopen" || scenario == "language") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -344,6 +349,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveEditor);
             else if (mReport["scenario"] == "editor-reopen")
                 QTimer::singleShot(500, this, &AutomationDriver::driveEditorReopen);
+            else if (mReport["scenario"] == "language")
+                QTimer::singleShot(500, this, &AutomationDriver::driveLanguage);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -1792,6 +1799,260 @@ private:
         returned["clean"] = documents && !invoke<bool>(documents, "isDirty", path);
         mReport["returned"] = returned;
         checks["editorReturnsWithItsCursor"] = allTrue(returned);
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    /** @brief Press and release a key on widget, as typing it would. */
+    static void typeKey(QWidget *widget, int key, const QString &text,
+                        Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+    {
+        QKeyEvent press(QEvent::KeyPress, key, modifiers, text);
+        QCoreApplication::sendEvent(widget, &press);
+        QKeyEvent release(QEvent::KeyRelease, key, modifiers, text);
+        QCoreApplication::sendEvent(widget, &release);
+    }
+    /** @brief Move the cursor of text to the end, on a new line holding line (without its last
+     * character, which is typed). */
+    static void typeLine(QPlainTextEdit *text, const QString &line)
+    {
+        text->moveCursor(QTextCursor::End);
+        if (!text->textCursor().block().text().isEmpty())
+            text->insertPlainText("\n");
+        text->insertPlainText(line.chopped(1));
+        typeKey(text,
+                line.back() == '.'   ? Qt::Key_Period
+                : line.back() == '(' ? Qt::Key_ParenLeft
+                                     : Qt::Key_A,
+                QString(line.back()));
+    }
+    /** @brief The completions the next reply shows; empty after the timeout. */
+    static QStringList nextCompletions(QPlainTextEdit *text, const std::function<void()> &ask,
+                                       int milliseconds, bool *replied)
+    {
+        const int before = text->property("completionReplies").toInt();
+        ask();
+        *replied = waitFor([&] { return text->property("completionReplies").toInt() > before; },
+                           milliseconds);
+        return text->property("completions").toStringList();
+    }
+
+    void driveLanguage()
+    {
+        QJsonObject checks;
+        QJsonArray commands;
+        auto *workspaces = pluginObject("workspaces");
+        auto *editor = pluginObject("editor");
+        auto *language = pluginObject("language");
+        auto *environments = pluginObject("environments");
+        auto *controller = pluginObject("environments.controller");
+        checks["languageFound"] = workspaces && editor && language && environments && controller;
+        if (!checks["languageFound"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto scripts = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"));
+        const auto idleController = [controller]() {
+            return !controller->property("busy").toBool();
+        };
+        const auto status = [environments](const QString &name) {
+            return invoke<QString>(environments, "status", name);
+        };
+
+        // Environments: alpha with demo_pkg, beta without; a trusted folder bound to each.
+        QJsonObject setup;
+        for (const auto &name : {QString("alpha"), QString("beta")}) {
+            invoke<bool>(controller, "create", name, run.filePath("envs/" + name));
+            setup[name] =
+                waitFor([&] { return idleController() && status(name) == "Ready"; }, 120000);
+        }
+        const auto wheels = run.filePath("wheels");
+        runProgram(
+            run.filePath("envs/alpha/bin/python3"),
+            {"-I", "-B", scripts.filePath("../python/dummy_wheels.py"), wheels, "demo_pkg", "1.0"},
+            &commands);
+        invoke<bool>(controller, "install", QString("alpha"),
+                     QDir(wheels).filePath("demo_pkg-1.0-py3-none-any.whl"));
+        waitFor(idleController, 120000);
+        setup["demoInAlphaOnly"] =
+            QFileInfo::exists(run.filePath("envs/alpha/lib/python3.13/site-packages/demo_pkg")) &&
+            !QFileInfo::exists(run.filePath("envs/beta/lib/python3.13/site-packages/demo_pkg"));
+        const auto wa = run.filePath("wa"), wb = run.filePath("wb"), wu = run.filePath("wu");
+        for (const auto &folder : {wa, wb, wu}) {
+            QDir().mkpath(folder);
+            invoke<bool>(workspaces, "addFolder", folder);
+        }
+        setup["boundAlpha"] = invoke<bool>(workspaces, "setEnvironment", wa, QString("alpha"));
+        setup["boundBeta"] = invoke<bool>(workspaces, "setEnvironment", wb, QString("beta"));
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, wa);
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, wb);
+        mReport["setup"] = setup;
+        checks["environmentsAndFolders"] = allTrue(setup);
+
+        // Completion after "openswmm.engine." offers Solver in both workspaces.
+        QJsonObject solver;
+        const QByteArray source = "import openswmm.engine\n\nsolver = openswmm.engine.Solver\n";
+        writeText(wa + "/a.py", source);
+        writeText(wb + "/b.py", source);
+        QHash<QString, QPlainTextEdit *> texts;
+        for (const auto &path : {wa + "/a.py", wb + "/b.py"}) {
+            invoke<bool>(editor, "open", path, 0);
+            auto *text = editorText(path);
+            texts[path] = text;
+            if (!text)
+                continue;
+            bool replied = false;
+            const auto items = nextCompletions(
+                text, [text] { typeLine(text, "openswmm.engine."); }, 90000, &replied);
+            const auto key = QFileInfo(path).fileName();
+            solver[key + ".replied"] = replied;
+            solver[key + ".offersSolver"] = items.contains("Solver");
+            solver[key + ".count"] = int(items.size());
+            // Leave the line complete for later requests.
+            text->insertPlainText("Solver\n");
+        }
+        solver["views"] = texts.size() == 2 && !texts.values().contains(nullptr);
+        mReport["solver"] = solver;
+        checks["solverCompletesEverywhere"] = allTrue(solver);
+
+        // A package installed only in alpha completes only there.
+        QJsonObject only;
+        for (const auto &path : {wa + "/a.py", wb + "/b.py"}) {
+            auto *text = texts.value(path);
+            if (!text)
+                continue;
+            text->moveCursor(QTextCursor::End);
+            text->insertPlainText("import demo_");
+            bool replied = false;
+            const auto items =
+                nextCompletions(text, [text] { triggerEditor(text, "complete"); }, 60000, &replied);
+            const auto key = QFileInfo(path).fileName();
+            only[key + ".replied"] = replied;
+            only[key + ".items"] = QJsonArray::fromStringList(items);
+            only[key + (path.startsWith(wa) ? ".offersDemo" : ".noDemo")] =
+                path.startsWith(wa) ? items.contains("demo_pkg") : !items.contains("demo_pkg");
+            text->insertPlainText("x\n");
+        }
+        mReport["installedOnly"] = only;
+        checks["packageCompletesOnlyWhereInstalled"] = allTrue(only);
+
+        // Hover and Go to Definition on Solver (line 3 of a.py).
+        QJsonObject definition;
+        auto *a = texts.value(wa + "/a.py");
+        if (a) {
+            QTextCursor cursor(a->document()->findBlockByNumber(2));
+            cursor.setPosition(cursor.position() + int(cursor.block().text().indexOf("Solver")) +
+                               2);
+            a->setTextCursor(cursor);
+            a->ensureCursorVisible();
+            const auto at = a->cursorRect(cursor).center();
+            QHelpEvent hover(QEvent::ToolTip, at, a->viewport()->mapToGlobal(at));
+            QCoreApplication::sendEvent(a->viewport(), &hover);
+            definition["hoverShown"] = waitFor(
+                [] { return QToolTip::isVisible() && QToolTip::text().contains("Solver"); }, 60000);
+            QTextDocument shown;
+            shown.setHtml(QToolTip::text());
+            definition["hover"] = shown.toPlainText().left(600);
+            QToolTip::hideText();
+            triggerEditor(a, "go-to-definition");
+            QPlainTextEdit *target = nullptr;
+            definition["opened"] = waitFor(
+                [&] {
+                    for (auto *widget : QApplication::allWidgets())
+                        if (widget->objectName() == "ext." + pluginId + ".editor.text" &&
+                            widget->property("path").toString().endsWith(
+                                "openswmm/engine/_solver.pyi"))
+                            target = qobject_cast<QPlainTextEdit *>(widget);
+                    return target != nullptr;
+                },
+                60000);
+            if (target) {
+                definition["line"] = target->textCursor().blockNumber() + 1;
+                definition["atClassSolver"] =
+                    target->textCursor().block().text().startsWith("class Solver");
+                definition["readOnly"] = target->isReadOnly();
+            }
+        }
+        mReport["definition"] = definition;
+        checks["hoverAndDefinition"] = allTrue(definition) && definition["opened"].toBool();
+
+        // Signature help after "Solver(".
+        QJsonObject signature;
+        if (a) {
+            invoke<bool>(editor, "open", wa + "/a.py", 0);
+            QToolTip::hideText();
+            typeLine(a, "openswmm.engine.Solver(");
+            signature["shown"] = waitFor(
+                [] { return QToolTip::isVisible() && QToolTip::text().contains("("); }, 60000);
+            signature["text"] = QToolTip::text().left(400);
+            QToolTip::hideText();
+            a->insertPlainText(")\n");
+        }
+        mReport["signature"] = signature;
+        checks["signatureHelp"] = allTrue(signature) && signature["shown"].toBool();
+
+        // Rename a function and its use.
+        QJsonObject renamed;
+        const auto renamePath = wa + "/r.py";
+        writeText(renamePath, "def area(x):\n    return x\n\n\nprint(area(2))\n");
+        invoke<bool>(editor, "open", renamePath, 0);
+        renamed["started"] = invoke<bool>(editor, "rename", renamePath, 1, 6, QString("surface"));
+        renamed["applied"] = waitFor(
+            [&] {
+                return invoke<QString>(pluginObject("documents"), "text", renamePath)
+                           .count("surface") == 2;
+            },
+            60000);
+        renamed["text"] = invoke<QString>(pluginObject("documents"), "text", renamePath);
+        renamed["noArea"] = !renamed["text"].toString().contains("area");
+        mReport["rename"] = renamed;
+        checks["renameRenamesUses"] = allTrue(renamed);
+
+        // Organize Imports sorts the imports.
+        QJsonObject organized;
+        const auto importsPath = wa + "/o.py";
+        writeText(importsPath, "import sys\nimport os\n\nprint(os, sys)\n");
+        invoke<bool>(editor, "open", importsPath, 0);
+        if (auto *text = editorText(importsPath)) {
+            organized["action"] = triggerEditor(text, "organize-imports");
+            organized["text"] = text->toPlainText();
+            organized["sorted"] = text->toPlainText().startsWith("import os\nimport sys\n");
+        }
+        mReport["organize"] = organized;
+        checks["organizeImportsSorts"] = allTrue(organized) && organized["sorted"].toBool();
+
+        // An untrusted folder: no completion and no server.
+        QJsonObject untrusted;
+        writeText(wu + "/u.py", "import openswmm.engine\n");
+        invoke<bool>(editor, "open", wu + "/u.py", 0);
+        if (auto *text = editorText(wu + "/u.py")) {
+            bool replied = false;
+            const auto items = nextCompletions(
+                text, [text] { typeLine(text, "openswmm.engine."); }, 5000, &replied);
+            untrusted["noCompletion"] = items.isEmpty() || !replied;
+        }
+        QJsonArray servers;
+        bool serverForUntrusted = false;
+        for (const auto &value : invoke<QVariantList>(language, "servers")) {
+            const auto server = value.toMap();
+            servers.append(QJsonObject::fromVariantMap(server));
+            serverForUntrusted = serverForUntrusted || server["root"].toString() == canonical(wu) ||
+                                 server["root"].toString() == wu;
+        }
+        untrusted["servers"] = servers;
+        untrusted["noServer"] = !serverForUntrusted;
+        untrusted["twoServers"] = servers.size() == 2;
+        mReport["untrusted"] = untrusted;
+        checks["untrustedGetsNoServer"] = allTrue(untrusted);
+
+        mReport["commands"] = commands;
         mReport["output"] = output();
         bool ok = true;
         for (const auto &value : checks)

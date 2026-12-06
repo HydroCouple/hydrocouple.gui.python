@@ -10,7 +10,11 @@
 
 #include <sdk/ExtensionHost.hpp>
 
+#include <QAbstractItemView>
 #include <QAction>
+#include <QCompleter>
+#include <QScrollBar>
+#include <QStringListModel>
 #include <QHelpEvent>
 #include <QKeyEvent>
 #include <QPainter>
@@ -264,6 +268,20 @@ CodeEdit::CodeEdit(QWidget *parent)
             mMargin->update(0, rect.y(), mMargin->width(), rect.height());
     });
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEdit::updateSelections);
+    mCompletionModel = new QStringListModel(this);
+    mCompleter = new QCompleter(mCompletionModel, this);
+    mCompleter->setWidget(this);
+    mCompleter->setCompletionMode(QCompleter::PopupCompletion);
+    mCompleter->setCaseSensitivity(Qt::CaseInsensitive);
+    mCompleter->setModelSorting(QCompleter::UnsortedModel);
+    connect(mCompleter, qOverload<const QString &>(&QCompleter::activated), this,
+            [this](const QString &text) {
+                auto cursor = textCursor();
+                cursor.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor,
+                                    int(wordBeforeCursor().size()));
+                cursor.insertText(text);
+                setTextCursor(cursor);
+            });
     updateMargin();
 }
 
@@ -366,10 +384,12 @@ bool CodeEdit::viewportEvent(QEvent *event)
                 messages << QStringLiteral("%1 %2").arg(diagnostic["code"].toString(),
                                                         diagnostic["message"].toString());
         }
-        if (messages.isEmpty())
+        if (messages.isEmpty()) {
             QToolTip::hideText();
-        else
+            emit hoverRequested(cursor, help->globalPos());
+        } else {
             QToolTip::showText(help->globalPos(), messages.join('\n'), this);
+        }
         return true;
     }
     return QPlainTextEdit::viewportEvent(event);
@@ -387,6 +407,19 @@ QAction *CodeEdit::command(QKeyEvent *event) const
 
 void CodeEdit::keyPressEvent(QKeyEvent *event)
 {
+    // The open completion popup takes these keys.
+    if (mCompleter->popup()->isVisible())
+        switch (event->key()) {
+        case Qt::Key_Enter:
+        case Qt::Key_Return:
+        case Qt::Key_Escape:
+        case Qt::Key_Tab:
+        case Qt::Key_Backtab:
+            event->ignore();
+            return;
+        default:
+            break;
+        }
     if (auto *action = command(event)) {
         if (action->isEnabled())
             action->trigger();
@@ -425,6 +458,51 @@ void CodeEdit::keyPressEvent(QKeyEvent *event)
         return;
     }
     QPlainTextEdit::keyPressEvent(event);
+    if (isReadOnly())
+        return;
+    const auto text = event->text();
+    if (text == QStringLiteral("."))
+        emit completionRequested();
+    else if (text == QStringLiteral("(") || text == QStringLiteral(","))
+        emit signatureRequested();
+    // Narrow an open popup as an identifier is typed; close it on anything else.
+    if (mCompleter->popup()->isVisible()) {
+        const bool word =
+            event->key() == Qt::Key_Backspace ||
+            (!text.isEmpty() && (text.back().isLetterOrNumber() || text.back() == '_'));
+        mCompleter->setCompletionPrefix(wordBeforeCursor());
+        if (!word || mCompleter->completionCount() == 0)
+            mCompleter->popup()->hide();
+        else
+            mCompleter->popup()->setCurrentIndex(mCompleter->completionModel()->index(0, 0));
+    }
+}
+
+QString CodeEdit::wordBeforeCursor() const
+{
+    const auto cursor = textCursor();
+    const auto line = cursor.block().text();
+    int start = cursor.positionInBlock();
+    while (start > 0 && (line[start - 1].isLetterOrNumber() || line[start - 1] == '_'))
+        --start;
+    return line.mid(start, cursor.positionInBlock() - start);
+}
+
+void CodeEdit::showCompletions(const QStringList &items)
+{
+    mCompletions = items;
+    ++mCompletionReplies;
+    mCompletionModel->setStringList(items);
+    mCompleter->setCompletionPrefix(wordBeforeCursor());
+    if (items.isEmpty() || mCompleter->completionCount() == 0) {
+        mCompleter->popup()->hide();
+        return;
+    }
+    mCompleter->popup()->setCurrentIndex(mCompleter->completionModel()->index(0, 0));
+    auto area = cursorRect();
+    area.setWidth(mCompleter->popup()->sizeHintForColumn(0) +
+                  mCompleter->popup()->verticalScrollBar()->sizeHint().width());
+    mCompleter->complete(area);
 }
 
 void CodeEdit::resizeEvent(QResizeEvent *event)

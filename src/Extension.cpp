@@ -11,7 +11,8 @@
  * when that cannot be used. The "Workspace" dock shows the folders scripts live in; a workspace's
  * scripts run only once the user trusts it. "Open Script" and the Workspace dock open Python files
  * in editor tabs, which save with the project and format and check with ruff on save; an editor
- * runs its file, a `# %%` cell or a selection. Loading the plugin loads no Python.
+ * runs its file, a `# %%` cell or a selection, and completes, explains and renames names through
+ * a language server for its workspace. Loading the plugin loads no Python.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -25,6 +26,7 @@
 #include "EnvironmentModel.hpp"
 #include "EnvironmentPreferences.hpp"
 #include "HostApi.hpp"
+#include "LanguageClient.hpp"
 #include "PythonSession.hpp"
 #include "RunController.hpp"
 #include "RuntimeLayout.hpp"
@@ -163,8 +165,10 @@ public:
                        tr("Run a Python file in its own process on a model snapshot"), "isolated");
         auto *documents = new DocumentRegistry(host->lifetime());
         documents->setObjectName("ext." + info().id + ".documents");
+        auto *language = new LanguageClient(workspaces, environments, console, host->lifetime());
+        language->setObjectName("ext." + info().id + ".language");
         auto *editor = new EditorController(host, documents, runs, workspaces, mSession, console,
-                                            "ext." + info().id, host->lifetime());
+                                            language, "ext." + info().id, host->lifetime());
         auto *open = new QAction(tr("Open Script"), host->lifetime());
         open->setToolTip(tr("Open a Python file in an editor tab"));
         connect(open, &QAction::triggered, editor, [host, editor]() {

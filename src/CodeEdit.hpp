@@ -9,6 +9,10 @@
  *
  * The keys of the actions given to setCommands() reach those actions while the text has focus,
  * before the application's own shortcuts, so Save saves the file and not the project.
+ *
+ * Language features are asked for by signals and answered by the editor's controller: typing `.`
+ * asks for completions, `(` or `,` for signature help, and a tooltip where no problem is shown
+ * asks for hover. showCompletions() shows a popup of the answer.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -21,6 +25,8 @@
 #include <QVariantList>
 
 class QAction;
+class QCompleter;
+class QStringListModel;
 
 namespace OpenSWMM::Sdk
 {
@@ -47,6 +53,10 @@ class CodeEdit final : public QPlainTextEdit
     Q_PROPERTY(QString path READ path)
     /** @brief The keyword color in use. */
     Q_PROPERTY(QColor keywordColor READ keywordColor)
+    /** @brief The last completions shown, as the server gave them. */
+    Q_PROPERTY(QStringList completions READ completions)
+    /** @brief How many completion answers have been shown. */
+    Q_PROPERTY(int completionReplies READ completionReplies)
 public:
     explicit CodeEdit(QWidget *parent = nullptr);
     ~CodeEdit() override;
@@ -65,9 +75,24 @@ public:
     void toggleComment();
     /** @brief Put the cursor at a one-based line and column and show it. */
     void goTo(int line, int column = 1);
+    /** @brief Show completions for the identifier before the cursor; an empty list hides them. */
+    void showCompletions(const QStringList &items);
+    QStringList completions() const { return mCompletions; }
+    int completionReplies() const { return mCompletionReplies; }
+    QCompleter *completer() const { return mCompleter; }
+    /** @brief The identifier characters just before the cursor. */
+    QString wordBeforeCursor() const;
 
     int lineNumberWidth() const;
     void paintLineNumbers(QPaintEvent *event);
+
+signals:
+    /** @brief `.` was typed, or completion was asked for. */
+    void completionRequested();
+    /** @brief `(` or `,` was typed. */
+    void signatureRequested();
+    /** @brief A tooltip was asked for at cursor, where no problem is shown. */
+    void hoverRequested(const QTextCursor &cursor, const QPoint &globalPosition);
 
 protected:
     bool event(QEvent *event) override;
@@ -87,5 +112,9 @@ private:
     QVariantList mDiagnostics;
     QList<QAction *> mCommands;
     QString mPath;
+    QCompleter *mCompleter = nullptr;
+    QStringListModel *mCompletionModel = nullptr;
+    QStringList mCompletions;
+    int mCompletionReplies = 0;
 };
 }

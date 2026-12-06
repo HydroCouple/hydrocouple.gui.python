@@ -16,13 +16,18 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QAbstractItemView>
+#include <QCompleter>
 #include <QLineEdit>
+#include <QMenu>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <memory>
 
 using namespace OpenSWMM::Sdk;
 
@@ -61,9 +66,33 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
     auto *findCommand = command("find", tr("Find"), tr("Find and replace"), QKeySequence::Find);
     auto *goToLine =
         command("go-to-line", tr("Go to Line"), tr("Go to a line"), Qt::CTRL | Qt::Key_L);
+#ifdef Q_OS_MACOS
+    const QKeySequence completeKey(Qt::META | Qt::Key_Space); // Cmd+Space is Spotlight's.
+#else
+    const QKeySequence completeKey(Qt::CTRL | Qt::Key_Space);
+#endif
+    auto *complete = command("complete", tr("Complete"), tr("Show completions"), completeKey);
+    auto *definition = command("go-to-definition", tr("Go to Definition"),
+                               tr("Open where the name at the cursor is defined"), Qt::Key_F12);
+    auto *rename =
+        command("rename", tr("Rename…"),
+                tr("Rename the name at the cursor everywhere in its workspace"), Qt::Key_F2);
+    auto *organize =
+        command("organize-imports", tr("Organize Imports"),
+                tr("Sort and group the imports with ruff"), Qt::ALT | Qt::SHIFT | Qt::Key_O);
     for (auto *action : {save, run, interactive, isolated, selection, cell, stop})
         bar->addAction(action);
     mEdit->setCommands(actions());
+    mEdit->completer()->popup()->setObjectName(prefix + ".editor.completions");
+    mEdit->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(mEdit, &QWidget::customContextMenuRequested, this,
+            [this, definition, rename, organize, comment, findCommand](const QPoint &point) {
+                std::unique_ptr<QMenu> menu(mEdit->createStandardContextMenu(point));
+                menu->addSeparator();
+                for (auto *action : {definition, rename, organize, comment, findCommand})
+                    menu->addAction(action);
+                menu->exec(mEdit->viewport()->mapToGlobal(point));
+            });
     layout->addWidget(mEdit, 1);
 
     // Find bar.
@@ -115,6 +144,41 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
             mController->runCode(this, false);
     });
     connect(comment, &QAction::triggered, mEdit, &CodeEdit::toggleComment);
+    const auto completeHere = [this]() {
+        if (mController)
+            mController->complete(this);
+    };
+    connect(complete, &QAction::triggered, this, completeHere);
+    connect(mEdit, &CodeEdit::completionRequested, this, completeHere);
+    connect(mEdit, &CodeEdit::signatureRequested, this, [this]() {
+        if (mController)
+            mController->signature(this);
+    });
+    connect(mEdit, &CodeEdit::hoverRequested, this,
+            [this](const QTextCursor &cursor, const QPoint &global) {
+                if (mController)
+                    mController->hover(this, cursor, global);
+            });
+    connect(definition, &QAction::triggered, this, [this]() {
+        if (mController)
+            mController->goToDefinition(this);
+    });
+    connect(rename, &QAction::triggered, this, [this]() {
+        if (!mController || !mDocument)
+            return;
+        auto cursor = mEdit->textCursor();
+        cursor.select(QTextCursor::WordUnderCursor);
+        bool ok = false;
+        const auto name = QInputDialog::getText(this, tr("Rename"), tr("New name:"),
+                                                QLineEdit::Normal, cursor.selectedText(), &ok);
+        if (ok && !name.isEmpty())
+            mController->rename(mDocument->path(), mEdit->textCursor().blockNumber() + 1,
+                                mEdit->textCursor().positionInBlock() + 1, name);
+    });
+    connect(organize, &QAction::triggered, this, [this]() {
+        if (mController)
+            mController->organizeImports(this);
+    });
     connect(findCommand, &QAction::triggered, this, [this]() {
         mFindBar->show();
         if (mEdit->textCursor().hasSelection())

@@ -99,7 +99,7 @@ app.plots.time_series(inst, "node", "J1", "depth")
   libswmmvis_python.so              the plugin (SDK and Qt only; no Python link)
   swmmvis_python/
     libswmmvis_python_bridge.dylib  the only code that links CPython
-    python/                         the base runtime: CPython 3.13, NumPy, ruff, openswmm, swmmvis
+    python/                         the base runtime: CPython 3.13, NumPy, ruff, jedi-language-server, openswmm, swmmvis
     constraints.txt                 the protected packages, pinned to the base's versions
     wheels/                         the protected wheels, for environments installing offline
 ```
@@ -118,7 +118,7 @@ own. `python3 -I -B -m swmmvis._envtool` (run by the base interpreter) creates, 
 clones and removes environments and runs pip in them (`list`, `pip`, `sync`, `export`):
 
 - Each environment's `pip.conf` (`pip.ini` on Windows) applies `constraints.txt` and looks in
-  `wheels/`, so pip cannot replace `openswmm`, `swmmvis`, `numpy`, `pip` or `ruff`, from SWMMVis or from a
+  `wheels/`, so pip cannot replace `openswmm`, `swmmvis`, `numpy`, `pip`, `ruff` or `jedi-language-server`, from SWMMVis or from a
   terminal. `--offline` gives pip `--no-index`. Creating an environment never uses the network.
 - `status` prints JSON: **Ready**, **Needs sync** (a line of the given requirements file is not
   satisfied), **Incompatible** (a protected package is shadowed in the environment, openswmm names
@@ -214,6 +214,20 @@ record like a script's, with the code in `cell.py` and `cell` (`origin`, `firstL
 `run.json`. The record is kept in the file's workspace, or in the user workspace for a file outside
 every workspace. A file of an untrusted workspace does not run.
 
+**Language features** come from jedi-language-server, one server per workspace:
+- completion (on `.`, or Ctrl+Space; Control+Space on macOS);
+- hover documentation in the tooltip;
+- signature help on `(` and `,`;
+- **Go to Definition** (F12). A file inside SWMMVis's own Python opens read-only.
+- **Rename** (F2). It is applied only when every change is inside the file's workspace.
+- **Organize Imports** (Alt+Shift+O), by `ruff check --select I --fix`.
+
+The server runs in SWMMVis's own Python, so packages installed in an environment cannot break it.
+jedi analyzes in the workspace's environment, so completion offers that environment's packages
+and the base's, and nothing installed elsewhere. An untrusted workspace gets no language server.
+jedi's caches are in `<application cache>/python/jedi`, and its log is the Python Console's
+**Language server** channel.
+
 Before an in-process run, the editor compares environments. When the file's workspace uses another
 environment than the one Python runs in, a message box offers:
 - **Run Isolated**, in the workspace's environment (whole files only);
@@ -228,6 +242,11 @@ environment than the one Python runs in, a message box offers:
   with a shared `libpython` for embedding);
 - NumPy 2.5.5, the `macosx_14_0_arm64` wheel (uses Apple's Accelerate; bundles no BLAS);
 - ruff 0.17.6 (MIT), the `macosx_11_0_arm64` wheel: the editor's formatter and linter, a static binary;
+- jedi-language-server 0.47.0 (MIT) and the 11 pure-Python wheels pip resolves for it: the
+  editor's completion. jedi 0.20.1, parso 0.8.7, lsprotocol 2025.0.0, cattrs 26.2.1, attrs 26.1.0
+  and zipp 4.1.2 are MIT; pygls 2.1.1, importlib_metadata 10.2.0 and lazy-importer 0.1.0 are
+  Apache-2.0; typing_extensions 4.16.0 is PSF-2.0; docstring-to-markdown 0.17 is
+  LGPL-2.1-or-later;
 - the engine's external-engine `openswmm` wheel, given with `SWMMVIS_OPENSWMM_WHEEL`. It links
   the engine image the application loads and ships none (`python/scripts/build_external_engine_wheel.py`
   in openswmm.engine).
@@ -266,6 +285,7 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_environments_in_app` | The real SWMMVis with the plugin's environment model and controller: an environment made through the controller is Ready, with its output in its console channel and a `create` log; a wheel installs into it; before first use a new default asks for no restart; the first run, a job of `tests/scripts/env_probe.py`, runs in the environment (`sys.prefix`, a package only it has, a spawn pool of two workers) and `run.json` names it; a second environment with numpy forced in is Incompatible with the reason; a new default after first use shows the restart message, sets the restart flag and warns in Output, and going back clears it; with SWMMVis's own proxy set to an unreachable `127.0.0.1:9`, an install from the index goes through that proxy; with SWMMVis offline, the same install uses `--offline` and never tries the proxy, and a wheel file still installs; Preferences ▸ Python shows the three rows with their status; remove deletes the folder and the entry. The plugin's settings and the offline switch are put back afterwards. |
 | `automation_workspaces_in_app` | Two starts of the real SWMMVis in one run folder. First, with `tests/data/weir_model.inp`: the project's workspace `<run>/scripts` is listed and not trusted; `tests/scripts/workspace_probe.py` there is refused with the reason before Python starts and nothing is written; Sync is refused; the workspace is bound to a new environment `ws`; the dock shows the folder's files, the run configuration and `ws: Ready`, and its banner's Trust trusts it; Sync then installs a local wheel from `requirements.txt`; the run configuration runs from the dock in `ws` with its arguments, which `run.json` records; an added folder bound to the base runs isolated in the base while Python stays in `ws`; a script in a sub-folder records its run in the workspace's `.swmmvis/runs`; Save writes the binding, and not the trust, into the `.oswp`. Then the saved `.oswp` reopens with the settings the first start ended with (the application clears a test run's settings at each start, so the driver loads first and puts them back): the workspace, its binding and its trust return, and Python starts in `ws` because of the project. |
 | `automation_editor_in_app` | Two starts of the real SWMMVis in one run folder with `tests/data/weir_model.inp`. First: a file of the project's workspace opens in an editor tab. Typing makes it dirty. Save formats it with ruff, writes it, and puts ruff's F401 for its unused import at line 2 into the document's problems and the Problems channel. Run Cell runs two `# %%` cells in the console's namespace (the second reads the first's name and writes `42`), each with `cell.py` and `cell.firstLine` in the workspace's `.swmmvis/runs`. A failing cell's traceback is located in Output at the file's line. Run Selection runs only the selected line. Comment toggles twice, and `open(path, 5)` goes to line 5. A file of an untrusted added folder does not run, and Output says why. A file of a trusted folder bound to another environment gets the mismatch box (Run Isolated, Run in Python's environment, Cancel), and Cancel runs nothing. The opposite palette on the main window changes the keyword color, and the text uses it. Save writes the tab's path, line 5 and column 3 into the `.oswp`. Then the `.oswp` reopens: the tab returns with that file, cursor and clean text. |
+| `automation_language_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. Environments `alpha` (with a local `demo_pkg` wheel) and `beta`, and trusted added folders bound to each. Typing `.` after `openswmm.engine.` offers `Solver` (from the bindings' stubs) in both. Completing `import demo_` offers `demo_pkg` under alpha and nothing under beta. Hover on `Solver` shows its documentation. Go to Definition opens `openswmm/engine/_solver.pyi` at `class Solver`, read-only. Typing `Solver(` shows its signature with the first parameter in bold. Rename turns a function and its use into `surface`. Organize Imports sorts `import sys` / `import os`. A file of an untrusted folder gets no completion and no server, and there are two servers in all. The runtime is unchanged afterwards, so jedi's inspection subprocess wrote no bytecode into it. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

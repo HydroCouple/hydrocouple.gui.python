@@ -18,6 +18,13 @@
  * whose environment is not the one Python runs in, a message box (`<prefix>.editor.mismatch`)
  * offers Run Isolated (for whole files), running in Python's environment, or Cancel.
  *
+ * Completion, hover, signature help, Go to Definition and Rename come from the workspace's
+ * language server (LanguageClient); a refusal (an untrusted workspace) is said once per workspace
+ * in the status bar. Go to Definition opens the location; a file under the base runtime opens
+ * read-only and is never saved. Rename applies the server's edit only when every change is inside
+ * the file's workspace; open documents are left changed, files that were not open are saved.
+ * Organize Imports is `ruff check --select I --fix` on the buffer, as one undo step.
+ *
  * Double-clicking a located line in Output opens its file at that line. Colors follow the host's
  * theme.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
@@ -31,6 +38,10 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
+#include <QTextCursor>
+
+#include <functional>
 
 namespace OpenSWMM::Sdk
 {
@@ -43,6 +54,7 @@ namespace SwmmvisAutomation
 class ConsoleModel;
 class DocumentRegistry;
 class EditorView;
+class LanguageClient;
 class PythonSession;
 class RunController;
 class ScriptDocument;
@@ -57,7 +69,8 @@ public:
      * @param[in] prefix `ext.<plugin id>`. @param[in] parent Owner. */
     EditorController(OpenSWMM::Sdk::ExtensionHost *host, DocumentRegistry *documents,
                      RunController *runs, WorkspaceModel *workspaces, PythonSession *session,
-                     ConsoleModel *console, QString prefix, QObject *parent = nullptr);
+                     ConsoleModel *console, LanguageClient *language, QString prefix,
+                     QObject *parent = nullptr);
     /** @brief Open a file in its tab, or show its tab. @param[in] line One-based line to go to;
      * 0 keeps the cursor. @param[in] column One-based column. @return False if it cannot be
      * read or no tab can be made (Output says why). */
@@ -65,6 +78,9 @@ public:
     /** @brief Save an open file as the Save command does. @return False if it is not open or
      * cannot be written. */
     Q_INVOKABLE bool save(const QString &path);
+    /** @brief Rename the name at a one-based line and column of an open file, as Rename does.
+     * @return False when no request could be sent (Output or the status bar says why). */
+    Q_INVOKABLE bool rename(const QString &path, int line, int column, const QString &name);
     RunController *runs() const { return mRuns; }
 
     /** @brief A new tab for the factory: the file open() is opening, or empty for a restore. */
@@ -79,11 +95,25 @@ public:
     void run(EditorView *view, const QString &mode);
     /** @brief Run the cell around the cursor, or the selection (the cursor's line if none). */
     void runCode(EditorView *view, bool selection);
+    /** @brief Show completions at the cursor. */
+    void complete(EditorView *view);
+    /** @brief Show the signature of the call around the cursor. */
+    void signature(EditorView *view);
+    /** @brief Show what the name at cursor is, in a tooltip at globalPosition. */
+    void hover(EditorView *view, const QTextCursor &cursor, const QPoint &globalPosition);
+    /** @brief Open where the name at the cursor is defined. */
+    void goToDefinition(EditorView *view);
+    /** @brief Sort the imports with ruff. */
+    void organizeImports(EditorView *view);
 
 private:
     enum class Choice { Proceed, Isolated, Cancel };
     bool saveDocument(ScriptDocument *document);
     void format(ScriptDocument *document);
+    void replaceText(ScriptDocument *document, const QString &text);
+    bool ask(EditorView *view, const QString &method, const QJsonObject &params,
+             std::function<void(EditorView *, const QJsonValue &)> reply);
+    bool isProtected(const QString &path) const;
     void lint(ScriptDocument *document);
     bool ruff(const QStringList &arguments, const QString &path, const QByteArray &input,
               QByteArray *output, QString *error) const;
@@ -98,7 +128,9 @@ private:
     WorkspaceModel *mWorkspaces = nullptr;
     PythonSession *mSession = nullptr;
     ConsoleModel *mConsole = nullptr;
+    LanguageClient *mLanguage = nullptr;
     QString mPrefix;
+    QStringList mTold; ///< Workspaces whose language refusal the status bar has shown.
     QString mPending; ///< The file open() is making a tab for.
     QList<QPointer<EditorView>> mViews;
 };
