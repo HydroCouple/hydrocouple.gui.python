@@ -16,6 +16,7 @@
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/IModelInstance.hpp>
 #include <sdk/IProject.hpp>
+#include <sdk/IResultsAttachment.hpp>
 #include <sdk/ISessionEvents.hpp>
 #include <sdk/ISettings.hpp>
 #include <sdk/IToolRuns.hpp>
@@ -87,6 +88,16 @@ void takeSnapshot(QJsonObject &record, const QString &folder, IModelInstance *in
     } else if (!error.isEmpty()) {
         record["snapshotError"] = error;
     }
+}
+/** @brief The open session and load generation of instance; unchanged when it has none. */
+void sessionOf(ExtensionHost *host, IModelInstance *instance, QUuid *session, quint64 *generation)
+{
+    if (auto *sessions = qobject_cast<ISessionEvents *>(host->lifetime()); sessions && instance)
+        for (const auto &state : sessions->stateSnapshot().sessions)
+            if (sessions->resolveSession(state.sessionId) == instance) {
+                *session = state.sessionId;
+                *generation = state.loadGeneration;
+            }
 }
 QString sha256Of(const QString &path)
 {
@@ -289,12 +300,7 @@ QString RunController::startTool(const QVariantMap &tool, const QJsonObject &val
         instance = mHost->activeInstance();
     QUuid session;
     quint64 generation = 0;
-    if (auto *sessions = qobject_cast<ISessionEvents *>(mHost->lifetime()); sessions && instance)
-        for (const auto &state : sessions->stateSnapshot().sessions)
-            if (sessions->resolveSession(state.sessionId) == instance) {
-                session = state.sessionId;
-                generation = state.loadGeneration;
-            }
+    sessionOf(mHost, instance, &session, &generation);
     auto run = std::make_shared<Run>();
     run->script = file.absoluteFilePath();
     run->mode = mode;
@@ -465,12 +471,7 @@ QString RunController::startCoupling(const QVariantMap &configuration, QString *
     auto *instance = first ? first : mHost->activeInstance();
     QUuid session;
     quint64 generation = 0;
-    if (auto *sessions = qobject_cast<ISessionEvents *>(mHost->lifetime()); sessions && instance)
-        for (const auto &state : sessions->stateSnapshot().sessions)
-            if (sessions->resolveSession(state.sessionId) == instance) {
-                session = state.sessionId;
-                generation = state.loadGeneration;
-            }
+    sessionOf(mHost, instance, &session, &generation);
     run->session = session;
     run->generation = generation;
     run->toolRun =
@@ -495,6 +496,53 @@ QString RunController::startCoupling(const QVariantMap &configuration, QString *
     if (mode == "isolated")
         run->record["engineImage"] = mSession->engineImage();
     return launch(run);
+}
+
+void RunController::attachOutputs(Run &run)
+{
+    // Every output is a File result; an open role's 1D output also goes on its model's map.
+    auto *attachment = qobject_cast<IResultsAttachment *>(mHost->lifetime());
+    const auto roles = run.record["coupling"].toObject()["roles"].toObject();
+    QJsonArray attached, failures;
+    for (auto it = roles.begin(); it != roles.end(); ++it) {
+        const auto role = it.value().toObject();
+        const auto out = role["out"].toString();
+        const QDir folder(QFileInfo(role["inp"].toString()).path());
+        if (QFileInfo(out).isFile())
+            publishTool(
+                {{"kind", "file"}, {"title", tr("%1 output").arg(it.key())}, {"path", out}});
+        for (const auto &name : folder.entryList({"*.h5"}, QDir::Files, QDir::Name))
+            publishTool({{"kind", "file"},
+                         {"title", tr("%1 2D output %2").arg(it.key(), name)},
+                         {"path", folder.filePath(name)}});
+        if (!role["open"].toBool() || !QFileInfo(out).isFile())
+            continue;
+        IModelInstance *instance = nullptr;
+        for (auto *candidate : mHost->instances())
+            if (candidate->isOpen() &&
+                QFileInfo(candidate->inpPath()).canonicalFilePath() == role["source"].toString())
+                instance = candidate;
+        QUuid session;
+        quint64 generation = 0;
+        sessionOf(mHost, instance, &session, &generation);
+        QString error = !attachment        ? tr("this SWMMVis cannot attach results")
+                        : session.isNull() ? tr("its model is no longer open")
+                                           : QString();
+        if (error.isEmpty() &&
+            attachment->attachResults(session, generation, out, &error).isNull() && error.isEmpty())
+            error = tr("SWMMVis did not attach it");
+        if (error.isEmpty()) {
+            attached.append(out);
+        } else {
+            failures.append(QJsonObject{{"role", it.key()}, {"out", out}, {"error", error}});
+            mSession->writeLine("warning",
+                                tr("The %1 output %2 was not shown on its model: %3")
+                                    .arg(it.key(), QDir::toNativeSeparators(out), error));
+        }
+    }
+    run.record["attached"] = attached;
+    if (!failures.isEmpty())
+        run.record["attachFailures"] = failures;
 }
 
 void RunController::toolProgress(Run *run, double fraction, const QString &text)
@@ -1024,6 +1072,8 @@ void RunController::finish(const QString &status, const QJsonObject &exit)
     if (!run)
         return;
     publishPending(run.get()); // an isolated child's last results, before the run settles
+    if (run->coupling && status == "succeeded")
+        attachOutputs(*run);
     if (const int open = mApi->closeScopes()) {
         run->record["scopesLeftOpen"] = open;
         mSession->writeLine("warning", tr("%1 left %2 engine scope(s) open; they were ended and "

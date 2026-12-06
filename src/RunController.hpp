@@ -46,8 +46,11 @@
  * entry ToolCatalog lists for it. Each role's model goes into `<run>/models/<role>/`: a snapshot
  * when the model is open, else a copy of its file. `coupling.json` names the roles' files, the
  * interval and the parameters, and the driver runs as `__main__`, isolated by default, with a
- * ToolContext as its current run. For tool and coupling runs, `run.json` `progressEvents` keeps
- * each progress update as the GUI received it (at most 200).
+ * ToolContext as its current run. When it succeeds, every role's output is a File result in
+ * History, and an open role's `.out` is attached to its model through IResultsAttachment, as a
+ * finished run's results are (`run.json` `attached`, and `attachFailures` with the reasons). For
+ * tool and coupling runs, `run.json` `progressEvents` keeps each progress update as the GUI
+ * received it (at most 200).
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -149,6 +152,7 @@ private:
     QString publishTool(const QJsonObject &entry);
     void toolProgress(Run *run, double fraction, const QString &text);
     void publishPending(Run *run);
+    void attachOutputs(Run &run);
     void settleTool(const Run &run, const QString &status, const QJsonObject &exit);
     QString launch(const std::shared_ptr<Run> &run);
     void autosave(Run &run);

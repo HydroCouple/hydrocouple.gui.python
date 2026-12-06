@@ -70,8 +70,9 @@
  *   receiver model and two coupling configurations; once trusted, "Exchange" is in the toolbox
  *   under Python tools › Coupling and runs isolated from the Workspace dock: History has it
  *   Completed with the receipts, receipts.json conserves, progress reached the GUI during the
- *   run, and coupling.json names the snapshot and the copy; "Slow" is canceled from History
- *   within 3 s and its child process is gone.
+ *   run, and coupling.json names the snapshot and the copy; the run's upstream output is the open
+ *   model's active results and a time-series plot of O1 opens from it, and the outputs are File
+ *   results in History; "Slow" is canceled from History within 3 s and its child process is gone.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -87,6 +88,7 @@
  */
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/IActivityEvents.hpp>
+#include <sdk/IApplicationServices.hpp>
 #include <sdk/IGuiExtension.hpp>
 #include <sdk/IModelInstance.hpp>
 #include <sdk/IProject.hpp>
@@ -3039,6 +3041,48 @@ private:
             QFileInfo::exists(roles["downstream"].toObject()["inp"].toString());
         mReport["exchange"] = exchange;
         checks["exchangeRunsIsolatedAndConserves"] = allTrue(exchange);
+
+        // Its outputs in the GUI: the open model shows the upstream output, and it plots.
+        QJsonObject shown;
+        auto *instance = mHost->activeInstance();
+        const auto upstreamOut = roles["upstream"].toObject()["out"].toString();
+        const auto downstreamOut = roles["downstream"].toObject()["out"].toString();
+        QJsonArray loaded;
+        bool active = false;
+        for (const auto &result : instance ? instance->results() : QList<QVariantMap>{}) {
+            loaded.append(QJsonObject::fromVariantMap(result));
+            active = active ||
+                     (result["resultsPath"].toString() == upstreamOut && result["active"].toBool());
+        }
+        shown["loaded"] = loaded;
+        shown["upstreamOutputActive"] = active;
+        shown["recordAttached"] = record["attached"].toArray().contains(QJsonValue(upstreamOut));
+        QString key;
+        for (const auto &variable :
+             instance ? mHost->plots()->variables(instance, "node") : QList<QVariantMap>{})
+            if (key.isEmpty() || variable["label"].toString().startsWith("Depth"))
+                key = variable["key"].toString();
+        shown["variableKey"] = key;
+        const auto plotWidgets = [] {
+            int count = 0;
+            for (auto *widget : QApplication::allWidgets())
+                count += QString(widget->metaObject()->className()).contains("Plot");
+            return count;
+        };
+        const int before = plotWidgets();
+        shown["plotted"] =
+            instance && !key.isEmpty() && mHost->plots()->timeSeries(instance, "node", "O1", key);
+        QCoreApplication::processEvents();
+        shown["plotWidgetsBefore"] = before;
+        shown["plotWidgetsAfter"] = plotWidgets();
+        shown["plotOpened"] = plotWidgets() > before;
+        const auto results = entry["results"].toObject();
+        shown["upstreamOutputListed"] = results["upstream output"].toString() == upstreamOut;
+        shown["downstreamOutputListed"] =
+            results["downstream output"].toString() == downstreamOut &&
+            QFileInfo::exists(downstreamOut);
+        mReport["shown"] = shown;
+        checks["outputsOpenInThePlots"] = allTrue(shown);
 
         // "Slow", canceled from History.
         QJsonObject slow;
