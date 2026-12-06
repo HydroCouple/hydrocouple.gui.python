@@ -91,8 +91,10 @@
  * - `participant-dock` (2k mode B): a trusted folder's "Inflow" participant configuration is
  *   listed under Python tools › Participants; the Workspace dock's button reads Attach, attaches
  *   it, and a run gets one Succeeded History record with the participant's log line and a ledger
- *   within 1e-6; Detach stops the records; attached again, closing the model ends it; Attach with
- *   no model shows the refusal in the dock.
+ *   within 1e-6; Detach stops the records; "Raising" fails its run, and its record is Failed
+ *   with the ValueError; New Coupling Run makes "Template inflow" from
+ *   participant_inflow.py, which (its node set to J1) logs 720.000 m3 in its run's record;
+ *   attached again, closing the model ends it; Attach with no model shows the refusal in the dock.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -3435,6 +3437,8 @@ private:
         QJsonObject setup;
         setup["driver"] =
             QFile::copy(tests.filePath("participants/inflow_driver.py"), folder + "/inflow.py");
+        setup["raisingDriver"] =
+            QFile::copy(tests.filePath("participants/raising_driver.py"), folder + "/raising.py");
         writeText(
             folder + "/swmmvis-workspace.json",
             QJsonDocument(
@@ -3446,7 +3450,10 @@ private:
                                          {"interval", 0},
                                          {"parameters", QJsonObject{{"flow", 0.1},
                                                                     {"node", "J1"},
-                                                                    {"results", results}}}}}}})
+                                                                    {"results", results}}}},
+                               QJsonObject{{"name", "Raising"},
+                                           {"kind", "participant"},
+                                           {"driver", "raising.py"}}}}})
                 .toJson());
         invoke<bool>(workspaces, "addFolder", folder);
         QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, folder);
@@ -3523,6 +3530,86 @@ private:
         detached["noNewRecord"] = historyCount(toolId) == count;
         mReport["detached"] = detached;
         checks["detached"] = allTrue(detached);
+
+        // A raising participant fails the run; its History record has the failure and the error.
+        QJsonObject raised;
+        for (int row = 0; row < configurations->model()->rowCount(); ++row)
+            if (configurations->model()->index(row, 0).data().toString() == "Raising")
+                configurations->setCurrentIndex(configurations->model()->index(row, 0));
+        QCoreApplication::processEvents();
+        button->click();
+        raised["attached"] = waitFor([&] { return button->text() == "Detach"; }, 10000);
+        const auto failedRun = runModel("raising");
+        const auto raisingRecord = historyRecord("py.participant.dock.raising");
+        raised["runError"] = failedRun.error;
+        raised["runFailed"] = failedRun.phase == ProcessPhase::Failed;
+        raised["runErrorHasTheException"] =
+            failedRun.error.contains("ValueError: participant failed on purpose");
+        raised["record"] = raisingRecord;
+        raised["recordFailed"] = raisingRecord["status"].toString() == "Failed";
+        raised["recordHasTheException"] = raisingRecord["messages"].toString().contains(
+            "ValueError: participant failed on purpose");
+        button->click();
+        raised["detached"] = waitFor([&] { return button->text() == "Attach"; }, 10000);
+        mReport["raised"] = raised;
+        checks["raised"] = allTrue(raised);
+
+        // 2k.B3: New Coupling Run makes a participant configuration from participant_inflow.py;
+        // with its node set, it is attached and run, and History logs the volume it added.
+        QJsonObject templated;
+        auto *editor = pluginObject("editor");
+        const auto made =
+            editor ? invoke<QString>(editor, "newCoupling", QString("participant_inflow.py"),
+                                     QString("Template inflow"), folder)
+                   : QString();
+        templated["driver"] = made;
+        templated["written"] = QFileInfo::exists(made);
+        const auto configured = configurationIn(folder, "Template inflow");
+        templated["configuration"] = configured;
+        templated["isParticipant"] =
+            configured["kind"].toString() == "participant" && !configured.contains("models") &&
+            !configured.contains("mode") && configured["interval"].toDouble() == 0.;
+        auto document = readJson(folder + "/swmmvis-workspace.json");
+        auto entries = document["runs"].toArray();
+        for (int i = 0; i < entries.size(); ++i)
+            if (entries[i].toObject()["name"].toString() == "Template inflow") {
+                auto entry = entries[i].toObject();
+                auto parameters = entry["parameters"].toObject();
+                parameters["node"] = "J1"; // the template leaves the node to the user
+                entry["parameters"] = parameters;
+                entries[i] = entry;
+            }
+        document["runs"] = entries;
+        writeText(folder + "/swmmvis-workspace.json", QJsonDocument(document).toJson());
+        QMetaObject::invokeMethod(workspaces, "refresh", Qt::DirectConnection);
+        templated["listed"] = waitFor(
+            [&] {
+                return toolboxPath("Template inflow") ==
+                       QStringList{"Python tools", "Participants", "Template inflow"};
+            },
+            30000);
+        QString templateTool;
+        for (const auto &value : invoke<QVariantList>(workspaces, "runConfigurations", folder))
+            if (value.toMap()["name"].toString() == "Template inflow")
+                templateTool = value.toMap()["tool"].toString();
+        for (int row = 0; row < configurations->model()->rowCount(); ++row)
+            if (configurations->model()->index(row, 0).data().toString() == "Template inflow")
+                configurations->setCurrentIndex(configurations->model()->index(row, 0));
+        QCoreApplication::processEvents();
+        button->click();
+        templated["attached"] = waitFor([&] { return button->text() == "Detach"; }, 10000);
+        const auto templateRun = runModel("template");
+        const auto templateRecord = historyRecord(templateTool);
+        templated["tool"] = templateTool;
+        templated["record"] = templateRecord;
+        templated["runSucceeded"] = templateRun.phase == ProcessPhase::Succeeded;
+        templated["recordCompleted"] = templateRecord["status"].toString() == "Completed";
+        templated["loggedTheVolume"] = templateRecord["messages"].toString().contains(
+            "Forced inflow: 720.000 m3 over 7200 s (succeeded).");
+        button->click();
+        templated["detached"] = waitFor([&] { return button->text() == "Attach"; }, 10000);
+        mReport["template"] = templated;
+        checks["template"] = allTrue(templated);
 
         // Attached again, then the model's window closed: the attachment ends.
         QJsonObject closed;

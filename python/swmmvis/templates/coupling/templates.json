@@ -22,6 +22,10 @@
    "roles": ["model"],
    "parameters": {"surface_cell": 0, "groundwater_cell": 0, "flow_m3_s": 0.001, "species": "TSS",
                   "concentration": 5},
-   "interval": 10, "mode": "isolated"}
+   "interval": 10, "mode": "isolated"},
+  {"file": "participant_inflow.py", "kind": "participant", "title": "Inflow in your own runs",
+   "description": "Takes part in each run of the model you start: adds a Python hydrograph at a node before every step.",
+   "roles": [], "parameters": {"node": "", "flow_m3_s": 0.1, "rise_seconds": 0},
+   "interval": 0}
  ]
 }

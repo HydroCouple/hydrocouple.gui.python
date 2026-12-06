@@ -97,11 +97,13 @@ public:
      * it. @return The tool's file, or empty when it was refused (Output says why). */
     Q_INVOKABLE QString saveScriptAsTool(const QString &path);
     /** @brief The coupling templates SWMMVis ships: maps of `file`, `title`, `description`,
-     * `roles`, `parameters`, `interval` and `mode`, from their `templates.json`. */
+     * `roles`, `parameters`, `interval` and `mode`, from their `templates.json`; a run
+     * participant's has `"kind": "participant"`, no roles and no mode. */
     Q_INVOKABLE QVariantList couplingTemplates() const;
     /** @brief Make a coupling run from a template, as New Coupling Run does: copy the template to
      * `<workspace>/coupling/<name>.py`, add a configuration to `swmmvis-workspace.json` (the first
-     * role is the active model), list it and open the driver. @param[in] file The template's
+     * role is the active model; a participant template's is a participant configuration), list
+     * it and open the driver. @param[in] file The template's
      * file name. @param[in] folder The workspace; empty for the first trusted project workspace,
      * else the user workspace. @return The driver, or empty when refused (Output says why). */
     Q_INVOKABLE QString newCoupling(const QString &file, const QString &name,

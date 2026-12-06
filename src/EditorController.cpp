@@ -274,14 +274,23 @@ QString EditorController::newCoupling(const QString &file, const QString &name,
     };
     for (int i = 2; taken(unique); ++i)
         unique = title + " " + QString::number(i);
-    runs.append(
-        QJsonObject{{"name", unique},
-                    {"kind", "coupling"},
-                    {"driver", QDir(workspace).relativeFilePath(driver)},
-                    {"models", models},
-                    {"interval", entry["interval"].toDouble()},
-                    {"parameters", QJsonObject::fromVariantMap(entry["parameters"].toMap())},
-                    {"mode", entry["mode"].toString()}});
+    if (entry["kind"].toString() == "participant")
+        // A run participant: attached to the active model's own runs, so no roles or mode.
+        runs.append(
+            QJsonObject{{"name", unique},
+                        {"kind", "participant"},
+                        {"driver", QDir(workspace).relativeFilePath(driver)},
+                        {"interval", entry["interval"].toDouble()},
+                        {"parameters", QJsonObject::fromVariantMap(entry["parameters"].toMap())}});
+    else
+        runs.append(
+            QJsonObject{{"name", unique},
+                        {"kind", "coupling"},
+                        {"driver", QDir(workspace).relativeFilePath(driver)},
+                        {"models", models},
+                        {"interval", entry["interval"].toDouble()},
+                        {"parameters", QJsonObject::fromVariantMap(entry["parameters"].toMap())},
+                        {"mode", entry["mode"].toString()}});
     document["runs"] = runs;
     QSaveFile out(jsonPath);
     if (!out.open(QIODevice::WriteOnly) || out.write(QJsonDocument(document).toJson()) < 0 ||
