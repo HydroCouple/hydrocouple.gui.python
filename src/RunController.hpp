@@ -41,6 +41,13 @@
  * tool records in the trusted workspace of its model's project, else the user workspace. When the
  * job ends, the toolbox run settles: Completed (with warnings if the tool posted one), Canceled
  * when stopped, else Failed with the error.
+ *
+ * startCoupling() runs a coupling configuration (WorkspaceModel) the same way, under the toolbox
+ * entry ToolCatalog lists for it. Each role's model goes into `<run>/models/<role>/`: a snapshot
+ * when the model is open, else a copy of its file. `coupling.json` names the roles' files, the
+ * interval and the parameters, and the driver runs as `__main__`, isolated by default, with a
+ * ToolContext as its current run. For tool and coupling runs, `run.json` `progressEvents` keeps
+ * each progress update as the GUI received it (at most 200).
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -114,6 +121,10 @@ public:
      * @return The run folder, or empty when the run was refused. */
     QString startTool(const QVariantMap &tool, const QJsonObject &values, const QString &instanceId,
                       QString *why);
+    /** @brief Run a coupling configuration as WorkspaceModel lists it.
+     * @param[out] why Why it did not start (also written to Output); may be null.
+     * @return The run folder, or empty when the run was refused. */
+    QString startCoupling(const QVariantMap &configuration, QString *why);
     /** @brief Cancel the running tool through its Analysis Toolbox run (as History's Cancel). */
     void cancelTool();
     /** @brief Stop the job or isolated run in progress. */
@@ -136,6 +147,8 @@ private:
                                 std::function<void(OpenSWMM::Sdk::IJobContext &)> work,
                                 std::function<void(bool, const QString &)> finished);
     QString publishTool(const QJsonObject &entry);
+    void toolProgress(Run *run, double fraction, const QString &text);
+    void publishPending(Run *run);
     void settleTool(const Run &run, const QString &status, const QJsonObject &exit);
     QString launch(const std::shared_ptr<Run> &run);
     void autosave(Run &run);

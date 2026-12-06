@@ -18,6 +18,10 @@
  * that id and an Analysis Toolbox entry under "Python tools" › workspace or package › toolset. The
  * toolbox creates a tool's panel, through the panel factory, only when the tool is first opened.
  *
+ * Each coupling run configuration of a trusted workspace is a tool too, under "Python tools" ›
+ * Coupling, with its configuration's `tool` id, `kind` `coupling`, no parameters and its
+ * `configuration`; its panel's Run starts the coupling run.
+ *
  * A QFileSystemWatcher reads a source again 200 ms after its folder or files change. A changed
  * title, description or parameter list updates the tool in place (toolChanged()); changed tags or
  * toolset register it again, which closes an open panel. Distrusting or removing a workspace
@@ -115,6 +119,7 @@ private:
         QVariantMap tool;
         QAction *action = nullptr;
     };
+    void updateCouplings();
     void dropSource(const QString &folder);
     void watch(const QString &folder);
     void pathChanged(const QString &path);

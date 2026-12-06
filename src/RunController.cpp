@@ -88,17 +88,13 @@ void takeSnapshot(QJsonObject &record, const QString &folder, IModelInstance *in
         record["snapshotError"] = error;
     }
 }
-/** @brief Show progress in a tool's Analysis Toolbox run, from any thread. */
-void postToolProgress(QObject *context, ExtensionHost *host, const QUuid &id, double fraction,
-                      const QString &text)
+QString sha256Of(const QString &path)
 {
-    QMetaObject::invokeMethod(
-        context,
-        [host, id, fraction, text] {
-            if (auto *tools = qobject_cast<IToolRuns *>(host->lifetime()))
-                tools->updateToolRun(id, fraction, text);
-        },
-        Qt::QueuedConnection);
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly)
+               ? QString::fromLatin1(
+                     QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex())
+               : QString();
 }
 }
 
@@ -115,6 +111,7 @@ struct RunController::Run {
     QUuid session;  ///< A tool run's model session, for layer results.
     quint64 generation = 0;
     bool warned = false;                         ///< The tool posted a warning (GUI thread).
+    bool coupling = false; ///< A coupling run: its driver runs with a ToolContext.
     QJsonObject record;                          ///< GUI thread only.
     IJob *job = nullptr;                         ///< Host-owned; job and isolated runs.
     std::atomic<bool> stopRequested{false};      ///< Set by stop().
@@ -124,7 +121,8 @@ struct RunController::Run {
     // Written by the worker before it returns; read by the finished callback.
     QString status;
     QJsonObject exit;
-    QMutex mutex; ///< Guards the progress values, which any thread may set.
+    QMutex mutex; ///< Guards the progress values and toolEntries, which any thread may set.
+    QList<QJsonObject> toolEntries; ///< An isolated child's results not yet published.
     double progress = -1;
     QString progressText;
     void setProgress(double fraction, const QString &text)
@@ -148,7 +146,9 @@ RunController::RunController(ExtensionHost *host, PythonSession *session, HostAp
         if (auto *run = mActive.load()) {
             run->setProgress(fraction, text);
             if (!run->toolRun.isNull())
-                postToolProgress(this, mHost, run->toolRun, fraction, text);
+                QMetaObject::invokeMethod(
+                    this, [this, run, fraction, text] { toolProgress(run, fraction, text); },
+                    Qt::QueuedConnection);
         }
     });
     mApi->setCancelledSink([this]() {
@@ -362,6 +362,153 @@ QString RunController::startTool(const QVariantMap &tool, const QJsonObject &val
         run->record["engineImage"] = mSession->engineImage();
     }
     return launch(run);
+}
+
+QString RunController::startCoupling(const QVariantMap &configuration, QString *why)
+{
+    const auto refuse = [this, why](const QString &text) {
+        mSession->writeLine("error", text);
+        if (why)
+            *why = text;
+        return QString();
+    };
+    auto *tools = qobject_cast<IToolRuns *>(mHost->lifetime());
+    const auto name = configuration["name"].toString();
+    const auto driver = configuration["script"].toString();
+    const auto mode = configuration["mode"].toString();
+    const auto models = configuration["models"].toMap();
+    if (!tools)
+        return refuse(tr("This SWMMVis cannot run coupling from the Analysis Toolbox."));
+    if (mRun)
+        return refuse(
+            tr("%1 is running; %2 did not start.").arg(QFileInfo(mRun->script).fileName(), name));
+    if (mode != "isolated" && mode != "job")
+        return refuse(tr("%1: unknown run mode %2.").arg(name, mode));
+    if (!QFileInfo(driver).isFile())
+        return refuse(
+            tr("%1: its driver %2 is not a file.").arg(name, QDir::toNativeSeparators(driver)));
+    if (models.isEmpty())
+        return refuse(tr("%1 names no models.").arg(name));
+    for (auto it = models.cbegin(); it != models.cend(); ++it)
+        if (!QFileInfo(it.value().toString()).isFile())
+            return refuse(
+                tr("%1: the %2 model %3 is not a file.")
+                    .arg(name, it.key(), QDir::toNativeSeparators(it.value().toString())));
+    // Before Python starts: an untrusted workspace's driver runs no code at all.
+    QString environment, reason;
+    if (mWorkspaces && !mWorkspaces->checkRun(driver, &environment, &reason))
+        return refuse(reason);
+    QString python, environmentFolder;
+    if (mode == "isolated" &&
+        !isolatedPython(driver, environment, &python, &environmentFolder, &reason))
+        return refuse(reason);
+    if (!mSession->ensureStarted())
+        return refuse(tr("Python did not start; Output says why."));
+    auto run = std::make_shared<Run>();
+    run->script = QFileInfo(driver).absoluteFilePath();
+    run->mode = mode;
+    run->python = python.isEmpty() ? mSession->pythonExecutable() : python;
+    run->toolId = configuration["tool"].toString();
+    run->coupling = true;
+    run->folder = makeFolder(run->script, {}, WorkspaceModel::slug(name));
+    if (run->folder.isEmpty() || !QDir(run->folder).mkpath("outputs"))
+        return refuse(tr("Cannot create a run folder for %1.").arg(name));
+    // Each role's model: a snapshot of the open model, else a copy of its file.
+    QJsonObject roles;
+    IModelInstance *first = nullptr;
+    QStringList inputs;
+    for (auto it = models.cbegin(); it != models.cend(); ++it) {
+        const auto source = QFileInfo(it.value().toString()).canonicalFilePath();
+        const auto target = run->folder + "/models/" + it.key();
+        QDir().mkpath(target);
+        IModelInstance *open = nullptr;
+        for (auto *candidate : mHost->instances())
+            if (candidate->isOpen() &&
+                QFileInfo(candidate->inpPath()).canonicalFilePath() == source)
+                open = candidate;
+        QString inp, error;
+        if (open) {
+            const auto snapshot = open->snapshot(&error);
+            if (!snapshot.isEmpty()) {
+                copyTree(QFileInfo(snapshot).path(), target);
+                inp = target + "/" + QFileInfo(snapshot).fileName();
+            }
+        }
+        const bool snapshotted = !inp.isEmpty();
+        if (!snapshotted) {
+            inp = target + "/" + QFileInfo(source).fileName();
+            if (!QFile::copy(source, inp)) {
+                QDir(run->folder).removeRecursively();
+                return refuse(tr("%1: cannot copy the %2 model %3.")
+                                  .arg(name, it.key(), QDir::toNativeSeparators(source)));
+            }
+        }
+        if (snapshotted && !first)
+            first = open;
+        const auto stem = target + "/" + QFileInfo(inp).completeBaseName();
+        QJsonObject role{{"inp", inp},       {"rpt", stem + ".rpt"}, {"out", stem + ".out"},
+                         {"source", source}, {"open", snapshotted},  {"sha256", sha256Of(source)}};
+        if (!error.isEmpty())
+            role["snapshotError"] = error;
+        roles[it.key()] = role;
+        inputs << it.key() + " = " + QFileInfo(source).fileName();
+    }
+    inputs << tr("interval = %1 s").arg(configuration["interval"].toDouble());
+    const QJsonObject coupling{
+        {"name", name},
+        {"tool", run->toolId},
+        {"mode", mode},
+        {"interval", configuration["interval"].toDouble()},
+        {"parameters", QJsonObject::fromVariantMap(configuration["parameters"].toMap())},
+        {"roles", roles}};
+    writeJson(run->folder + "/coupling.json", coupling);
+    auto *instance = first ? first : mHost->activeInstance();
+    QUuid session;
+    quint64 generation = 0;
+    if (auto *sessions = qobject_cast<ISessionEvents *>(mHost->lifetime()); sessions && instance)
+        for (const auto &state : sessions->stateSnapshot().sessions)
+            if (sessions->resolveSession(state.sessionId) == instance) {
+                session = state.sessionId;
+                generation = state.loadGeneration;
+            }
+    run->session = session;
+    run->generation = generation;
+    run->toolRun =
+        tools->beginToolRun({run->toolId, tr("Run"), inputs.join("; "), session, generation}, this,
+                            [this]() { stop(); });
+    if (run->toolRun.isNull()) {
+        QDir(run->folder).removeRecursively();
+        return refuse(tr("The Analysis Toolbox did not accept a run of %1; is its workspace "
+                         "trusted?")
+                          .arg(name));
+    }
+    mConsole->addChannel(QFileInfo(run->folder).fileName(),
+                         tr("%1 (coupling, %2, %3)")
+                             .arg(name, mode, QDateTime::currentDateTime().toString("HH:mm:ss")));
+    run->record = python.isEmpty() ? newRecord(run->script, mode, mSession->environment(),
+                                               mSession->environmentFolder())
+                                   : newRecord(run->script, mode, environment, environmentFolder);
+    run->record["folder"] = run->folder;
+    run->record["coupling"] = coupling;
+    run->record["toolRun"] = run->toolRun.toString(QUuid::WithoutBraces);
+    run->record["results"] = QJsonArray();
+    if (mode == "isolated")
+        run->record["engineImage"] = mSession->engineImage();
+    return launch(run);
+}
+
+void RunController::toolProgress(Run *run, double fraction, const QString &text)
+{
+    // Only for the run still in progress: a settled toolbox run takes no more updates.
+    if (!mRun || mRun.get() != run || run->toolRun.isNull())
+        return;
+    if (auto *tools = qobject_cast<IToolRuns *>(mHost->lifetime()))
+        tools->updateToolRun(run->toolRun, fraction, text);
+    auto events = run->record["progressEvents"].toArray();
+    if (events.size() < 200) {
+        events.append(QJsonObject{{"at", now()}, {"fraction", fraction}, {"text", text}});
+        run->record["progressEvents"] = events;
+    }
 }
 
 void RunController::cancelTool()
@@ -693,6 +840,9 @@ QJsonObject RunController::newRecord(const QString &script, const QString &mode,
 QByteArray RunController::bootstrap() const
 {
     const auto &script = mRun->script;
+    if (mRun->coupling)
+        return "import swmmvis._runner\nswmmvis._runner.run_coupling(" +
+               PythonSession::literal(mRun->folder) + ")\n";
     if (!mRun->toolRun.isNull())
         return "import swmmvis._runner\nswmmvis._runner.run_tool(" +
                PythonSession::literal(mRun->folder) + ")\n";
@@ -747,11 +897,10 @@ void RunController::startIsolated()
     auto *console = mConsole;
     auto *output = mHost->console();
     const auto python = run->python;
-    auto *host = mHost;
     run->job = submit(
         run->toolId.isEmpty() ? tr("Python (isolated): %1").arg(QFileInfo(run->script).fileName())
                               : tr("Python tool (isolated): %1").arg(run->toolId),
-        [this, run, console, output, python, host](IJobContext &context) {
+        [this, run, console, output, python](IJobContext &context) {
             run->context = &context;
             const auto channel = QFileInfo(run->folder).fileName();
             QFile log(run->folder + "/stdout.log");
@@ -770,20 +919,26 @@ void RunController::startIsolated()
                             run->exit["error"] =
                                 values["traceback"].toString().trimmed().split('\n').last();
                     } else if (values.contains("tool")) {
-                        // A tool's result or message, published on the GUI thread.
+                        // A tool's result or message: published on the GUI thread now, or
+                        // when the run settles, whichever comes first.
+                        {
+                            QMutexLocker lock(&run->mutex);
+                            run->toolEntries << values["tool"].toObject();
+                        }
                         QMetaObject::invokeMethod(
-                            this,
-                            [this, entry = values["tool"].toObject()] {
-                                if (const auto why = publishTool(entry); !why.isEmpty())
-                                    mSession->writeLine("warning", why);
-                            },
+                            this, [this, raw = run.get()] { publishPending(raw); },
                             Qt::QueuedConnection);
                     } else {
-                        run->setProgress(values["progress"].toDouble(), values["text"].toString());
+                        const auto fraction = values["progress"].toDouble();
+                        const auto text = values["text"].toString();
+                        run->setProgress(fraction, text);
                         if (!run->toolRun.isNull())
-                            postToolProgress(this, host, run->toolRun,
-                                             values["progress"].toDouble(),
-                                             values["text"].toString());
+                            QMetaObject::invokeMethod(
+                                this,
+                                [this, raw = run.get(), fraction, text] {
+                                    toolProgress(raw, fraction, text);
+                                },
+                                Qt::QueuedConnection);
                     }
                     return;
                 }
@@ -849,11 +1004,26 @@ void RunController::startIsolated()
         finish("failed", {{"error", "SWMMVis did not accept the job"}});
 }
 
+void RunController::publishPending(Run *run)
+{
+    if (!mRun || mRun.get() != run)
+        return;
+    QList<QJsonObject> entries;
+    {
+        QMutexLocker lock(&run->mutex);
+        entries.swap(run->toolEntries);
+    }
+    for (const auto &entry : entries)
+        if (const auto why = publishTool(entry); !why.isEmpty())
+            mSession->writeLine("warning", why);
+}
+
 void RunController::finish(const QString &status, const QJsonObject &exit)
 {
     auto run = mRun;
     if (!run)
         return;
+    publishPending(run.get()); // an isolated child's last results, before the run settles
     if (const int open = mApi->closeScopes()) {
         run->record["scopesLeftOpen"] = open;
         mSession->writeLine("warning", tr("%1 left %2 engine scope(s) open; they were ended and "

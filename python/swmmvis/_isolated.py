@@ -3,8 +3,8 @@
 """Entry point of an isolated run: ``python3 -I -u -m swmmvis._isolated <run folder>``.
 
 Reads ``run.json`` from the run folder, loads the application's engine library so that
-``openswmm.engine`` uses it, and runs the script as ``__main__``, or calls the tool the record
-names with its parameters. SWMMVis reads what it prints, and a tool's results as JSON lines. A
+``openswmm.engine`` uses it, and runs the script (or a coupling run's driver) as ``__main__``, or
+calls the tool the record names with its parameters. SWMMVis reads what it prints, and a tool's results as JSON lines. A
 traceback is printed, then sent to SWMMVis with its location in the script, and the run exits 1.
 """
 import ctypes
@@ -26,8 +26,12 @@ def main(folder):
     tool = record.get("tool")
     script = tool["file"] if tool else record["script"]["path"]
     sys.argv = [script, *record.get("arguments", [])]
-    context = (_tools.ToolContext(folder, "isolated", record.get("snapshot"), tool["id"]) if tool
-               else _run.RunContext(folder, "isolated", record.get("snapshot")))
+    coupling = record.get("coupling")
+    if tool or coupling:  # results go to the run's History entry
+        context = _tools.ToolContext(folder, "isolated", record.get("snapshot"),
+                                     tool["id"] if tool else coupling["tool"])
+    else:
+        context = _run.RunContext(folder, "isolated", record.get("snapshot"))
     _run.begin(context)
     try:
         if tool:

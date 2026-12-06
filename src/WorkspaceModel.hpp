@@ -3,7 +3,9 @@
  * @brief The folders scripts live in: open projects' workspaces, the user workspace, added folders.
  * @details One model for every view of workspaces (the Workspace dock now, the editor later).
  * A workspace is a folder. Its optional `swmmvis-workspace.json` gives a `name`, an `environment`
- * and run configurations (`runs`: `name`, `script` relative to the folder, `mode`, `arguments`).
+ * and run configurations (`runs`): a script's (`name`, `script` relative to the folder, `mode`,
+ * `arguments`), or a coupling run's (`"kind": "coupling"`, `name`, `driver`, `models` mapping
+ * roles to `.inp` files, `interval` in seconds, `parameters`, `mode`, isolated by default).
  * Kinds:
  * - `project`: one per open project, `<project directory>/scripts` unless the project's data for
  *   this plugin names another `folder`. Its environment binding is in the same data
@@ -52,6 +54,8 @@ public:
                    QObject *parent = nullptr);
     /** @brief `<application data>/python/workspace`. */
     static QString userFolder();
+    /** @brief Lowercase letters and digits joined by single hyphens, as tool ids use them. */
+    static QString slug(const QString &text);
     EnvironmentModel *environments() const { return mEnvironments; }
 
     int rowCount(const QModelIndex &parent = {}) const override;
@@ -80,8 +84,10 @@ public:
     Q_INVOKABLE void distrust(const QString &folder);
     /** @brief The innermost workspace holding path; empty when none does. */
     Q_INVOKABLE QString workspaceOf(const QString &path) const;
-    /** @brief A workspace's run configurations: maps of `name`, `script` (absolute), `mode` and
-     * `arguments`. */
+    /** @brief A workspace's run configurations: maps of `name`, `kind` (`script` or `coupling`),
+     * `script` (absolute; a coupling run's driver), `mode` and `arguments`; a coupling run's also
+     * have `models` (role → absolute `.inp`), `interval`, `parameters`, `workspace` and `tool`, its
+     * Analysis Toolbox id `py.coupling.<workspace slug>.<name slug>`. */
     Q_INVOKABLE QVariantList runConfigurations(const QString &folder) const;
     /** @brief Add an existing folder as a workspace. @return False if it is missing or listed. */
     Q_INVOKABLE bool addFolder(const QString &folder);

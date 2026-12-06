@@ -66,6 +66,12 @@
  *   their panels; the package's tool runs from its panel.
  * - `tools-compose-reopen` (launch 2): the Plugins dialog lists the package under SWMMVis
  *   Automation, and its tool is in the toolbox.
+ * - `coupling`: waits for the model; an added folder holds the two-engine exchange template, the
+ *   receiver model and two coupling configurations; once trusted, "Exchange" is in the toolbox
+ *   under Python tools › Coupling and runs isolated from the Workspace dock: History has it
+ *   Completed with the receipts, receipts.json conserves, progress reached the GUI during the
+ *   run, and coupling.json names the snapshot and the copy; "Slow" is canceled from History
+ *   within 3 s and its child process is gone.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -204,7 +210,7 @@ public:
             scenario == "workspaces-reopen" || scenario == "editor" ||
             scenario == "editor-reopen" || scenario == "language" || scenario == "tools" ||
             scenario == "tools-run" || scenario == "tools-compose" ||
-            scenario == "tools-compose-reopen") {
+            scenario == "tools-compose-reopen" || scenario == "coupling") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -393,6 +399,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveToolsCompose);
             else if (mReport["scenario"] == "tools-compose-reopen")
                 QTimer::singleShot(500, this, &AutomationDriver::driveToolsComposeReopen);
+            else if (mReport["scenario"] == "coupling")
+                QTimer::singleShot(500, this, &AutomationDriver::driveCoupling);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -2887,6 +2895,186 @@ private:
         checks["packageListedAsChild"] = listed;
         checks["packageToolInToolbox"] =
             waitFor([&] { return !toolboxPath("Greet from a package").isEmpty(); }, 30000);
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    void driveCoupling()
+    {
+        QJsonObject checks;
+        auto *catalog = pluginObject("tools");
+        auto *workspaces = pluginObject("workspaces");
+        auto *runs = pluginObject("runs");
+        checks["found"] = catalog && workspaces && runs;
+        if (!checks["found"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto tests = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"));
+        const auto idle = [runs] { return runs->property("state").toString() == "idle"; };
+
+        // A workspace with the template, the receiver model and two configurations.
+        QJsonObject setup;
+        const auto folder = run.filePath("couple");
+        QDir().mkpath(folder + "/coupling");
+        QDir().mkpath(folder + "/models");
+        setup["template"] = QFile::copy(
+            tests.filePath("../../python/swmmvis/templates/coupling/two_engine_exchange.py"),
+            folder + "/coupling/exchange.py");
+        setup["slow"] =
+            QFile::copy(tests.filePath("coupling/slow_driver.py"), folder + "/coupling/slow.py");
+        setup["receiver"] = QFile::copy(tests.filePath("../data/coupling_receiver.inp"),
+                                        folder + "/models/receiver.inp");
+        writeText(
+            folder + "/swmmvis-workspace.json",
+            QJsonDocument(
+                QJsonObject{
+                    {"name", "Couple"},
+                    {"runs",
+                     QJsonArray{
+                         QJsonObject{{"name", "Exchange"},
+                                     {"kind", "coupling"},
+                                     {"driver", "coupling/exchange.py"},
+                                     {"models", QJsonObject{{"upstream", "../weir_model.inp"},
+                                                            {"downstream", "models/receiver.inp"}}},
+                                     {"interval", 300},
+                                     {"parameters", QJsonObject{{"outfall", "O1"}, {"cell", 0}}},
+                                     {"mode", "isolated"}},
+                         QJsonObject{{"name", "Slow"},
+                                     {"kind", "coupling"},
+                                     {"driver", "coupling/slow.py"},
+                                     {"models", QJsonObject{{"upstream", "../weir_model.inp"}}},
+                                     {"interval", 60},
+                                     {"parameters", QJsonObject{{"pause_seconds", 0.5}}},
+                                     {"mode", "isolated"}}}}})
+                .toJson());
+        invoke<bool>(workspaces, "addFolder", folder);
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, folder);
+        setup["listed"] = waitFor([&] { return !toolboxPath("Exchange").isEmpty(); }, 30000);
+        setup["path"] = QJsonArray::fromStringList(toolboxPath("Exchange"));
+        setup["underCoupling"] =
+            toolboxPath("Exchange") == QStringList{"Python tools", "Coupling", "Exchange"};
+        mReport["setup"] = setup;
+        checks["configurationListed"] = allTrue(setup);
+        if (!checks["configurationListed"].toBool()) { // nothing below can run
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+
+        // "Exchange" from the Workspace dock: choose the folder, select it, Run.
+        QJsonObject exchange;
+        const QString id = "py.coupling.couple.exchange";
+        auto *choice = pluginWidget<QComboBox>("workspace.choice");
+        auto *configurations = pluginWidget<QAbstractItemView>("workspace.runs");
+        auto *runButton = pluginWidget<QAbstractButton>("workspace.runs.run");
+        if (choice && configurations && runButton) {
+            choice->setCurrentIndex(choice->findData(folder));
+            QCoreApplication::processEvents();
+            for (int row = 0; row < configurations->model()->rowCount(); ++row)
+                if (configurations->model()->index(row, 0).data().toString() == "Exchange")
+                    configurations->setCurrentIndex(configurations->model()->index(row, 0));
+            runButton->click();
+        }
+        exchange["dock"] = choice && configurations && runButton;
+        exchange["finished"] = waitFor(
+            [&] {
+                const auto status = historyStatus(id);
+                return (status == "Completed" || status == "Failed") && idle();
+            },
+            300000);
+        auto entry = historyRecord(id);
+        exchange["history"] = entry;
+        exchange["completed"] = entry["status"].toString() == "Completed";
+        const auto runFolder = runs->property("folder").toString();
+        const auto record = readJson(runFolder + "/run.json");
+        exchange["isolated"] =
+            record["mode"].toString() == "isolated" && record["status"].toString() == "succeeded";
+        const auto receipts = readJson(runFolder + "/outputs/receipts.json");
+        const auto totals = receipts["totals"].toObject();
+        mReport["receiptTotals"] = totals;
+        const double exported = totals["exported_m3"].toDouble();
+        const double requested = totals["requested_m3"].toDouble();
+        const double applied = totals["applied_m3"].toDouble();
+        const double rejected = totals["rejected_m3"].toDouble();
+        const double tolerance = 1e-9 * std::max(1.0, exported);
+        exchange["exportedSomething"] = exported > 1.0;
+        exchange["requestedEqualsExported"] = std::abs(requested - exported) <= tolerance;
+        exchange["requestedEqualsAppliedPlusRejected"] =
+            std::abs(requested - applied - rejected) <= tolerance;
+        exchange["windows"] = receipts["windows"].toArray().size() == 24;
+        exchange["receiptsInHistory"] = entry["results"].toObject().contains("Requested m³");
+        // Live progress: updates reached the GUI while the run ran.
+        QSet<double> fractions;
+        bool beforeFinish = true;
+        const auto finished =
+            QDateTime::fromString(record["finished"].toString(), Qt::ISODateWithMs);
+        for (const auto &event : record["progressEvents"].toArray()) {
+            fractions.insert(event.toObject()["fraction"].toDouble());
+            beforeFinish = beforeFinish && QDateTime::fromString(event.toObject()["at"].toString(),
+                                                                 Qt::ISODateWithMs) <= finished;
+        }
+        exchange["progressEvents"] = int(record["progressEvents"].toArray().size());
+        exchange["liveProgress"] = fractions.size() >= 3 && beforeFinish;
+        const auto coupling = readJson(runFolder + "/coupling.json");
+        mReport["couplingJson"] = coupling;
+        const auto roles = coupling["roles"].toObject();
+        exchange["upstreamSnapshot"] =
+            roles["upstream"].toObject()["open"].toBool() &&
+            roles["upstream"].toObject()["inp"].toString().startsWith(runFolder +
+                                                                      "/models/upstream/") &&
+            QFileInfo::exists(roles["upstream"].toObject()["inp"].toString());
+        exchange["downstreamCopy"] =
+            !roles["downstream"].toObject()["open"].toBool() &&
+            roles["downstream"].toObject()["inp"].toString() ==
+                runFolder + "/models/downstream/receiver.inp" &&
+            QFileInfo::exists(roles["downstream"].toObject()["inp"].toString());
+        mReport["exchange"] = exchange;
+        checks["exchangeRunsIsolatedAndConserves"] = allTrue(exchange);
+
+        // "Slow", canceled from History.
+        QJsonObject slow;
+        const QString slowId = "py.coupling.couple.slow";
+        openToolRow("Slow");
+        auto *panel = toolPanel(slowId);
+        slow["runClicked"] = clickPart(panel, "run");
+        slow["running"] = waitFor(
+            [&] {
+                return historyStatus(slowId) == "Running" &&
+                       historyRecord(slowId)["summary"].toString().contains("Exchange");
+            },
+            60000);
+        historyRecord(slowId);
+        auto *cancel = history() ? history()->findChild<QPushButton *>("cancelToolRun") : nullptr;
+        QElapsedTimer timer;
+        timer.start();
+        if (cancel)
+            cancel->click();
+        slow["canceled"] =
+            waitFor([&] { return historyStatus(slowId) == "Canceled" && idle(); }, 10000);
+        slow["milliseconds"] = qint64(timer.elapsed());
+        slow["within3s"] = timer.elapsed() <= 3000;
+        const auto slowRecord = readJson(runs->property("folder").toString() + "/run.json");
+        const auto pid = slowRecord["exit"].toObject()["pid"].toInteger();
+        slow["pid"] = pid;
+        // `ps -p` exits 1 when no process has the id (macOS and Linux).
+        QProcess ps;
+        ps.start("ps", {"-p", QString::number(pid)});
+        ps.waitForFinished(10000);
+        slow["childGone"] =
+            pid > 0 && ps.exitStatus() == QProcess::NormalExit && ps.exitCode() == 1;
+        slow["recordStopped"] = slowRecord["status"].toString() == "stopped";
+        mReport["slow"] = slow;
+        checks["cancelEndsTheChild"] = allTrue(slow);
+
         mReport["output"] = output();
         bool ok = true;
         for (const auto &value : checks)

@@ -79,3 +79,21 @@ def run_tool(folder):
         function = _tools.load(tool["file"], tool["function"], tool.get("module"))
         _tools.call_tool(function, tool.get("parameters", {}), context)
     _recorded(folder, record["mode"], tool["file"], body, context)
+
+
+def run_coupling(folder):
+    """Run the driver of the coupling run recorded in folder as ``__main__``, as a job; its
+    current run is a ToolContext, so it publishes results as a tool does."""
+    folder = Path(folder)
+    record = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    script = record["script"]["path"]
+    context = _tools.ToolContext(folder, record["mode"], None, record["coupling"]["tool"])
+
+    def body():
+        argv = sys.argv
+        sys.argv = [script]
+        try:
+            runpy.run_path(script, run_name="__main__")
+        finally:
+            sys.argv = argv
+    _recorded(folder, record["mode"], script, body, context)

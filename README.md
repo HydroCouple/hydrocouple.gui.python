@@ -342,6 +342,45 @@ as a job, or in its own process when the tool says `isolated=True`.
 - **Isolated runs.** These get `None` for a Session parameter, because no live model is there;
   `ctx.snapshot` is a snapshot of the model instead.
 
+## Coupling runs
+
+A coupling run drives two or more engines in step from a Python script, the driver. It is a run
+configuration in `swmmvis-workspace.json`:
+
+```json
+{"name": "Exchange", "kind": "coupling", "driver": "coupling/exchange.py",
+ "models": {"upstream": "../weir_model.inp", "downstream": "models/receiver.inp"},
+ "interval": 300, "parameters": {"outfall": "O1", "cell": 0}, "mode": "isolated"}
+```
+
+- **Where to start it.** Each configuration of a trusted workspace is in the Analysis Toolbox
+  under **Python tools** › **Coupling**, and in the Workspace dock's run configurations. Either
+  one starts it.
+- **What it runs on.** Each role's model goes into the run folder's `models/<role>/`: a snapshot
+  when the model is open in SWMMVis (unsaved edits included), else a copy of its file.
+  `coupling.json` names the roles' files, the interval and the parameters.
+- **How it runs.** The driver runs as `__main__`, in its own process by default (`"mode":
+  "isolated"`) or as a job. Its current run publishes results as a tool's does. Progress,
+  results and Cancel are in History, and `run.json` `progressEvents` keeps each progress update
+  as SWMMVis received it.
+- **`swmmvis.coupling`, for drivers.**
+  - `config()` gives the roles (`inp`, `rpt`, `out`), `interval` and `parameters`.
+  - `solver(role)` makes an ordinary, unopened `openswmm.engine.Solver` on a role's files.
+  - `windows(until)` yields the exchange windows and reports progress.
+
+  The driver exchanges through the engine's own API (`advance_to`, `coupling`, `forcing`,
+  `split`).
+- **The template `two_engine_exchange.py`** (in `swmmvis/templates/coupling/`):
+  - an upstream model's outfall (`outfall`) flows onto a downstream 2D surface at cell `cell`;
+  - each window, the outfall's net export (its documented `export_receipt`) becomes the surface
+    source (its documented `source_receipt`) for the same window;
+  - it writes `outputs/receipts.json` and publishes the exported, requested, applied and
+    rejected volumes;
+  - it fails unless requested equals exported, and requested equals applied plus rejected, to
+    1e-9 relative.
+  The downstream surface must accept runtime sources: the CPU LOCAL_INERTIAL or DIFFUSIVE_WAVE
+  solver.
+
 ## Base runtime
 
 `cmake/BaseRuntime.cmake` pins every download by URL and SHA-256:
@@ -396,8 +435,9 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_language_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. Environments `alpha` (with a local `demo_pkg` wheel) and `beta`, and trusted added folders bound to each. Typing `.` after `openswmm.engine.` offers `Solver` (from the bindings' stubs) in both. Completing `import demo_` offers `demo_pkg` under alpha and nothing under beta. Hover on `Solver` shows its documentation. Go to Definition opens `openswmm/engine/_solver.pyi` at `class Solver`, read-only. Typing `Solver(` shows its signature with the first parameter in bold. Rename turns a function and its use into `surface`. Organize Imports sorts `import sys` / `import os`. A file of an untrusted folder gets no completion and no server, and there are two servers in all. The runtime is unchanged afterwards, so jedi's inspection subprocess wrote no bytecode into it. |
 | `automation_toolscan` | `swmmvis._toolscan` on the base runtime, as SWMMVis runs it: a tool's id, title, docstring description, toolset, tags and typed parameters are read from a file whose import would write a marker, and the marker never appears; aliases of `swmmvis`, `tool` and `swmmvis.params`, bare `@tool`, plain annotated defaults and `validate`; a non-literal argument, an unknown type, a missing annotation, a bad tag or id, a missing context, a duplicate id and a bad category each leave out only their tool, at the decorator's line; a syntax error and a missing file; the scanner's table of types matches `swmmvis.params`; the decorator returns the function unchanged; the runtime is unchanged. |
 | `automation_tools_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. A tool file in the project's workspace registers nothing while the workspace is untrusted. Once trusted, the tool is in the Analysis Toolbox under Python tools › weir_model scripts › Results, with id `py.weir-model-scripts.peak-flow-summary`, its docstring and its tags; the marker its import would write is absent and Python has not started. Editing its title and tags updates the toolbox; a new file adds a tool, a deleted file removes it; a file with a non-literal title is reported in Output at its line. 200 generated tool files in an added trusted folder register, with the time recorded, and no tool dock or panel widget exists; distrusting the folder removes them. The runtime is unchanged. |
-| `automation_tools_run_in_app` | The real SWMMVis with `tests/data/weir_model.inp` and `tests/scripts/tools/run_tools.py` in the project's trusted workspace, with J1 and J2 selected. Every tool opens from its toolbox row. A panel with one field of every type shows its defaults (a 0.5 cms threshold labeled Threshold, limits, the choice, the UTC range), the active model and the selected nodes, and refuses to run without a link. A run of Peak summary with the threshold set to 0.75 completes in History with the value `J1, J2`, its CSV file in the run's outputs and the returned `2`, and `run.json` has the tool and its parameters. A slow tool canceled with History's Cancel is Canceled within 1 s and keeps the file it published first. An isolated tool completes with its value from another process. A tool whose `validate` refuses fails with "Invalid input: n must be positive". A raising tool fails with its error, located in Output. A layer result adds a layer to the project. Edit Source opens the file at the tool's decorator. The runtime is unchanged. |
+| `automation_tools_run_in_app` | The real SWMMVis with `tests/data/weir_model.inp` and `tests/scripts/tools/run_tools.py` in the project's trusted workspace, with J1 and J2 selected. Every tool opens from its toolbox row. A panel with one field of every type shows its defaults (a 0.5 cms threshold labeled Threshold, limits, the choice, the UTC range), the active model and the selected nodes, and refuses to run without a link. A run of Peak summary with the threshold set to 0.75 completes in History with J1 and J2 as its value (in the selection's order, which the host does not fix), its CSV file in the run's outputs and the returned `2`, and `run.json` has the tool and its parameters. A slow tool canceled with History's Cancel is Canceled within 1 s and keeps the file it published first. An isolated tool completes with its value from another process. A tool whose `validate` refuses fails with "Invalid input: n must be positive". A raising tool fails with its error, located in Output. A layer result adds a layer to the project. Edit Source opens the file at the tool's decorator. The runtime is unchanged. |
 | `automation_tools_compose_in_app` | Two starts of the real SWMMVis with `tests/data/weir_model.inp`. First, before Python starts: an environment `toolenv` gets a test wheel `demo-tools` (one tool, a `swmmvis.tools` entry point) and becomes the default; its tool appears under Python tools › demo-tools › Demo and Python has not started. With `run_tools.py` in the trusted project workspace and J1, J2 selected, `tests/scripts/compose_tools.py` runs as a job. It calls `app.tools.run` on Peak summary with values (J1, its CSV in the script's outputs, 1 returned), without nodes (the selection), and on Isolated double (in SWMMVis's process, mode job, 8.0), and `app.tools.list()` lists both workspace and package tools; no History entry is made. New Tool writes `tools/flow_check.py`, opens it, registers Flow check and runs it from its panel. Save Script as Tool on `tests/scripts/report.py` writes `tools/report_tool.py`, which runs the script inside the tool's run. The package's tool runs from its panel, imported by module (`demo_tools.tools`, with a relative import), with its record in the project's workspace, in `toolenv`. The project is saved. Second start, with the first's settings: Tools ▸ Plugins lists demo-tools 1.0 (MIT) under SWMMVis Automation, and its tool is in the toolbox. The runtime is unchanged. |
+| `automation_coupling_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. An added folder holds the two-engine exchange template, `tests/data/coupling_receiver.inp` (a small 2D surface, CPU LOCAL_INERTIAL) and two coupling configurations. Once trusted, "Exchange" is in the toolbox under Python tools › Coupling. It runs isolated from the Workspace dock, with the open weir model as upstream (snapshotted) and the receiver as downstream (copied). History has it Completed with the exported, requested, applied and rejected volumes and `receipts.json`. Over 24 five-minute windows, requested equals exported and applied plus rejected, to 1e-9 relative. At least 3 progress updates reached SWMMVis before the run finished. "Slow" (`tests/scripts/coupling/slow_driver.py`), canceled with History's Cancel, is Canceled within 3 s, and its child process is gone. The runtime is unchanged. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

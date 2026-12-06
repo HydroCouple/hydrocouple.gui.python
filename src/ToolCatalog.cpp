@@ -32,19 +32,9 @@ namespace SwmmvisAutomation
 {
 namespace
 {
-/** @brief Lowercase letters and digits joined by single hyphens. */
 QString slug(const QString &text)
 {
-    QString out;
-    for (const QChar c : text.toLower()) {
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
-            out += c;
-        else if (!out.isEmpty() && !out.endsWith('-'))
-            out += '-';
-    }
-    while (out.endsWith('-'))
-        out.chop(1);
-    return out;
+    return WorkspaceModel::slug(text);
 }
 QString toolsFolder(const QString &folder)
 {
@@ -248,7 +238,61 @@ void ToolCatalog::updateSources()
         mSources.insert(it.key(), source);
         scan(it.key());
     }
+    updateCouplings();
     if (!dropped.isEmpty())
+        emit changed();
+}
+
+void ToolCatalog::updateCouplings()
+{
+    QMap<QString, QVariantMap> wanted;
+    for (const auto &folder : mWorkspaces->folders()) {
+        if (!mWorkspaces->isTrusted(folder))
+            continue;
+        for (const auto &value : mWorkspaces->runConfigurations(folder)) {
+            const auto configuration = value.toMap();
+            const auto id = configuration["tool"].toString();
+            if (configuration["kind"].toString() != "coupling" || wanted.contains(id))
+                continue;
+            QStringList roles;
+            const auto models = configuration["models"].toMap();
+            for (auto it = models.cbegin(); it != models.cend(); ++it)
+                roles << tr("%1 (%2)").arg(it.key(), QFileInfo(it.value().toString()).fileName());
+            const auto driver = configuration["script"].toString();
+            wanted.insert(id,
+                          QVariantMap{{"id", id},
+                                      {"kind", "coupling"},
+                                      {"title", configuration["name"]},
+                                      {"description", tr("Couples %1 every %2 s; driver %3.")
+                                                          .arg(roles.join(", "))
+                                                          .arg(configuration["interval"].toDouble())
+                                                          .arg(QFileInfo(driver).fileName())},
+                                      {"toolset", QStringList()},
+                                      {"tags", QStringList{"coupling"}},
+                                      {"parameters", QVariantList()},
+                                      {"file", driver},
+                                      {"line", 1},
+                                      {"function", QString()},
+                                      {"isolated", configuration["mode"].toString() == "isolated"},
+                                      {"workspace", folder},
+                                      {"source", "coupling"},
+                                      {"sourceTitle", tr("Coupling")},
+                                      {"configuration", configuration}});
+        }
+    }
+    bool any = false;
+    for (const auto &id : mTools.keys())
+        if (mTools[id].tool["kind"] == "coupling" &&
+            (!wanted.contains(id) || mTools[id].tool != wanted[id])) {
+            unregisterTool(id);
+            any = true;
+        }
+    for (auto it = wanted.cbegin(); it != wanted.cend(); ++it)
+        if (!mTools.contains(it.key())) {
+            registerTool(it.value()["workspace"].toString(), it.value());
+            any = true;
+        }
+    if (any)
         emit changed();
 }
 
@@ -428,7 +472,8 @@ void ToolCatalog::apply(const QString &folder, const QJsonObject &files)
     mErrors[folder] = errors;
 
     for (const auto &id : mTools.keys())
-        if (mTools[id].folder == folder && !found.contains(id))
+        if (mTools[id].folder == folder && mTools[id].tool["kind"] != "coupling" &&
+            !found.contains(id))
             unregisterTool(id);
     for (auto it = found.cbegin(); it != found.cend(); ++it) {
         const auto existing = mTools.find(it.key());
@@ -474,8 +519,11 @@ void ToolCatalog::registerTool(const QString &folder, const QVariantMap &tool)
              file, line);
         return;
     }
-    const auto &source = mSources[folder];
-    QList<ToolsetSpec> toolsets{{source.slug, source.title}};
+    QList<ToolsetSpec> toolsets;
+    if (tool["kind"] == "coupling")
+        toolsets = {{"coupling", tr("Coupling")}};
+    else
+        toolsets = {{mSources[folder].slug, mSources[folder].title}};
     for (const auto &name : tool["toolset"].toStringList()) {
         const auto key = slug(name);
         toolsets.append({key.isEmpty() ? QStringLiteral("toolset") : key, name});

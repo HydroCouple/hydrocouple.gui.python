@@ -467,7 +467,9 @@ void ToolPanel::run()
             break;
         }
     QString why;
-    const auto folder = mRuns->startTool(tool, mModel->values(), session, &why);
+    const auto folder = tool["kind"] == "coupling"
+                            ? mRuns->startCoupling(tool["configuration"].toMap(), &why)
+                            : mRuns->startTool(tool, mModel->values(), session, &why);
     mStatus->setText(folder.isEmpty()
                          ? why
                          : tr("Running. History in the Analysis Toolbox shows its progress and "

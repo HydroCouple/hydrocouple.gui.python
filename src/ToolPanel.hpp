@@ -17,7 +17,8 @@
  *
  * Run checks the values a tool cannot do without (an open model, objects that are in the model,
  * a layer, existing input files and folders, where to write), then starts the tool through
- * RunController::startTool(); the status line says what happened. When the tool's file changes,
+ * RunController::startTool(), or a coupling configuration's run through startCoupling(); the
+ * status line says what happened. When the tool's file changes,
  * the form follows its parameters and keeps the values of the ones that stayed.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026

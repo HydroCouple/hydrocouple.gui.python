@@ -199,8 +199,11 @@ WorkspacePanel::WorkspacePanel(WorkspaceModel *workspaces, EnvironmentController
         if (!item)
             return;
         const auto configuration = item->data(Qt::UserRole).toMap();
-        mRuns->start(configuration["script"].toString(), configuration["mode"].toString(),
-                     configuration["arguments"].toStringList());
+        if (configuration["kind"] == "coupling")
+            mRuns->startCoupling(configuration, nullptr);
+        else
+            mRuns->start(configuration["script"].toString(), configuration["mode"].toString(),
+                         configuration["arguments"].toStringList());
     };
     connect(mRun, &QPushButton::clicked, this, runConfiguration);
     connect(mConfigurations, &QListWidget::itemActivated, this, runConfiguration);
@@ -252,7 +255,17 @@ void WorkspacePanel::showWorkspace()
         const auto command =
             QStringList{QDir::toNativeSeparators(configuration["script"].toString())} +
             configuration["arguments"].toStringList();
-        item->setToolTip(text("%1 (%2)").arg(command.join(' '), configuration["mode"].toString()));
+        QStringList models;
+        const auto roles = configuration["models"].toMap();
+        for (auto it = roles.cbegin(); it != roles.cend(); ++it)
+            models << it.key() + ": " + QDir::toNativeSeparators(it.value().toString());
+        item->setToolTip(
+            configuration["kind"] == "coupling"
+                ? text("Coupling: %1 (%2), every %3 s\n%4")
+                      .arg(command.first(), configuration["mode"].toString())
+                      .arg(configuration["interval"].toDouble())
+                      .arg(models.join("\n"))
+                : text("%1 (%2)").arg(command.join(' '), configuration["mode"].toString()));
     }
     showEnvironment();
 }

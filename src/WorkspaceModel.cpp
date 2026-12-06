@@ -64,6 +64,20 @@ WorkspaceModel::WorkspaceModel(ExtensionHost *host, EnvironmentModel *environmen
     refresh();
 }
 
+QString WorkspaceModel::slug(const QString &text)
+{
+    QString out;
+    for (const QChar c : text.toLower()) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            out += c;
+        else if (!out.isEmpty() && !out.endsWith('-'))
+            out += '-';
+    }
+    while (out.endsWith('-'))
+        out.chop(1);
+    return out;
+}
+
 QString WorkspaceModel::userFolder()
 {
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/python/workspace";
@@ -290,16 +304,44 @@ void WorkspaceModel::refresh()
         entry.declared = json["environment"].toString();
         if (entry.kind != "project")
             entry.environment = bindings.value(identity(entry.folder)).toString();
+        const QDir base(entry.folder);
         for (const auto &value : json["runs"].toArray()) {
             const auto run = value.toObject();
+            if (run["kind"].toString() == "coupling") {
+                // Models by role, an exchange interval and the driver's parameters.
+                const auto driver = run["driver"].toString();
+                if (driver.isEmpty())
+                    continue;
+                const auto name = run["name"].toString(QFileInfo(driver).completeBaseName());
+                QVariantMap models;
+                const auto roles = run["models"].toObject();
+                for (auto it = roles.begin(); it != roles.end(); ++it)
+                    models[it.key()] =
+                        QDir::cleanPath(base.absoluteFilePath(it.value().toString()));
+                const auto workspaceSlug =
+                    entry.kind == "user" ? QStringLiteral("user") : slug(entry.name);
+                entry.runs.append(
+                    QVariantMap{{"name", name},
+                                {"kind", "coupling"},
+                                {"script", QDir::cleanPath(base.absoluteFilePath(driver))},
+                                {"mode", run["mode"].toString("isolated")},
+                                {"arguments", QStringList()},
+                                {"models", models},
+                                {"interval", run["interval"].toDouble(300)},
+                                {"parameters", run["parameters"].toObject().toVariantMap()},
+                                {"workspace", entry.folder},
+                                {"tool", "py.coupling." + workspaceSlug + "." + slug(name)}});
+                continue;
+            }
             const auto script = run["script"].toString();
             if (script.isEmpty())
                 continue;
-            entry.runs.append(QVariantMap{
-                {"name", run["name"].toString(QFileInfo(script).fileName())},
-                {"script", QDir::cleanPath(QDir(entry.folder).absoluteFilePath(script))},
-                {"mode", run["mode"].toString("job")},
-                {"arguments", run["arguments"].toVariant().toStringList()}});
+            entry.runs.append(
+                QVariantMap{{"name", run["name"].toString(QFileInfo(script).fileName())},
+                            {"kind", "script"},
+                            {"script", QDir::cleanPath(base.absoluteFilePath(script))},
+                            {"mode", run["mode"].toString("job")},
+                            {"arguments", run["arguments"].toVariant().toStringList()}});
         }
         entries << entry;
     };
