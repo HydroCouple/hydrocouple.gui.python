@@ -12,6 +12,7 @@
 
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/INetworkPolicy.hpp>
+#include <sdk/IProcessNetworkSettings.hpp>
 
 #include <QDateTime>
 #include <QDir>
@@ -216,6 +217,24 @@ bool EnvironmentController::offline() const
     return !mHost->network()->allowed(QUrl(QStringLiteral("https://pypi.org/simple/")));
 }
 
+QString EnvironmentController::applyNetwork(QProcessEnvironment *environment) const
+{
+    auto text = offline() ? tr("offline (local files only)") : tr("online");
+    auto *process = qobject_cast<IProcessNetworkSettings *>(mHost->lifetime());
+    if (!process)
+        return text + tr("; proxy from the environment SWMMVis started with");
+    const auto proxy =
+        process->processNetworkSettings(QUrl(QStringLiteral("https://pypi.org/simple/"))).proxy;
+    // Python's urllib reads lower-case names first, so set both spellings.
+    const QStringList names =
+        proxy.startsWith(QLatin1String("socks5://"))
+            ? QStringList{"ALL_PROXY", "all_proxy"}
+            : QStringList{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"};
+    for (const auto &name : proxy.isEmpty() ? QStringList() : names)
+        environment->insert(name, proxy);
+    return text + tr("; proxy %1").arg(proxy.isEmpty() ? tr("none") : proxy);
+}
+
 void EnvironmentController::refuse(const QString &text) const
 {
     mHost->console()->append("warning", tr("Python environments: %1").arg(text));
@@ -232,6 +251,7 @@ bool EnvironmentController::launch(const QString &name, const QString &folder,
     mConsole->addChannel(channel, tr("Environment %1").arg(name));
     auto environment = QProcessEnvironment::systemEnvironment();
     environment.remove("PIP_CONFIG_FILE");
+    const auto network = applyNetwork(&environment);
     struct Outcome {
         int exit = 0;
         QStringList lines;
@@ -242,13 +262,14 @@ bool EnvironmentController::launch(const QString &name, const QString &folder,
     const auto python = mModel->basePython();
     const bool check = operation != "remove";
     const auto started = QDateTime::currentDateTimeUtc();
-    const auto work = [outcome, console, channel, python, environment, folder, arguments,
+    const auto work = [outcome, console, channel, python, environment, network, folder, arguments,
                        check](IJobContext &context) {
         const auto echo = [&](const QString &line) {
             outcome->lines << line;
             console->append(channel, line);
         };
         if (!arguments.isEmpty()) {
+            echo(tr("Network: %1").arg(network));
             echo("$ python -m swmmvis._envtool " + arguments.join(' '));
             outcome->exit = runTool(python, environment, arguments, context, echo, nullptr);
         }

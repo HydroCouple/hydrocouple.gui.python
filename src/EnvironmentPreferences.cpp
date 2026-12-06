@@ -170,7 +170,7 @@ QWidget *EnvironmentPreferencesFactory::create(ISettings *)
           "environment.",
           "pip downloads from the Python Package Index unless SWMMVis works offline; offline, it "
           "installs only from SWMMVis's own wheels and from files you choose. pip uses the proxy "
-          "variables SWMMVis was started with."}) {
+          "SWMMVis uses; proxy passwords are not passed on."}) {
         auto *label = new QLabel(text(note));
         label->setWordWrap(true);
         layout->addWidget(label);

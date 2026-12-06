@@ -7,9 +7,12 @@
  * `<environment>/.swmmvis/logs/<UTC time>-<operation>.log` (not for remove, which deletes that
  * folder). After every operation but remove, the tool's `status` check updates the
  * EnvironmentModel. One operation runs at a time; another is refused while busy. When SWMMVis is
- * offline, pip installs from SWMMVis's own wheels and the files given only. pip reads the
- * environment's own configuration, which pins the protected packages: `PIP_CONFIG_FILE` is not
- * passed on. A failed operation is reported in Output.
+ * offline, pip installs from SWMMVis's own wheels and the files given only. When the host has
+ * IProcessNetworkSettings, pip gets the proxy SWMMVis uses for the package index
+ * (`HTTP(S)_PROXY`, or `ALL_PROXY` for SOCKS5); an older host leaves the proxy variables SWMMVis
+ * started with. Each operation's first line says which. pip reads the environment's own
+ * configuration, which pins the protected packages: `PIP_CONFIG_FILE` is not passed on. A failed
+ * operation is reported in Output.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -19,6 +22,8 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+
+class QProcessEnvironment;
 
 namespace OpenSWMM::Sdk
 {
@@ -75,6 +80,9 @@ signals:
 private:
     bool known(const QString &name) const;
     bool offline() const;
+    /** @brief Put SWMMVis's proxy for the package index into environment.
+     * @return The network an operation uses, for its first line. */
+    QString applyNetwork(QProcessEnvironment *environment) const;
     bool launch(const QString &name, const QString &folder, const QString &operation,
                 const QStringList &arguments);
     void refuse(const QString &text) const;

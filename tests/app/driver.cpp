@@ -53,7 +53,9 @@
 #include <QDialog>
 #include <QMdiArea>
 #include <QMessageBox>
+#include <QNetworkProxy>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QMdiSubWindow>
 #include <QCryptographicHash>
 #include <QPlainTextEdit>
@@ -988,6 +990,57 @@ private:
         restart["clearedWhenBack"] = !model->property("restartRequired").toBool();
         mReport["restart"] = restart;
         checks["changeAfterFirstUseAsksForRestart"] = allTrue(restart);
+
+        // pip follows SWMMVis's network: the proxy SWMMVis uses (a dead one here), and offline
+        // means local files only. The offline switch is the user's: put it back afterwards.
+        QJsonObject network;
+        QSettings userSettings;
+        const QString offlineKey("extensions/network/offline");
+        const auto offlineBefore = userSettings.value(offlineKey);
+        const auto proxyBefore = QNetworkProxy::applicationProxy();
+        {
+            const auto restoreNetwork = qScopeGuard([&] {
+                QNetworkProxy::setApplicationProxy(proxyBefore);
+                if (offlineBefore.isValid())
+                    userSettings.setValue(offlineKey, offlineBefore);
+                else
+                    userSettings.remove(offlineKey);
+            });
+            QNetworkProxy::setApplicationProxy(
+                QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", 9));
+            userSettings.setValue(offlineKey, false);
+            // pip's connection errors name the proxy it connected through.
+            const QString viaProxy("host='127.0.0.1', port=9");
+            const auto linesSince = [&](qsizetype from) {
+                return lines("env:alpha").mid(from).join('\n');
+            };
+            auto mark = lines("env:alpha").size();
+            call(controller, "install", "alpha", "swmmvis-demo-index-only");
+            network["onlineFinished"] = waitFor(idleController, 180000);
+            const auto online = linesSince(mark);
+            network["onlineLines"] = online;
+            network["proxyPassed"] = online.contains("proxy http://127.0.0.1:9");
+            network["pipUsedTheProxy"] = online.contains(viaProxy);
+            userSettings.setValue(offlineKey, true);
+            mark = lines("env:alpha").size();
+            call(controller, "install", "alpha", "swmmvis-demo-index-only");
+            network["offlineFinished"] = waitFor(idleController, 120000);
+            const auto offline = linesSince(mark);
+            network["offlineLines"] = offline;
+            network["offlineUsedNoIndex"] =
+                offline.contains("--offline") && offline.contains("No matching distribution");
+            network["offlineNeverTriedTheProxy"] = !offline.contains(viaProxy);
+            runProgram(python("alpha"), {"-I", "-B", wheelMaker, wheels, "demo_local", "2.0"},
+                       &commands);
+            call(controller, "install", "alpha",
+                 QDir(wheels).filePath("demo_local-2.0-py3-none-any.whl"));
+            network["localFinished"] = waitFor(idleController, 120000);
+            network["localWheelInstalledOffline"] = QFileInfo::exists(
+                run.filePath("envs/alpha/lib/python3.13/site-packages/demo_local/__init__.py"));
+        }
+        network["offlineSwitchRestored"] = userSettings.value(offlineKey) == offlineBefore;
+        mReport["network"] = network;
+        checks["pipFollowsSwmmvisNetwork"] = allTrue(network);
 
         // The Preferences page shows the same model: read it inside the dialog, then cancel.
         QJsonObject page;
