@@ -907,8 +907,16 @@ private:
             const bool finished = waitFor([runs] { return idle(runs); }, 60000);
             auto c = record(folder, mode, "failed", script);
             const auto channel = QFileInfo(folder).fileName();
-            const auto channelLines = lines(channel);
             const auto printed = "console: " + mode;
+            // A job's lines reach the console as queued calls from its thread, and can arrive
+            // just after the run settles: wait for them (bounded) before checking them.
+            waitFor(
+                [&] {
+                    return lines(channel).contains(printed) &&
+                           locatedOutput(script, failingLine).size() > locatedBefore;
+                },
+                5000);
+            const auto channelLines = lines(channel);
             c["finished"] = finished;
             c["channel"] = channel;
             c["channelLines"] = QJsonArray::fromStringList(channelLines);
