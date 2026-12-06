@@ -97,17 +97,25 @@ def bound(channel, run=False):
 
 
 def _in(frame_file, script):
-    return os.path.normcase(os.path.abspath(frame_file)) == os.path.normcase(
-        os.path.abspath(script))
+    # Resolved: a script run as a package's module has its resolved path in its frames.
+    return os.path.normcase(os.path.realpath(frame_file)) == os.path.normcase(
+        os.path.realpath(script))
 
 
 def format_error(error, script):
     """The traceback of ``error`` from the first frame in ``script`` on, as ``python script`` shows
-    it; the whole traceback if no frame is in the script."""
+    it; the whole traceback if no frame is in the script. A relative import outside a package
+    gets a hint."""
     tb = error.__traceback__
     while tb is not None and not _in(tb.tb_frame.f_code.co_filename, script):
         tb = tb.tb_next
-    return "".join(traceback.format_exception(type(error), error, tb or error.__traceback__))
+    text = "".join(traceback.format_exception(type(error), error, tb or error.__traceback__))
+    if isinstance(error, ImportError) and "no known parent package" in str(error):
+        text += (f"Hint: {os.path.basename(script)} is not in a package, so it cannot use "
+                 "relative imports (from . import ...). Import the modules beside it by name "
+                 "(import helper), or put an __init__.py file in its folder to make the folder "
+                 "a package.\n")
+    return text
 
 
 def location(error, script):

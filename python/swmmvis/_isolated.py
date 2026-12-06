@@ -9,11 +9,10 @@ traceback is printed, then sent to SWMMVis with its location in the script, and 
 """
 import ctypes
 import json
-import runpy
 import sys
 from pathlib import Path
 
-from . import _run, _tools
+from . import _imports, _run, _tools
 from ._console import format_error, location
 from ._errors import ToolInputError
 
@@ -34,11 +33,13 @@ def main(folder):
         context = _run.RunContext(folder, "isolated", record.get("snapshot"))
     _run.begin(context)
     try:
+        workspace = _imports.recorded_workspace(folder)
         if tool:
-            function = _tools.load(script, tool["function"], tool.get("module"))
-            _tools.call_tool(function, tool.get("parameters", {}), context)
+            with _imports.tool_imports(tool, workspace) as module:
+                function = _tools.load(script, tool["function"], module)
+                _tools.call_tool(function, tool.get("parameters", {}), context)
         else:
-            runpy.run_path(script, run_name="__main__")
+            _imports.run(script, workspace)
     except SystemExit:
         raise
     except BaseException as error:

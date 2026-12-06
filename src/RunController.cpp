@@ -870,6 +870,8 @@ QJsonObject RunController::newRecord(const QString &script, const QString &mode,
     const auto manifest = mHost->manifest();
     return {
         {"script", QJsonObject{{"path", script}, {"sha256", hash}}},
+        // The run imports from the script's folder and this folder (swmmvis._imports).
+        {"workspace", mWorkspaces ? mWorkspaces->workspaceOf(script) : QString()},
         {"mode", mode},
         {"status", "running"},
         {"started", now()},

@@ -38,11 +38,10 @@ what it returns. Each run of the model then has a record in the Analysis Toolbox
 the participant's ``run.log()`` lines.
 """
 import json
-import runpy
 import traceback
 from dataclasses import dataclass, field
 
-from . import _console
+from . import _console, _imports
 from ._errors import GuiThreadError, HostError
 from ._host import call, on_gui_thread
 
@@ -127,7 +126,7 @@ def attach(participant, *, interval=0.0, parameters=None):
 
 def _attach_configuration(driver, name, interval, parameters, tool, workspace):
     """Attach a participant run configuration; SWMMVis calls this on the GUI thread."""
-    namespace = runpy.run_path(driver, run_name="__swmmvis_participant__")
+    namespace = _imports.run(driver, workspace or None, run_name="__swmmvis_participant__")
     factory = namespace.get("participant")
     if not callable(factory):
         raise HostError(f"{driver} defines no participant(config) function")

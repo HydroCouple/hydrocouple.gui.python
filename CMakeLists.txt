@@ -295,6 +295,25 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "${PROJECT_SOURCE_DIR}/tests/python/test_qtguard.py"
             --evidence "${_evidence_2d}/qtguard")
         set_tests_properties(automation_qtguard PROPERTIES TIMEOUT 120)
+        # Workspace imports (W1): a run's import path, packages and fresh modules.
+        set(_evidence_w1 "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/ui-alignment/w1")
+        add_test(NAME automation_imports COMMAND
+            "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
+            "${PROJECT_SOURCE_DIR}/tests/python/test_imports.py"
+            --evidence "${_evidence_w1}/imports")
+        set_tests_properties(automation_imports PROPERTIES TIMEOUT 120)
+        add_test(NAME automation_imports_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${_evidence_w1}/imports-in-app"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=imports -DTIMEOUT=600
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_imports_in_app PROPERTIES TIMEOUT 660)
         add_test(NAME automation_pyside_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
             "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"

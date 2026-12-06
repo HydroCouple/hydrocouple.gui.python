@@ -112,6 +112,12 @@
  * first saves the group it ends with to `<run>/settings-for-reopen.ini`;
  * `workspaces-reopen`, loaded before the plugin, puts it back before the plugin reads it, as a
  * restart with the user's own settings would.
+ * - `imports` (W1): the fixture workspace tests/data/workspaces/imports as the project's
+ *   workspace; main.py imports beside it and at the root in job, interactive and isolated runs;
+ *   pkg/report.py uses relative imports (job, isolated); a cell imports beside its file; an
+ *   edited module is read again; a later run elsewhere sees none of the workspace's folders; a
+ *   relative import outside a package gets a hint; the tool "Import check" imports beside it,
+ *   relatively and from the root; the editor completes `helper.` and `common.`.
  * - `ui-capture`: images of the Automation UI for design review (`<run>/ui-main.png`,
  *   `<run>/ui-preferences.png`) with the plugin's docks shown, a script open and the Automation
  *   tab chosen; the report lists the docks, tab bars and Preferences pages it found.
@@ -136,6 +142,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -265,7 +272,7 @@ public:
             scenario == "coupling-templates" || scenario == "close-guard" ||
             scenario == "participant" || scenario == "participant-dock" || scenario == "pyside" ||
             scenario == "extensions" || scenario == "extensions-reopen" ||
-            scenario == "extensions-reopen2" || scenario == "ui-capture") {
+            scenario == "extensions-reopen2" || scenario == "ui-capture" || scenario == "imports") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -472,6 +479,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::drivePyside);
             else if (mReport["scenario"] == "extensions")
                 QTimer::singleShot(500, this, &AutomationDriver::driveExtensions);
+            else if (mReport["scenario"] == "imports")
+                QTimer::singleShot(500, this, &AutomationDriver::driveImports);
             else if (mReport["scenario"] == "ui-capture")
                 QTimer::singleShot(500, this, &AutomationDriver::driveUiCapture);
             else if (mReport["scenario"] == "extensions-reopen")
@@ -3434,6 +3443,193 @@ private:
         answer->stop();
         answer->deleteLater();
         return closed;
+    }
+
+    /** @brief Copy the folder tree from into to (files only; folders as needed). */
+    static bool copyTree(const QString &from, const QString &to)
+    {
+        bool ok = QDir().mkpath(to);
+        QDirIterator files(from, QDir::Files, QDirIterator::Subdirectories);
+        while (files.hasNext()) {
+            const auto file = files.next();
+            const auto target = to + "/" + QDir(from).relativeFilePath(file);
+            ok = QDir().mkpath(QFileInfo(target).path()) && QFile::copy(file, target) && ok;
+        }
+        return ok;
+    }
+
+    /** @brief W1: a workspace's scripts import the modules beside them and at the workspace's
+     * root in every run mode; a script in a package uses relative imports; an edited module is
+     * read again; sys.path comes back; a relative import outside a package gets a hint; a
+     * workspace tool imports beside it and relatively; the editor completes a sibling module. */
+    void driveImports()
+    {
+        QJsonObject checks;
+        auto *runs = pluginObject("runs");
+        auto *workspaces = pluginObject("workspaces");
+        auto *catalog = pluginObject("tools");
+        auto *editor = pluginObject("editor");
+        checks["found"] = runs && workspaces && catalog && editor;
+        if (!checks["found"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto folder = run.filePath("scripts");
+        const auto fixture = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"))
+                                 .filePath("../data/workspaces/imports");
+        const auto settle = [runs] { return waitFor([runs] { return idle(runs); }, 120000); };
+        checks["copied"] = copyTree(fixture, folder);
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, folder);
+        QMetaObject::invokeMethod(workspaces, "refresh", Qt::DirectConnection);
+        const auto main = folder + "/analysis/main.py";
+
+        // main.py imports helper (beside it) and common (the root) in every mode.
+        QJsonObject modes;
+        for (const auto &mode : {QString("job"), QString("interactive"), QString("isolated")}) {
+            const auto runFolder = startRun(runs, main, mode);
+            const bool finished = !runFolder.isEmpty() && settle();
+            const auto result = readJson(runFolder + "/outputs/imports.json");
+            const auto record = readJson(runFolder + "/run.json");
+            modes[mode + ".result"] = result;
+            modes[mode + ".finished"] = finished;
+            modes[mode + ".succeeded"] = record["status"].toString() == "succeeded";
+            modes[mode + ".helper"] = result["helper"].toString() == "first";
+            modes[mode + ".common"] = result["common"].toString() == "common";
+            modes[mode + ".recordsWorkspace"] = record["workspace"].toString() == folder;
+        }
+        mReport["modes"] = modes;
+        checks["siblingAndRootImportInEveryMode"] = allTrue(modes);
+
+        // A script in a package runs as its module: relative imports work.
+        QJsonObject package;
+        for (const auto &mode : {QString("job"), QString("isolated")}) {
+            const auto runFolder = startRun(runs, folder + "/pkg/report.py", mode);
+            package[mode + ".finished"] = !runFolder.isEmpty() && settle();
+            const auto result = readJson(runFolder + "/outputs/package.json");
+            package[mode + ".result"] = result;
+            package[mode + ".relative"] =
+                result["util"].toString() == "pkg.util" && result["name"].toString() == "pkg.util";
+            package[mode + ".asModule"] =
+                result["module"].toString() == "__main__" && result["package"].toString() == "pkg";
+            package[mode + ".root"] = result["common"].toString() == "common";
+        }
+        mReport["package"] = package;
+        checks["packageScriptUsesRelativeImports"] = allTrue(package);
+
+        // A cell from the editor imports beside its file.
+        QJsonObject cell;
+        const auto cells = folder + "/analysis/cells.py";
+        cell["opened"] = invoke<bool>(editor, "open", cells, 0);
+        if (auto *text = editorText(cells)) {
+            moveTo(text, "import helper");
+            cell["triggered"] = triggerEditor(text, "run-cell");
+            cell["finished"] = settle();
+            cell["text"] = readText(runs->property("folder").toString() + "/outputs/cell.txt");
+            cell["imported"] = cell["text"].toString() == "first";
+        } else {
+            cell["view"] = false;
+        }
+        mReport["cell"] = cell;
+        checks["cellImportsBesideItsFile"] = allTrue(cell);
+
+        // An edited module is read again by the next in-process run.
+        QJsonObject edited;
+        writeText(folder + "/analysis/helper.py", "VALUE = \"second, edited\"\n");
+        const auto again = startRun(runs, main, "job");
+        edited["finished"] = !again.isEmpty() && settle();
+        edited["helper"] = readJson(again + "/outputs/imports.json")["helper"].toString();
+        edited["readAgain"] = edited["helper"].toString() == "second, edited";
+        mReport["edited"] = edited;
+        checks["editedModuleReadAgain"] = allTrue(edited);
+
+        // After those runs, a script in another folder sees none of this workspace's folders.
+        QJsonObject restored;
+        const auto other = run.filePath("other");
+        QDir().mkpath(other);
+        writeText(other + "/path_probe.py",
+                  "import json\nimport sys\n\nfrom swmmvis import current_run\n\n"
+                  "(current_run().outputs / \"path.json\").write_text(json.dumps(sys.path))\n");
+        restored["added"] = invoke<bool>(workspaces, "addFolder", other);
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, other);
+        const auto probe = startRun(runs, other + "/path_probe.py", "job");
+        restored["finished"] = !probe.isEmpty() && settle();
+        const auto entries =
+            QJsonDocument::fromJson(readText(probe + "/outputs/path.json").toUtf8());
+        restored["path"] = entries.array();
+        bool leaked = false;
+        for (const auto &entry : entries.array())
+            leaked = leaked || entry.toString().startsWith(folder);
+        restored["read"] = entries.isArray() && !entries.array().isEmpty();
+        restored["noWorkspaceFolder"] = !leaked;
+        restored["otherFirst"] = entries.array().size() > 1 &&
+                                 canonical(entries.array()[0].toString()) == canonical(other);
+        mReport["restored"] = restored;
+        checks["pathComesBack"] = allTrue(restored);
+
+        // A relative import outside a package fails, and Output says what to do.
+        QJsonObject relative;
+        const auto failed = startRun(runs, folder + "/analysis/relative.py", "job");
+        relative["finished"] = !failed.isEmpty() && settle();
+        relative["failed"] = readJson(failed + "/run.json")["status"].toString() == "failed";
+        relative["hint"] = output().contains("relative.py is not in a package") &&
+                           output().contains("__init__.py");
+        mReport["relative"] = relative;
+        checks["relativeImportOutsidePackageHinted"] = allTrue(relative);
+
+        // A workspace tool imports beside it, relatively and from the root.
+        QJsonObject tool;
+        const QString id = "py.weir-model-scripts.import-check";
+        const auto hasTool = [catalog, &id] {
+            for (const auto &value : invoke<QVariantList>(catalog, "tools"))
+                if (value.toMap()["id"].toString() == id)
+                    return true;
+            return false;
+        };
+        tool["registered"] = waitFor(hasTool, 30000);
+        tool["opened"] = openToolRow("Import check");
+        tool["runClicked"] = clickPart(toolPanel(id), "run");
+        tool["completed"] =
+            waitFor([&] { return historyStatus(id) == "Completed" && idle(runs); }, 120000);
+        const auto entry = historyRecord(id);
+        const auto results = entry["results"].toObject();
+        tool["history"] = entry;
+        tool["sibling"] = results["Sibling"].toString() == "tool helper";
+        tool["relative"] = results["Relative"].toString() == "tool helper";
+        tool["root"] = results["Root"].toString() == "common";
+        mReport["tool"] = tool;
+        checks["workspaceToolImports"] = allTrue(tool);
+
+        // The editor completes the names of a module beside the file and one at the root.
+        QJsonObject completion;
+        invoke<bool>(editor, "open", main, 0);
+        if (auto *text = editorText(main)) {
+            text->moveCursor(QTextCursor::End);
+            bool replied = false;
+            auto items =
+                nextCompletions(text, [text] { typeLine(text, "helper."); }, 90000, &replied);
+            completion["helperReplied"] = replied;
+            completion["helperItems"] = QJsonArray::fromStringList(items);
+            completion["helperValue"] = items.contains("VALUE");
+            text->insertPlainText("VALUE\n");
+            items = nextCompletions(text, [text] { typeLine(text, "common."); }, 60000, &replied);
+            completion["commonReplied"] = replied;
+            completion["commonItems"] = QJsonArray::fromStringList(items);
+            completion["commonName"] = items.contains("NAME");
+        } else {
+            completion["view"] = false;
+        }
+        mReport["completion"] = completion;
+        checks["editorCompletesSiblingAndRoot"] = allTrue(completion);
+
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
     }
 
     /** @brief Images of the Automation UI for design review: the main window with the plugin's

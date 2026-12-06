@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Caleb Buahin. All rights reserved.
-"""Runs a script file, a cell of one, or a tool, in process for the plugin."""
+"""Runs a script file, a cell of one, or a tool, in process for the plugin.
+
+Each run imports from the script's folder and its workspace (see ``_imports``).
+"""
 import json
-import runpy
 import sys
 import textwrap
 from pathlib import Path
 
-from . import _repl, _run, _tools
+from . import _imports, _repl, _run, _tools
 from ._console import Channel, bound, format_error, location
 from ._errors import ToolInputError
 from ._host import call
@@ -46,11 +48,13 @@ def _recorded(folder, mode, path, body, context=None):
 
 def run_file(path, folder, mode, arguments=()):
     """Run path as ``__main__`` with ``sys.argv[1:]`` = arguments, for the run recorded in folder."""
+    workspace = _imports.recorded_workspace(folder)
+
     def body():
         argv = sys.argv
         sys.argv = [path, *arguments]
         try:
-            runpy.run_path(path, run_name="__main__")
+            _imports.run(path, workspace)
         finally:
             sys.argv = argv
     _recorded(folder, mode, path, body)
@@ -60,11 +64,13 @@ def run_cell(origin, folder, first_line):
     """Run ``<folder>/cell.py``, the lines of origin from first_line on, in the Python Console's
     namespace on the GUI thread. Its tracebacks give origin's line numbers."""
     source = (Path(folder) / "cell.py").read_text(encoding="utf-8")
+    workspace = _imports.recorded_workspace(folder)
 
     def body():
         padded = "\n" * (first_line - 1) + textwrap.dedent(source)
-        # Running the user's cell is the point.
-        exec(compile(padded, origin, "exec"), _repl.namespace())  # noqa: S102
+        with _imports.paths(origin, workspace):
+            # Running the user's cell is the point.
+            exec(compile(padded, origin, "exec"), _repl.namespace())  # noqa: S102
     _recorded(folder, "interactive", origin, body)
 
 
@@ -76,8 +82,9 @@ def run_tool(folder):
     context = _tools.ToolContext(folder, record["mode"], record.get("snapshot"), tool["id"])
 
     def body():
-        function = _tools.load(tool["file"], tool["function"], tool.get("module"))
-        _tools.call_tool(function, tool.get("parameters", {}), context)
+        with _imports.tool_imports(tool, _imports.recorded_workspace(folder)) as module:
+            function = _tools.load(tool["file"], tool["function"], module)
+            _tools.call_tool(function, tool.get("parameters", {}), context)
     _recorded(folder, record["mode"], tool["file"], body, context)
 
 
@@ -89,11 +96,13 @@ def run_coupling(folder):
     script = record["script"]["path"]
     context = _tools.ToolContext(folder, record["mode"], None, record["coupling"]["tool"])
 
+    workspace = _imports.recorded_workspace(folder)
+
     def body():
         argv = sys.argv
         sys.argv = [script]
         try:
-            runpy.run_path(script, run_name="__main__")
+            _imports.run(script, workspace)
         finally:
             sys.argv = argv
     _recorded(folder, record["mode"], script, body, context)
