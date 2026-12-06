@@ -158,7 +158,9 @@ ToolPanel::ToolPanel(const QString &id, ToolCatalog *catalog, RunController *run
     mStatus->setWordWrap(true);
     mStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(mStatus);
-    layout->addStretch(1);
+    // Kept at its natural height: the host puts the tool's latest run (Results and Messages)
+    // right below it, and the dock's spare height below that.
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
 
     connect(mRun, &QPushButton::clicked, this, &ToolPanel::run);
     connect(mCancel, &QPushButton::clicked, this, [this]() {

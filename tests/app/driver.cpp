@@ -136,7 +136,8 @@
  *   channel tabs (REPL first, "Problems (1)" after a save finds one problem), the editor's
  *   status line.
  * - `ui-capture`: images of the Automation UI for design review (`<run>/ui-main.png`,
- *   `<run>/ui-preferences.png`, and `<run>/ui-tool.png`, the Peak summary tool's dock) with the
+ *   `<run>/ui-preferences.png`, `<run>/ui-tool.png`, the Peak summary tool's dock, then after a
+ *   run of it `<run>/ui-tool-run.png` and `<run>/ui-history.png`, the toolbox's History) with the
  *   plugin's docks shown, a script open and the Automation tab chosen; the report lists the
  *   docks, tab bars and Preferences pages it found.
  * - `hold`: restores `<run>/settings-for-reopen.ini` before the plugin loads and does nothing
@@ -181,11 +182,11 @@
 #include <QToolButton>
 #include <QDockWidget>
 #include <QTabBar>
+#include <QTabWidget>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QSpinBox>
-#include <QTableWidget>
 #include <QDialog>
 #include <QFileSystemModel>
 #include <QHeaderView>
@@ -2609,45 +2610,60 @@ private:
                     return widget;
         return nullptr;
     }
-    /** @brief The newest History entry of toolId, as its index in the run selector; -1 if none. */
-    static int historyEntry(const QString &toolId)
+    /** @brief History's cards of toolId's runs, newest first as History lists them. */
+    static QList<QWidget *> historyCards(const QString &toolId)
     {
+        QList<QWidget *> cards;
         auto *panel = history();
-        auto *selector = panel ? panel->findChild<QComboBox *>("toolRunSelector") : nullptr;
-        for (int i = 0; selector && i < selector->count(); ++i)
-            if (selector->itemText(i).contains(" · " + toolId + " · "))
-                return i;
-        return -1;
+        for (auto *card :
+             panel ? panel->findChildren<QWidget *>("toolRunCard") : QList<QWidget *>{})
+            if (card->property("toolId").toString() == toolId && card->parentWidget()->layout())
+                cards << card;
+        std::sort(cards.begin(), cards.end(), [](QWidget *a, QWidget *b) {
+            auto *layout = a->parentWidget()->layout();
+            return layout->indexOf(a) < layout->indexOf(b);
+        });
+        return cards;
     }
-    /** @brief The status History shows for toolId's newest entry. */
+    /** @brief The status History shows for toolId's newest run: its card's state without the
+     *  stage or duration ("Completed · 00:00:02" is Completed). */
     static QString historyStatus(const QString &toolId)
     {
-        const int index = historyEntry(toolId);
-        auto *selector = index < 0 ? nullptr : history()->findChild<QComboBox *>("toolRunSelector");
-        return selector ? selector->itemText(index).section(" · ", -1) : QString();
+        const auto cards = historyCards(toolId);
+        auto *state =
+            cards.isEmpty() ? nullptr : cards.first()->findChild<QLabel *>("toolRunState");
+        return state ? state->text().section(" · ", 0, 0) : QString();
     }
-    /** @brief toolId's newest History entry as shown: status, summary, results, messages. */
+    /** @brief toolId's newest History card as shown: status; summary (title, state, details and
+     *  note lines); results (each value's or output's title to its value or path); messages. */
     static QJsonObject historyRecord(const QString &toolId)
     {
         QJsonObject record;
-        const int index = historyEntry(toolId);
-        auto *panel = history();
-        if (index < 0 || !panel)
+        const auto cards = historyCards(toolId);
+        if (cards.isEmpty())
             return record;
-        panel->findChild<QComboBox *>("toolRunSelector")->setCurrentIndex(index);
-        QCoreApplication::processEvents();
+        auto *card = cards.first();
         record["status"] = historyStatus(toolId);
-        if (auto *summary = panel->findChild<QLabel *>("toolRunSummary"))
-            record["summary"] = summary->text();
+        QStringList summary;
+        for (const char *name : {"toolRunTitle", "toolRunState", "toolRunDetails", "toolRunNote"})
+            if (auto *label = card->findChild<QLabel *>(name); label && !label->text().isEmpty())
+                summary << label->text();
+        record["summary"] = summary.join('\n');
         QJsonObject results;
-        if (auto *table = panel->findChild<QTableWidget *>("toolRunResults"))
-            for (int row = 0; row < table->rowCount(); ++row)
-                if (table->item(row, 0) && table->item(row, 1))
-                    results[table->item(row, 0)->text()] = table->item(row, 1)->text();
+        for (auto *label : card->findChildren<QLabel *>())
+            if (label->objectName() == "toolRunValue" || label->objectName() == "toolRunOutput")
+                results[label->property("resultTitle").toString()] =
+                    label->property("resultValue").toString();
         record["results"] = results;
-        if (auto *messages = panel->findChild<QPlainTextEdit *>("toolRunMessages"))
+        if (auto *messages = card->findChild<QPlainTextEdit *>("toolRunMessages"))
             record["messages"] = messages->toPlainText();
         return record;
+    }
+    /** @brief The Cancel button on the card of toolId's newest run; null if none. */
+    static QPushButton *historyCancel(const QString &toolId)
+    {
+        const auto cards = historyCards(toolId);
+        return cards.isEmpty() ? nullptr : cards.first()->findChild<QPushButton *>("cancelToolRun");
     }
     /** @brief Activate the toolbox row of the tool titled title, as a double-click does. */
     static bool openToolRow(const QString &title)
@@ -2826,7 +2842,7 @@ private:
             every["refusedForLink"] = status->text().contains("link");
         }
         every["noHistoryEntry"] =
-            !waitFor([&] { return historyEntry(base + "every-type") >= 0; }, 1000);
+            !waitFor([&] { return historyCount(base + "every-type") > 0; }, 1000);
         mReport["every"] = every;
         checks["panelHasEveryType"] = allTrue(every);
 
@@ -2868,8 +2884,7 @@ private:
         slow["published"] = waitFor(
             [&] { return historyRecord(base + "slow")["results"].toObject().contains("Partial"); },
             60000);
-        historyRecord(base + "slow"); // selects the entry
-        auto *cancel = history() ? history()->findChild<QPushButton *>("cancelToolRun") : nullptr;
+        auto *cancel = historyCancel(base + "slow");
         slow["cancelEnabled"] = cancel && cancel->isEnabled();
         QElapsedTimer timer;
         timer.start();
@@ -2943,18 +2958,29 @@ private:
         checks["isolatedValidateFailureLayer"] = allTrue(others);
 
         // Run isolated, chosen in the panel: a job tool runs in a child process. In a floating
-        // dock of 420 x 640, the buttons follow the form rather than the dock's foot.
+        // dock of 420 x 640, the buttons follow the form rather than the dock's foot, and the
+        // tool's latest run (the host's Results and Messages) follows the panel (UI-4b).
         QJsonObject chosen;
         openToolRow("Peak summary");
         panel = toolPanel(base + "summary");
         floatPanelDock(panel, 420, 640);
         waitFor([] { return false; }, 500);
+        QWidget *panelDock = panel;
+        while (panelDock && !qobject_cast<QDockWidget *>(panelDock))
+            panelDock = panelDock->parentWidget();
+        const auto inDock = [panelDock](QWidget *widget) {
+            return widget->mapTo(panelDock, QPoint()).y();
+        };
         auto *runButton = toolPart<QPushButton>(panel, "run");
-        chosen["runY"] = runButton ? runButton->mapTo(panel, QPoint()).y() : -1;
-        chosen["panelHeight"] = panel ? panel->height() : 0;
-        chosen["buttonsFollowTheForm"] =
-            runButton && panel && panel->height() >= 400 &&
-            runButton->mapTo(panel, QPoint()).y() < panel->height() / 2;
+        auto *latest = panelDock ? panelDock->findChild<QTabWidget *>("toolRunTabs") : nullptr;
+        chosen["runY"] = runButton && panelDock ? inDock(runButton) : -1;
+        chosen["latestRunY"] = latest ? inDock(latest) : -1;
+        chosen["dockHeight"] = panelDock ? panelDock->height() : 0;
+        chosen["buttonsFollowTheForm"] = runButton && panelDock && panelDock->height() >= 400 &&
+                                         inDock(runButton) < panelDock->height() / 2;
+        // Between them only the panel's status line and the run's details line.
+        chosen["latestRunFollowsTheButtons"] =
+            latest && runButton && inDock(latest) - (inDock(runButton) + runButton->height()) < 120;
         auto *choose = toolPart<QCheckBox>(panel, "isolated");
         chosen["boxOffForAJob"] = choose && !choose->isChecked();
         if (choose)
@@ -3121,7 +3147,7 @@ private:
             listed << id.toString();
         composed["listed"] =
             listed.contains(base + "summary") && listed.contains("py.demo-tools.greet");
-        composed["noHistoryEntry"] = historyEntry(base + "isolated-double") < 0;
+        composed["noHistoryEntry"] = historyCount(base + "isolated-double") == 0;
         mReport["composed"] = composed;
         checks["appToolsRunComposes"] = allTrue(composed);
 
@@ -3433,8 +3459,7 @@ private:
                        historyRecord(slowId)["summary"].toString().contains("Exchange");
             },
             60000);
-        historyRecord(slowId);
-        auto *cancel = history() ? history()->findChild<QPushButton *>("cancelToolRun") : nullptr;
+        auto *cancel = historyCancel(slowId);
         QElapsedTimer timer;
         timer.start();
         if (cancel)
@@ -4144,6 +4169,26 @@ private:
             toolDock = toolDock->parentWidget();
         waitFor([] { return false; }, 1000);
         checks["toolCaptured"] = toolDock && toolDock->grab().save(run.filePath("ui-tool.png"));
+        // UI-4b: the tool after a run (its latest run's results), and the toolbox's History.
+        clickPart(toolPanel("py.weir-model-scripts.summary"), "run");
+        checks["toolRan"] = waitFor(
+            [] { return historyStatus("py.weir-model-scripts.summary") == "Completed"; }, 60000);
+        waitFor([] { return false; }, 1000);
+        checks["toolRunCaptured"] =
+            toolDock && toolDock->grab().save(run.filePath("ui-tool-run.png"));
+        QWidget *historyDock = history();
+        for (auto *parent = historyDock; parent; parent = parent->parentWidget())
+            if (auto *tabs = qobject_cast<QTabWidget *>(parent))
+                for (int i = 0; i < tabs->count(); ++i)
+                    if (tabs->widget(i) == historyDock ||
+                        tabs->widget(i)->isAncestorOf(historyDock))
+                        tabs->setCurrentIndex(i);
+        floatPanelDock(historyDock, 420, 640);
+        while (historyDock && !qobject_cast<QDockWidget *>(historyDock))
+            historyDock = historyDock->parentWidget();
+        waitFor([] { return false; }, 1000);
+        checks["historyCaptured"] =
+            historyDock && historyDock->grab().save(run.filePath("ui-history.png"));
         mReport["checks"] = checks;
         finish(allTrue(checks));
     }
@@ -4398,16 +4443,8 @@ private:
         mReport["checks"] = checks;
         finish(allTrue(checks));
     }
-    /** @brief The number of History entries of toolId. */
-    static int historyCount(const QString &toolId)
-    {
-        int count = 0;
-        auto *panel = history();
-        auto *selector = panel ? panel->findChild<QComboBox *>("toolRunSelector") : nullptr;
-        for (int i = 0; selector && i < selector->count(); ++i)
-            count += selector->itemText(i).contains(" · " + toolId + " · ") ? 1 : 0;
-        return count;
-    }
+    /** @brief The number of History cards of toolId. */
+    static int historyCount(const QString &toolId) { return int(historyCards(toolId).size()); }
     /** @brief UI-2.1 (W2): the Workspace dock's files; see `workspace-files` above. */
     void driveWorkspaceFiles()
     {
