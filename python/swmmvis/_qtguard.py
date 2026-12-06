@@ -42,7 +42,6 @@ class QtGuard:
                     raise ImportError(f"{fullname} at {origin.parent} cannot be used inside "
                                       "SWMMVis: SWMMVis runs on its own Qt; use the PySide6 it "
                                       "ships.", name=fullname)
-        return None
 
 
 def install():

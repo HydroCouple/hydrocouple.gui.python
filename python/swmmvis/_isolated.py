@@ -42,7 +42,8 @@ def main(folder):
             _imports.run(script, workspace)
     except SystemExit:
         raise
-    except BaseException as error:
+    # Every other failure, KeyboardInterrupt included, is reported as the run's error.
+    except BaseException as error:  # noqa: BLE001
         text = f"{error}\n" if isinstance(error, ToolInputError) else format_error(error, script)
         sys.stderr.write(text)
         sys.stderr.flush()

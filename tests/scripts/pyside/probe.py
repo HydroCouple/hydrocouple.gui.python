@@ -58,7 +58,7 @@ try:
     action.triggered.connect(on_triggered)
     dock.addAction(action)
     builtins._pyside_probe = (dock, label, action, on_triggered)  # alive after the script ends
-except BaseException:
+except BaseException:  # noqa: BLE001 (the probe records any failure for the test to read)
     results["imported"] = results.get("imported", False)
     results["error"] = traceback.format_exc()
 try:

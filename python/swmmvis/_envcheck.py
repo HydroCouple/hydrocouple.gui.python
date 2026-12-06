@@ -61,7 +61,7 @@ def main():
     tag = None
     spec = importlib.util.find_spec("openswmm")
     if spec and spec.submodule_search_locations:
-        marker = Path(list(spec.submodule_search_locations)[0]) / "_external_engine.py"
+        marker = Path(next(iter(spec.submodule_search_locations))) / "_external_engine.py"
         if marker.is_file():
             match = re.search(r"ENGINE_ABI_TAG\s*=\s*['\"]([^'\"]+)['\"]",
                               marker.read_text(encoding="utf-8"))

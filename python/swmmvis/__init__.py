@@ -18,6 +18,6 @@ from ._tools import tool
 
 app = App()
 
-__all__ = ["app", "App", "Artifacts", "current_run", "GuiThreadError", "HostError", "Instance",
-           "params", "participants", "Plots", "ReadOnlyError", "Run", "RunContext", "Selection",
-           "Snapshot", "SwmmvisError", "tool"]
+__all__ = ["App", "Artifacts", "GuiThreadError", "HostError", "Instance", "Plots",
+           "ReadOnlyError", "Run", "RunContext", "Selection", "Snapshot", "SwmmvisError", "app",
+           "current_run", "params", "participants", "tool"]

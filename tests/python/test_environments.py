@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from dummy_wheels import make_wheel  # noqa: E402
+from dummy_wheels import make_wheel
 
 ARGS = None
 BASE = Path(sys.base_prefix)
@@ -62,7 +62,7 @@ class EnvironmentToolTest(unittest.TestCase):
 
     def run_logged(self, command, env=None, input=None, cwd=None):
         result = subprocess.run([str(c) for c in command], capture_output=True, text=True,
-                                env=env, timeout=300, input=input, cwd=cwd)
+                                env=env, timeout=300, input=input, cwd=cwd, check=False)
         with open(self.log, "a", encoding="utf-8") as log:
             log.write(f"$ {' '.join(str(c) for c in command)}\nexit {result.returncode}\n"
                       f"{result.stdout}{result.stderr}\n")
@@ -249,7 +249,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", required=True)
     ARGS, rest = parser.parse_known_args()
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     ARGS.run = str(Path(ARGS.evidence) / "runs" / stamp)
     Path(ARGS.run).mkdir(parents=True)
     with open(Path(ARGS.run) / "unittest.log", "w", encoding="utf-8") as log:

@@ -140,7 +140,7 @@ class ImportsTest(unittest.TestCase):
         folder = self.root / ".swmmvis" / "runs" / "one"
         folder.mkdir(parents=True)
         self.assertIsNone(_imports.recorded_workspace(folder))
-        (folder / "run.json").write_text('{"workspace": "%s"}' % self.root.as_posix(),
+        (folder / "run.json").write_text(f'{{"workspace": "{self.root.as_posix()}"}}',
                                          encoding="utf-8")
         self.assertEqual(_imports.recorded_workspace(folder), self.root)
         (folder / "run.json").write_text('{"workspace": ""}', encoding="utf-8")

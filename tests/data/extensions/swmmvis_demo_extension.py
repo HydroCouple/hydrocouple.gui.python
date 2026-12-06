@@ -6,7 +6,6 @@ A ribbon tab with a "Say hello" action, a dock whose label lists the active mode
 a preferences page.
 """
 from PySide6 import QtWidgets
-
 from swmmvis import ui
 
 
