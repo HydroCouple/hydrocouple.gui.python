@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+type: software
+title: "SWMMVis Automation"
+message: "If you use SWMMVis Automation, developed by HydroCouple, please cite the version you used as below."
+abstract: "SWMMVis Automation, developed by HydroCouple, is a SWMMVis plugin that embeds Python for scripting, tools and coupled runs."
+authors:
+  - family-names: "Buahin"
+    given-names: "Caleb"
+    orcid: "https://orcid.org/0000-0002-9859-2264"
+  - name: "HydroCouple Developers"
+version: "0.1.0"
+license: GPL-3.0-or-later
+repository-code: "https://github.com/HydroCouple/hydrocouple.gui.python"
+keywords:
+  - "hydrology"
+  - "stormwater"
+  - "SWMM"
+  - "Python"
+  - "automation"
