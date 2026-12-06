@@ -8,6 +8,10 @@
  * starts once per session, so after it has started, choosing another default sets
  * restartRequired and emits restartNeeded(). Statuses come from EnvironmentController; until an
  * environment is checked its status is "Not checked".
+ *
+ * The table's columns are Name, Status, Reason and Folder. Row 0's name is `base`, its status
+ * Ready and its reason "Shipped with SWMMVis, read-only"; the environment Python runs in has
+ * "(active)" after its name.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -39,7 +43,7 @@ class EnvironmentModel final : public QAbstractTableModel
     Q_PROPERTY(QString restartReason READ restartReason NOTIFY changed)
 public:
     /** @brief Table columns. */
-    enum Column { Name, Status, Location, Reason, ColumnCount };
+    enum Column { Name, Status, Reason, Folder, ColumnCount };
     /** @brief Create the model from the plugin settings.
      * @param[in] settings Borrowed plugin settings, valid for the model's life.
      * @param[in] pythonHome The base's Python home (RuntimeLayout::pythonHome).
@@ -71,7 +75,7 @@ public:
     Q_INVOKABLE QStringList names() const;
     /** @brief An environment's folder; the base's Python home for `base`; empty if unknown. */
     Q_INVOKABLE QString path(const QString &name) const;
-    /** @brief Ready, Needs sync, Incompatible, Broken, Not checked; Built-in for the base. */
+    /** @brief Ready, Needs sync, Incompatible, Broken, Not checked; Ready for the base. */
     Q_INVOKABLE QString status(const QString &name) const;
     /** @brief Why the status is not Ready. */
     Q_INVOKABLE QStringList reasons(const QString &name) const;

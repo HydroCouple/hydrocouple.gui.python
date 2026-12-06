@@ -57,7 +57,11 @@
  *   required value; a run whose History entry has a value, a file and the returned value, and
  *   whose record has the tool's parameters; a slow run canceled from History within 1 s, keeping
  *   the file it published first; an isolated run; a refused validation; a raising tool located in
- *   Output; a layer result added to the project; Edit Source opens the file at the tool.
+ *   Output; a layer result added to the project; Edit Source opens the file at the tool. The
+ *   panel is laid out as the mockup's (UI-3): the tool's description as its help line, each
+ *   label above its field and the field's help below it, then "Run isolated (separate process)"
+ *   (checked when the tool asks to be isolated) and the buttons right after the form; a job tool
+ *   run with that box checked runs isolated.
  * - `tools-compose` (launch 1 of 2): waits for the model; before Python starts, an environment
  *   `toolenv` with a test package advertising a `swmmvis.tools` entry point is made the default,
  *   and the package's tool appears in the toolbox; with run_tools.py in the trusted project
@@ -132,8 +136,9 @@
  *   channel tabs (REPL first, "Problems (1)" after a save finds one problem), the editor's
  *   status line.
  * - `ui-capture`: images of the Automation UI for design review (`<run>/ui-main.png`,
- *   `<run>/ui-preferences.png`) with the plugin's docks shown, a script open and the Automation
- *   tab chosen; the report lists the docks, tab bars and Preferences pages it found.
+ *   `<run>/ui-preferences.png`, and `<run>/ui-tool.png`, the Peak summary tool's dock) with the
+ *   plugin's docks shown, a script open and the Automation tab chosen; the report lists the
+ *   docks, tab bars and Preferences pages it found.
  * - `hold`: restores `<run>/settings-for-reopen.ini` before the plugin loads and does nothing
  *   else, so a person can try the application with the settings a scenario left (demos).
  * Only the installed SDK and Qt are used.
@@ -177,10 +182,13 @@
 #include <QDockWidget>
 #include <QTabBar>
 #include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QGroupBox>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QDialog>
 #include <QFileSystemModel>
+#include <QHeaderView>
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QGuiApplication>
@@ -188,6 +196,7 @@
 #include <QSortFilterProxyModel>
 #include <QUrl>
 #include <QLabel>
+#include <QTableView>
 #include <QTreeView>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
@@ -1296,6 +1305,70 @@ private:
                 rows.append(cells);
             }
             page["rows"] = rows;
+            // The layout of the mockup's Preferences ▸ Python (UI-3, A7). The page is shown first,
+            // as a hidden page of the dialog has no layout yet.
+            for (auto *list :
+                 dialog ? dialog->findChildren<QListWidget *>() : QList<QListWidget *>{})
+                for (int row = 0; row < list->count(); ++row)
+                    if (list->item(row)->text().endsWith("Python"))
+                        list->setCurrentRow(row);
+            for (auto *tree :
+                 dialog ? dialog->findChildren<QTreeWidget *>() : QList<QTreeWidget *>{})
+                for (QTreeWidgetItemIterator it(tree); *it; ++it)
+                    if ((*it)->text(0).endsWith("Python"))
+                        tree->setCurrentItem(*it);
+            if (dialog)
+                dialog->resize(880, 700); // the mockup's size
+            QCoreApplication::processEvents();
+            auto *pythonPage = table ? table->parentWidget() : nullptr;
+            page["pageShown"] = pythonPage && pythonPage->isVisible();
+            QJsonArray headers;
+            for (int column = 0; table && column < table->model()->columnCount(); ++column)
+                headers.append(table->model()->headerData(column, Qt::Horizontal).toString());
+            page["headers"] = headers;
+            const auto part = [dialog](const QString &suffix) {
+                return dialog ? dialog->findChild<QWidget *>("ext." + pluginId + ".preferences." +
+                                                             suffix)
+                              : nullptr;
+            };
+            auto *heading = qobject_cast<QLabel *>(part("heading"));
+            page["heading"] = heading ? heading->text() : QString();
+            QList<QAbstractButton *> buttons;
+            for (const auto *suffix : {"create", "clone", "check", "repair", "remove", "packages"})
+                if (auto *button = qobject_cast<QAbstractButton *>(part(suffix)))
+                    buttons.append(button);
+            std::sort(buttons.begin(), buttons.end(),
+                      [](auto *a, auto *b) { return a->x() < b->x(); });
+            QJsonArray buttonTexts;
+            for (auto *button : buttons)
+                buttonTexts.append(button->text());
+            page["buttons"] = buttonTexts;
+            if (buttons.size() == 6) {
+                const int gap = buttons[3]->x() - buttons[2]->geometry().right();
+                page["packagesApart"] = buttons[5]->x() - buttons[4]->geometry().right() > gap;
+            }
+            auto *choice = qobject_cast<QComboBox *>(part("default"));
+            page["startChoices"] = QJsonArray{choice && choice->count() ? choice->itemText(0) : ""};
+            QString startLabel;
+            for (auto *label : dialog ? dialog->findChildren<QLabel *>() : QList<QLabel *>{})
+                if (choice && label->buddy() == choice)
+                    startLabel = label->text();
+            page["startLabel"] = startLabel;
+            auto *applied = qobject_cast<QLabel *>(part("default.note"));
+            page["appliedNote"] = applied ? applied->text() : QString();
+            auto *restart = part("restart");
+            page["restartNoteShown"] = restart && pythonPage && restart->isVisibleTo(pythonPage);
+            auto *editor = qobject_cast<QGroupBox *>(part("editor"));
+            auto *format = qobject_cast<QCheckBox *>(part("format-on-save"));
+            auto *lint = qobject_cast<QCheckBox *>(part("lint-on-save"));
+            page["editorGroup"] = editor ? editor->title() : QString();
+            page["editorChecks"] =
+                QJsonArray{format ? format->text() : "", lint ? lint->text() : ""};
+            page["editorChecksInGroup"] = editor && format && lint &&
+                                          editor->isAncestorOf(format) &&
+                                          editor->isAncestorOf(lint);
+            auto *packagesNote = qobject_cast<QLabel *>(part("packages.note"));
+            page["packagesNote"] = packagesNote ? packagesNote->text() : QString();
             if (auto *box = qobject_cast<QDialog *>(dialog))
                 box->reject();
         });
@@ -1316,6 +1389,42 @@ private:
         checks["preferencesPageShowsTheModel"] = page["showsAlphaReady"].toBool() &&
                                                  page["showsBetaIncompatible"].toBool() &&
                                                  page["showsBase"].toBool();
+        // The mockup's layout: columns, the base row, "(active)", buttons, notes, Editor group.
+        const auto active = model->property("activeEnvironment").toString();
+        QJsonObject layout;
+        layout["headers"] =
+            page["headers"].toArray() == QJsonArray{"Name", "Status", "Reason", "Folder"};
+        const auto baseRow = rows.isEmpty() ? QJsonArray{} : rows.first().toArray();
+        layout["baseRow"] = baseRow.size() == 4 && baseRow[0].toString().startsWith("base") &&
+                            baseRow[1].toString() == "Ready" &&
+                            baseRow[2].toString() == "Shipped with SWMMVis, read-only";
+        layout["activeMarked"] = !active.isEmpty() && !rowText(active).isEmpty() &&
+                                 rowText(active).first().toString() == active + " (active)";
+        layout["onlyActiveMarked"] = [&rows] {
+            int marked = 0;
+            for (const auto &row : rows)
+                marked += row.toArray().first().toString().endsWith("(active)") ? 1 : 0;
+            return marked == 1;
+        }();
+        layout["pageShown"] = page["pageShown"].toBool();
+        layout["heading"] = page["heading"].toString() == "Python environments";
+        layout["buttons"] =
+            page["buttons"].toArray() ==
+            QJsonArray{"Create…", "Clone…", "Check", "Repair", "Remove…", "Packages"};
+        layout["packagesApart"] = page["packagesApart"].toBool();
+        layout["startLabel"] = page["startLabel"].toString() == "Start Python in";
+        layout["baseChoice"] = page["startChoices"].toArray().first().toString() == "base";
+        layout["appliedNote"] = page["appliedNote"].toString() == "Applied by OK or Apply.";
+        layout["restartNoteWhenStarted"] = page["restartNoteShown"].toBool() == !active.isEmpty();
+        layout["editorGroup"] =
+            page["editorGroup"].toString() == "Editor" &&
+            page["editorChecks"].toArray() == QJsonArray{"Format on save", "Lint on save"} &&
+            page["editorChecksInGroup"].toBool();
+        layout["packagesNote"] = page["packagesNote"].toString().startsWith(
+            "Package operations run pip in the selected environment.");
+        page["layout"] = layout;
+        mReport["preferencesPage"] = page;
+        checks["preferencesPageMatchesTheMockup"] = allTrue(layout);
 
         // Remove beta: folder and registry entry go.
         call(controller, "remove", "beta");
@@ -2561,6 +2670,21 @@ private:
             10000);
         return panel;
     }
+    /** @brief Float the dock that holds panel at width x height, so that the panel has a size
+     * of its own whatever the docks around it leave; false when panel is in no dock. */
+    static bool floatPanelDock(QWidget *panel, int width, int height)
+    {
+        QWidget *dock = panel;
+        while (dock && !qobject_cast<QDockWidget *>(dock))
+            dock = dock->parentWidget();
+        if (auto *floating = qobject_cast<QDockWidget *>(dock)) {
+            floating->setFloating(true);
+            floating->resize(width, height);
+            floating->show();
+            return true;
+        }
+        return false;
+    }
     template <typename T> static T *toolPart(QWidget *panel, const QString &name)
     {
         return panel ? panel->findChild<T *>("ext." + pluginId + ".tool." + name) : nullptr;
@@ -2634,6 +2758,42 @@ private:
                                  threshold->maximum() == 10.0;
             every["thresholdLabel"] = fieldLabel(panel, threshold) == "Threshold";
         }
+        // The mockup's layout (UI-3, A9): help line, labels above fields, help below them.
+        QJsonObject layout;
+        auto *description = toolPart<QLabel>(panel, "description");
+        layout["helpLine"] = description && description->text() ==
+                                                "One field of each type; it records the values "
+                                                "it gets.";
+        const auto top = [panel](QWidget *widget) { return widget->mapTo(panel, QPoint()).y(); };
+        auto *threshold = toolPart<QWidget>(panel, "param.threshold");
+        // Measured in a floating dock of its own size; laid out at the next turn of the loop.
+        layout["floated"] = floatPanelDock(panel, 420, 1400);
+        layout["laidOut"] = waitFor([&] { return threshold && top(threshold) > 0; }, 5000);
+        every["thresholdTop"] = threshold ? top(threshold) : -1;
+        every["panelSize"] = panel ? QString("%1 x %2, visible %3")
+                                         .arg(panel->width())
+                                         .arg(panel->height())
+                                         .arg(panel->isVisible())
+                                   : QString();
+        auto *thresholdHelp = toolPart<QLabel>(panel, "param.threshold.help");
+        QLabel *thresholdCaption = nullptr;
+        for (auto *label : panel ? panel->findChildren<QLabel *>() : QList<QLabel *>{})
+            if (threshold && label->buddy() == threshold)
+                thresholdCaption = label;
+        layout["fieldHelp"] = thresholdHelp && thresholdHelp->text() == "Flows above it count.";
+        layout["labelAboveField"] =
+            thresholdCaption && threshold &&
+            top(thresholdCaption) + thresholdCaption->height() <= top(threshold);
+        layout["helpBelowField"] = thresholdHelp && threshold &&
+                                   top(thresholdHelp) >= top(threshold) + threshold->height();
+        auto *nodesHelp = toolPart<QLabel>(panel, "param.nodes.help");
+        layout["selectionHelp"] =
+            nodesHelp && nodesHelp->text() == "Filled from the map selection.";
+        auto *isolated = toolPart<QCheckBox>(panel, "isolated");
+        layout["isolatedBox"] = isolated && isolated->text() == "Run isolated (separate process)" &&
+                                !isolated->isChecked();
+        every["layout"] = layout;
+        checks["panelMatchesTheMockup"] = allTrue(layout);
         if (auto *count = toolPart<QSpinBox>(panel, "param.count"))
             every["count"] = count->value() == 3 && count->minimum() == 1;
         if (auto *flag = toolPart<QCheckBox>(panel, "param.flag"))
@@ -2732,6 +2892,8 @@ private:
         QJsonObject others;
         openToolRow("Isolated double");
         panel = toolPanel(base + "isolated-double");
+        auto *asksIsolated = toolPart<QCheckBox>(panel, "isolated");
+        others["isolatedBoxFollowsTheTool"] = asksIsolated && asksIsolated->isChecked();
         clickPart(panel, "run");
         others["isolatedCompleted"] = waitFor(
             [&] { return historyStatus(base + "isolated-double") == "Completed" && idle(); },
@@ -2779,6 +2941,40 @@ private:
         others["layerInProject"] = added;
         mReport["others"] = others;
         checks["isolatedValidateFailureLayer"] = allTrue(others);
+
+        // Run isolated, chosen in the panel: a job tool runs in a child process. In a floating
+        // dock of 420 x 640, the buttons follow the form rather than the dock's foot.
+        QJsonObject chosen;
+        openToolRow("Peak summary");
+        panel = toolPanel(base + "summary");
+        floatPanelDock(panel, 420, 640);
+        waitFor([] { return false; }, 500);
+        auto *runButton = toolPart<QPushButton>(panel, "run");
+        chosen["runY"] = runButton ? runButton->mapTo(panel, QPoint()).y() : -1;
+        chosen["panelHeight"] = panel ? panel->height() : 0;
+        chosen["buttonsFollowTheForm"] =
+            runButton && panel && panel->height() >= 400 &&
+            runButton->mapTo(panel, QPoint()).y() < panel->height() / 2;
+        auto *choose = toolPart<QCheckBox>(panel, "isolated");
+        chosen["boxOffForAJob"] = choose && !choose->isChecked();
+        if (choose)
+            choose->setChecked(true);
+        chosen["runClicked"] = clickPart(panel, "run");
+        chosen["completed"] = waitFor(
+            [&] {
+                return historyStatus(base + "summary") == "Completed" && idle() &&
+                       lastRecord()["mode"].toString() == "isolated";
+            },
+            120000);
+        entry = historyRecord(base + "summary");
+        chosen["history"] = entry;
+        chosen["value"] =
+            sortedNames(entry["results"].toObject()["Nodes"].toString()) == QStringList{"J1", "J2"};
+        chosen["recordIsolated"] = lastRecord()["mode"].toString() == "isolated";
+        if (choose)
+            choose->setChecked(false);
+        mReport["chosenIsolated"] = chosen;
+        checks["runIsolatedChosenInThePanel"] = allTrue(chosen);
 
         // Edit Source opens the tool's file at its decorator.
         QJsonObject source;
@@ -3849,7 +4045,6 @@ private:
      * docks, a script open and the Automation tab chosen, and Preferences ▸ Python. */
     void driveUiCapture()
     {
-        trustProjectScripts();
         QJsonObject checks;
         const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
         const auto tests = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"));
@@ -3864,6 +4059,7 @@ private:
                           "run = inst.run(interactive=False)\nrun.wait()\n");
         QFile::copy(tests.filePath("tools/run_tools.py"),
                     run.filePath("scripts/tools/run_tools.py"));
+        trustProjectScripts(); // after the files are there, so that their tools are listed
         auto *main = mHost->ui()->mainWindow();
         auto *window = qobject_cast<QMainWindow *>(main);
         main->showNormal();
@@ -3917,6 +4113,16 @@ private:
             mReport["preferencesPages"] = pages;
             dialog->resize(880, 700);
             QCoreApplication::processEvents();
+            if (auto *table = dialog->findChild<QTableView *>("ext." + pluginId +
+                                                              ".preferences.environments")) {
+                QJsonArray sections;
+                for (int column = 0; column < table->model()->columnCount(); ++column)
+                    sections.append(table->horizontalHeader()->sectionSize(column));
+                mReport["preferencesTable"] =
+                    QJsonObject{{"viewport", table->viewport()->width()},
+                                {"headerLength", table->horizontalHeader()->length()},
+                                {"sections", sections}};
+            }
             captured = dialog->grab().save(run.filePath("ui-preferences.png"));
             dialog->reject();
         });
@@ -3926,6 +4132,18 @@ private:
         reader->stop();
         reader->deleteLater();
         checks["preferencesCaptured"] = captured;
+        // A tool's panel: Peak summary (run_tools.py) with J1 and J2 selected, in its dock.
+        if (auto *instance = mHost->activeInstance())
+            instance->select({{{"type", 1}, {"name", "J1"}}, {{"type", 1}, {"name", "J2"}}});
+        checks["toolListed"] =
+            waitFor([] { return !toolboxPath("Peak summary").isEmpty(); }, 30000);
+        openToolRow("Peak summary");
+        QWidget *toolDock = toolPanel("py.weir-model-scripts.summary");
+        floatPanelDock(toolDock, 420, 640);
+        while (toolDock && !qobject_cast<QDockWidget *>(toolDock))
+            toolDock = toolDock->parentWidget();
+        waitFor([] { return false; }, 1000);
+        checks["toolCaptured"] = toolDock && toolDock->grab().save(run.filePath("ui-tool.png"));
         mReport["checks"] = checks;
         finish(allTrue(checks));
     }

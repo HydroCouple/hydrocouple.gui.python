@@ -13,6 +13,7 @@
 #include "Participants.hpp"
 #include "PythonSession.hpp"
 #include "RunController.hpp"
+#include "StateColor.hpp"
 #include "WorkspaceModel.hpp"
 
 #include <sdk/ExtensionHost.hpp>
@@ -99,23 +100,14 @@ QLabel *heading(const QString &label)
     heading->setForegroundRole(QPalette::PlaceholderText);
     return heading;
 }
-enum class Tone { Good, Caution, Bad };
 /** @brief Color a state label for the theme: green, amber or red text; a chip also gets a light
  * tint of its color behind it. */
 void tint(QLabel *label, Tone tone, bool chip)
 {
     auto palette = label->palette();
-    const auto base = palette.color(QPalette::Base);
-    const bool dark = base.lightness() < palette.color(QPalette::Text).lightness();
-    const int hue = tone == Tone::Good ? 145 : tone == Tone::Caution ? 35 : 0;
-    const auto color = QColor::fromHsl(hue, 150, dark ? 175 : 70);
-    palette.setColor(QPalette::WindowText, color);
-    if (chip) {
-        const auto mix = [&](int a, int b) { return a + (b - a) * 15 / 100; };
-        palette.setColor(QPalette::Window,
-                         QColor(mix(base.red(), color.red()), mix(base.green(), color.green()),
-                                mix(base.blue(), color.blue())));
-    }
+    palette.setColor(QPalette::WindowText, stateColor(palette, tone));
+    if (chip)
+        palette.setColor(QPalette::Window, stateTint(palette, tone));
     label->setPalette(palette);
 }
 /** @brief Files the editor opens. */
@@ -529,11 +521,7 @@ void WorkspacePanel::showEnvironment()
     const bool registered = names.contains(used);
     const auto state = registered ? mEnvironments->status(used) : QString();
     mChip->setText(base ? text("Built in") : registered ? state : text("Not registered"));
-    tint(mChip,
-         base || state == "Ready"                          ? Tone::Good
-         : state == "Needs sync" || state == "Not checked" ? Tone::Caution
-                                                           : Tone::Bad,
-         true);
+    tint(mChip, base ? Tone::Good : statusTone(state), true);
     auto line = base         ? text("Environment: SWMMVis's own Python (built in).")
                 : registered ? text("Environment %1: %2.").arg(used, state)
                              : text("Environment %1: not registered here; isolated runs are "

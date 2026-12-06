@@ -12,7 +12,8 @@
 
 SWMMVis reads these annotations from the file's syntax tree without importing it, so their
 arguments must be literals (numbers, strings, lists, True, False, None). Every type also takes
-``label`` (the field's caption; the parameter's name by default) and ``help`` (its tooltip).
+``label`` (the field's caption; the parameter's name by default) and ``help`` (shown under the
+field and as its tooltip).
 
 When the tool runs, each type turns the panel's value into what the tool gets (``convert``).
 """

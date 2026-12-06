@@ -26,7 +26,7 @@ EnvironmentModel::EnvironmentModel(OpenSWMM::Sdk::ISettings *settings, QString p
                                    QObject *parent)
     : QAbstractTableModel(parent), mSettings(settings), mPythonHome(std::move(pythonHome))
 {
-    mEntries.append({base(), mPythonHome, QStringLiteral("Built-in"), {}});
+    mEntries.append({base(), mPythonHome, QStringLiteral("Ready"), {}});
     const auto registry = mSettings->value("environments").toMap();
     for (auto it = registry.cbegin(); it != registry.cend(); ++it)
         mEntries.append({it.key(), it.value().toString(), notChecked, {}});
@@ -118,26 +118,21 @@ QVariant EnvironmentModel::data(const QModelIndex &index, int role) const
         return {};
     const auto &entry = mEntries[index.row()];
     if (role == Qt::ToolTipRole)
-        return entry.reasons.isEmpty() ? QDir::toNativeSeparators(entry.folder)
-                                       : entry.reasons.join('\n');
+        return index.column() == Folder || entry.reasons.isEmpty()
+                   ? QDir::toNativeSeparators(entry.folder)
+                   : entry.reasons.join('\n');
     if (role != Qt::DisplayRole)
         return {};
     switch (index.column()) {
-    case Name: {
-        QStringList notes;
-        if (entry.name == mDefault)
-            notes << tr("default");
-        if (entry.name == mActive)
-            notes << tr("in use");
-        const auto name = index.row() == 0 ? tr("Base (SWMMVis's Python)") : entry.name;
-        return notes.isEmpty() ? name : tr("%1 (%2)").arg(name, notes.join(tr(", ")));
-    }
+    case Name:
+        return entry.name == mActive ? tr("%1 (active)").arg(entry.name) : entry.name;
     case Status:
         return entry.status;
-    case Location:
-        return QDir::toNativeSeparators(entry.folder);
     case Reason:
-        return entry.reasons.join(tr("; "));
+        return index.row() == 0 && entry.reasons.isEmpty() ? tr("Shipped with SWMMVis, read-only")
+                                                           : entry.reasons.join(tr("; "));
+    case Folder:
+        return QDir::toNativeSeparators(entry.folder);
     default:
         return {};
     }
@@ -149,13 +144,13 @@ QVariant EnvironmentModel::headerData(int section, Qt::Orientation orientation, 
         return {};
     switch (section) {
     case Name:
-        return tr("Environment");
+        return tr("Name");
     case Status:
         return tr("Status");
-    case Location:
-        return tr("Location");
     case Reason:
         return tr("Reason");
+    case Folder:
+        return tr("Folder");
     default:
         return {};
     }
@@ -194,7 +189,6 @@ bool EnvironmentModel::setDefaultEnvironment(const QString &name)
     if (name != mDefault) {
         mDefault = name;
         store();
-        emit dataChanged(index(0, Name), index(rowCount() - 1, Name));
         emit changed();
     }
     updateRestart(true);

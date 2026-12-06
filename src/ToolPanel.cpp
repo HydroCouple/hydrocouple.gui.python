@@ -29,7 +29,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QScrollArea>
 #include <QSpinBox>
 #include <QTimeZone>
 #include <QToolButton>
@@ -125,16 +124,21 @@ ToolPanel::ToolPanel(const QString &id, ToolCatalog *catalog, RunController *run
     setObjectName(prefix + ".tool.panel." + id);
     auto *layout = new QVBoxLayout(this);
     mDescription = new QLabel(this);
+    mDescription->setObjectName(name("description"));
     mDescription->setTextFormat(Qt::PlainText);
     mDescription->setWordWrap(true);
     layout->addWidget(mDescription);
-    auto *scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    mForm = new QWidget;
+    // The host's dock scrolls a long form.
+    mForm = new QWidget(this);
     mLayout = new QFormLayout(mForm);
-    scroll->setWidget(mForm);
-    layout->addWidget(scroll, 1);
+    mLayout->setContentsMargins(0, 0, 0, 0);
+    mLayout->setRowWrapPolicy(QFormLayout::WrapAllRows);
+    layout->addWidget(mForm);
+    mIsolated = new QCheckBox(tr("Run isolated (separate process)"), this);
+    mIsolated->setObjectName(name("isolated"));
+    mIsolated->setToolTip(tr("Run the tool in a child process with its environment's Python: it "
+                             "cannot block or end SWMMVis, and it works on a copy of the model"));
+    layout->addWidget(mIsolated);
     auto *buttons = new QHBoxLayout;
     mRun = new QPushButton(tr("Run"), this);
     mRun->setObjectName(name("run"));
@@ -154,6 +158,7 @@ ToolPanel::ToolPanel(const QString &id, ToolCatalog *catalog, RunController *run
     mStatus->setWordWrap(true);
     mStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(mStatus);
+    layout->addStretch(1);
 
     connect(mRun, &QPushButton::clicked, this, &ToolPanel::run);
     connect(mCancel, &QPushButton::clicked, this, [this]() {
@@ -170,6 +175,14 @@ ToolPanel::ToolPanel(const QString &id, ToolCatalog *catalog, RunController *run
         const auto tool = mCatalog->tool(mId);
         mDescription->setText(tool["description"].toString());
         mDescription->setVisible(!mDescription->text().isEmpty());
+        // Coupling and participant configurations have their own mode; a tool's box starts as
+        // the tool asks and follows a change of what it asks.
+        const auto kind = tool["kind"].toString();
+        mIsolated->setVisible(kind != "coupling" && kind != "participant");
+        const bool asks = tool["isolated"].toBool();
+        if (mAsksIsolated != asks)
+            mIsolated->setChecked(asks);
+        mAsksIsolated = asks;
         mModel->setParameters(tool["parameters"].toList());
     };
     connect(catalog, &ToolCatalog::toolChanged, this, [this, load](const QString &changed) {
@@ -188,8 +201,21 @@ void ToolPanel::rebuild()
     for (const auto &item : mModel->parameters()) {
         const auto parameter = item.toMap();
         auto *widget = field(parameter);
-        widget->setToolTip(parameter["help"].toString());
+        auto help = parameter["help"].toString();
+        widget->setToolTip(help);
         mLayout->addRow(parameter["label"].toString(), widget);
+        if (parameter["type"].toString() == "Objects")
+            help = (help + ' ' + tr("Filled from the map selection.")).trimmed();
+        if (help.isEmpty())
+            continue;
+        auto *note = new QLabel(help);
+        note->setObjectName(name("param." + parameter["name"].toString() + ".help"));
+        note->setTextFormat(Qt::PlainText);
+        note->setWordWrap(true);
+        auto font = note->font();
+        font.setPointSizeF(font.pointSizeF() * 0.9);
+        note->setFont(font);
+        mLayout->addRow(note);
     }
 }
 
@@ -486,9 +512,11 @@ void ToolPanel::run()
             break;
         }
     QString why;
+    auto chosen = tool;
+    chosen["isolated"] = mIsolated->isChecked();
     const auto folder = tool["kind"] == "coupling"
                             ? mRuns->startCoupling(tool["configuration"].toMap(), &why)
-                            : mRuns->startTool(tool, mModel->values(), session, &why);
+                            : mRuns->startTool(chosen, mModel->values(), session, &why);
     mStatus->setText(folder.isEmpty()
                          ? why
                          : tr("Running. History in the Analysis Toolbox shows its progress and "
