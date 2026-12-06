@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Caleb Buahin. All rights reserved.
-"""Minimal pure-Python wheels for tests: a package with one ``__init__.py`` and its dist-info."""
+"""Minimal pure-Python wheels for tests: a package with one ``__init__.py`` and its dist-info.
+
+Also a command: ``python dummy_wheels.py <folder> <name> <version>`` prints the wheel's path.
+"""
 import base64
 import hashlib
 import zipfile
@@ -35,3 +38,9 @@ def make_wheel(folder, name, version, module=None):
         for path, text in files.items():
             archive.writestr(path, text)
     return wheel
+
+
+if __name__ == "__main__":
+    import sys
+
+    print(make_wheel(*sys.argv[1:4]))

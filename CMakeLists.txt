@@ -36,6 +36,9 @@ openswmmvis_add_extension(swmmvis_python
             src/HostApi.cpp src/HostApi.hpp src/RunController.cpp src/RunController.hpp
             src/ConsoleModel.cpp src/ConsoleModel.hpp src/ConsolePanel.cpp src/ConsolePanel.hpp
             src/Preflight.cpp src/Preflight.hpp src/RuntimeLayout.cpp src/RuntimeLayout.hpp
+            src/EnvironmentModel.cpp src/EnvironmentModel.hpp src/EnvironmentController.cpp
+            src/EnvironmentController.hpp src/EnvironmentPreferences.cpp
+            src/EnvironmentPreferences.hpp
             src/bridge/swmmvis_bridge.h)
 target_compile_features(swmmvis_python PRIVATE cxx_std_20)
 target_compile_definitions(swmmvis_python PRIVATE
@@ -143,5 +146,17 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_console_in_app PROPERTIES TIMEOUT 210)
+        add_test(NAME automation_environments_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2b/environments-in-app"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=environments -DTIMEOUT=600
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_environments_in_app PROPERTIES TIMEOUT 660)
     endif()
 endif()

@@ -65,6 +65,22 @@ PythonSession::PythonSession(RuntimeLayout layout, QString hostAbiTag,
 {
 }
 
+void PythonSession::setEnvironmentResolver(std::function<Environment()> resolver)
+{
+    mResolveEnvironment = std::move(resolver);
+}
+
+QString PythonSession::pythonExecutable() const
+{
+#if defined(_WIN32)
+    return mEnvironment.folder.isEmpty() ? mLayout.pythonHome + "/python.exe"
+                                         : mEnvironment.folder + "/Scripts/python.exe";
+#else
+    return mEnvironment.folder.isEmpty() ? mLayout.pythonHome + "/bin/python3"
+                                         : mEnvironment.folder + "/bin/python3";
+#endif
+}
+
 bool PythonSession::ensureStarted()
 {
     if (mState == QLatin1String("not-started") && !start())
@@ -180,9 +196,13 @@ bool PythonSession::start()
         return false;
     }
     const QByteArray home = mLayout.pythonHome.toUtf8();
+    // The interpreter is never finalized, so the environment chosen here stays for the session.
+    const auto chosen = mResolveEnvironment ? mResolveEnvironment() : Environment{};
+    const QByteArray environment = chosen.folder.toUtf8();
     const swmmvis_bridge_host host{
         SWMMVIS_BRIDGE_VERSION,  home.constData(),           this,
-        &PythonSession::receive, &PythonSession::handleCall, &PythonSession::runOnGui};
+        &PythonSession::receive, &PythonSession::handleCall, &PythonSession::runOnGui,
+        environment.constData()};
     char error[4096] = {};
     int startedNow = 0;
     if (startPython(&host, &startedNow, error, sizeof error) != 0) {
@@ -190,6 +210,7 @@ bool PythonSession::start()
         return false;
     }
     mStarts += startedNow;
+    mEnvironment = chosen;
     char tag[1024] = {};
     if (markerAbiTag(tag, sizeof tag, error, sizeof error) != 0) {
         disable(QString::fromUtf8(error));
@@ -216,8 +237,14 @@ bool PythonSession::start()
     }
     mState = QStringLiteral("running");
     emit changed();
+    const auto from = QDir::toNativeSeparators(mLayout.pythonHome);
     write("info", tr("Python started from %1. Preflight passed: %2")
-                      .arg(QDir::toNativeSeparators(mLayout.pythonHome), result.message));
+                      .arg(mEnvironment.folder.isEmpty()
+                               ? from
+                               : tr("%1 in the environment %2 (%3)")
+                                     .arg(from, mEnvironment.name,
+                                          QDir::toNativeSeparators(mEnvironment.folder)),
+                           result.message));
     return true;
 }
 

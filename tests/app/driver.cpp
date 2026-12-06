@@ -19,6 +19,12 @@
  *   and a failing line. It then runs AUTOMATION_TEST_SCRIPTS/console_run.py
  *   in each mode and checks that its print lands in the run's channel and stdout.log, and that its
  *   traceback reaches Output located at the failing line.
+ * - `environments`: waits for the model and drives the plugin's environment controller: creates
+ *   two environments in the run folder, installs a package into one, makes it the default before
+ *   Python starts and runs AUTOMATION_TEST_SCRIPTS/env_probe.py as a job in it; forces a protected
+ *   package into the other and checks that it is reported Incompatible; changes the default after
+ *   first use and checks the restart prompt; reads the Preferences page; removes one environment.
+ * Every scenario restores the plugin's settings group when it ends.
  * Only the installed SDK and Qt are used.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
@@ -43,7 +49,11 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QAbstractItemView>
+#include <QDialog>
 #include <QMdiArea>
+#include <QMessageBox>
+#include <QProcess>
 #include <QMdiSubWindow>
 #include <QCryptographicHash>
 #include <QPlainTextEdit>
@@ -111,7 +121,13 @@ public:
         mReport["imagesAtDriverLoad"] = images();
         const auto scenario = qEnvironmentVariable("AUTOMATION_TEST_SCENARIO", "first-use");
         mReport["scenario"] = scenario;
-        if (scenario == "section4" || scenario == "modes" || scenario == "console") {
+        // The host's settings are the user's: put the plugin's group back when the test ends.
+        QSettings settings;
+        settings.beginGroup("extensions/" + pluginId);
+        for (const auto &key : settings.allKeys())
+            mSettingsBefore.insert(key, settings.value(key));
+        if (scenario == "section4" || scenario == "modes" || scenario == "console" ||
+            scenario == "environments") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -227,6 +243,16 @@ private:
     }
     void finish(bool ok)
     {
+        QSettings settings;
+        settings.beginGroup("extensions/" + pluginId);
+        QJsonObject left;
+        for (const auto &key : settings.allKeys())
+            if (!mSettingsBefore.contains(key))
+                left[key] = QJsonValue::fromVariant(settings.value(key));
+        mReport["settingsLeftByTest"] = left;
+        settings.remove("");
+        for (auto it = mSettingsBefore.cbegin(); it != mSettingsBefore.cend(); ++it)
+            settings.setValue(it.key(), it.value());
         mReport["ok"] = ok;
         QFile file(qEnvironmentVariable("AUTOMATION_TEST_REPORT"));
         if (file.open(QIODevice::WriteOnly))
@@ -257,6 +283,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveModes);
             else if (mReport["scenario"] == "console")
                 QTimer::singleShot(500, this, &AutomationDriver::driveConsole);
+            else if (mReport["scenario"] == "environments")
+                QTimer::singleShot(500, this, &AutomationDriver::driveEnvironments);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -791,11 +819,237 @@ private:
         finish(ok);
     }
 
+    /** @brief Run a program; return its exit code (-1 if it did not run) and log it in report. */
+    int
+    runProgram(const QString &program, const QStringList &arguments, QJsonArray *log,
+               const QProcessEnvironment &environment = QProcessEnvironment::systemEnvironment())
+    {
+        QProcess process;
+        process.setProcessEnvironment(environment);
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        process.start(program, arguments);
+        const bool done = process.waitForFinished(120000);
+        const int code =
+            done && process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+        log->append(
+            QJsonObject{{"command", QJsonArray::fromStringList(QStringList{program} + arguments)},
+                        {"exit", code},
+                        {"output", QString::fromUtf8(process.readAll())}});
+        return code;
+    }
+    void driveEnvironments()
+    {
+        QJsonObject checks;
+        QJsonArray commands;
+        auto *action = findAction();
+        auto *root = action ? action->parent() : nullptr;
+        auto *runs = root ? root->findChild<QObject *>("ext." + pluginId + ".runs") : nullptr;
+        auto *console =
+            root ? root->findChild<QObject *>("ext." + pluginId + ".console.model") : nullptr;
+        auto *model =
+            root ? root->findChild<QObject *>("ext." + pluginId + ".environments") : nullptr;
+        auto *controller =
+            root ? root->findChild<QObject *>("ext." + pluginId + ".environments.controller")
+                 : nullptr;
+        checks["environmentsFound"] = runs && console && model && controller;
+        if (!checks["environmentsFound"].toBool()) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto call = [](QObject *object, const char *method, const QString &a = {},
+                             const QString &b = {}) {
+            bool ok = false;
+            if (b.isNull())
+                QMetaObject::invokeMethod(object, method, Qt::DirectConnection,
+                                          Q_RETURN_ARG(bool, ok), Q_ARG(QString, a));
+            else
+                QMetaObject::invokeMethod(object, method, Qt::DirectConnection,
+                                          Q_RETURN_ARG(bool, ok), Q_ARG(QString, a),
+                                          Q_ARG(QString, b));
+            return ok;
+        };
+        const auto text = [model](const char *method, const QString &name) {
+            QString value;
+            QMetaObject::invokeMethod(model, method, Qt::DirectConnection,
+                                      Q_RETURN_ARG(QString, value), Q_ARG(QString, name));
+            return value;
+        };
+        const auto reasons = [model](const QString &name) {
+            QStringList value;
+            QMetaObject::invokeMethod(model, "reasons", Qt::DirectConnection,
+                                      Q_RETURN_ARG(QStringList, value), Q_ARG(QString, name));
+            return value;
+        };
+        const auto lines = [console](const QString &channel) {
+            QStringList result;
+            QMetaObject::invokeMethod(console, "lines", Qt::DirectConnection,
+                                      Q_RETURN_ARG(QStringList, result), Q_ARG(QString, channel));
+            return result;
+        };
+        const auto idleController = [controller] { return !controller->property("busy").toBool(); };
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto scripts = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"));
+        const auto wheelMaker = QDir(scripts.filePath("../python")).filePath("dummy_wheels.py");
+        const auto python = [&run](const QString &name) {
+            return run.filePath("envs/" + name + "/bin/python3");
+        };
+
+        // Create: through the controller, in the run folder; Ready with a log and console lines.
+        QJsonObject create;
+        create["started"] = call(controller, "create", "alpha", run.filePath("envs/alpha"));
+        create["finished"] =
+            waitFor([&] { return idleController() && text("status", "alpha") == "Ready"; }, 120000);
+        create["status"] = text("status", "alpha");
+        create["channel"] = QJsonArray::fromStringList(lines("env:alpha"));
+        const auto logs =
+            QDir(run.filePath("envs/alpha/.swmmvis/logs")).entryList({"*-create.log"}, QDir::Files);
+        create["logs"] = QJsonArray::fromStringList(logs);
+        create["logged"] =
+            !logs.isEmpty() &&
+            readText(run.filePath("envs/alpha/.swmmvis/logs/" + logs.first())).contains("Created");
+        create["consoleShowsIt"] = lines("env:alpha").join('\n').contains("Created");
+        mReport["create"] = create;
+        checks["createdReadyLoggedAndShown"] = create["finished"].toBool() &&
+                                               create["logged"].toBool() &&
+                                               create["consoleShowsIt"].toBool();
+
+        // A package only alpha has, installed through the controller.
+        const auto wheels = run.filePath("wheels");
+        runProgram(python("alpha"), {"-I", "-B", wheelMaker, wheels, "demo_pkg", "1.0"}, &commands);
+        call(controller, "install", "alpha",
+             QDir(wheels).filePath("demo_pkg-1.0-py3-none-any.whl"));
+        const bool installed = waitFor(idleController, 120000);
+        checks["installedIntoAlpha"] =
+            installed && QFileInfo::exists(run.filePath(
+                             "envs/alpha/lib/python3.13/site-packages/demo_pkg/__init__.py"));
+
+        // Default before first use: no restart needed; then the first run starts in alpha.
+        call(model, "setDefaultEnvironment", "alpha");
+        checks["noRestartBeforeFirstUse"] = !model->property("restartRequired").toBool();
+        const auto scriptDir = QDir(run.filePath("scripts"));
+        QDir().mkpath(scriptDir.path());
+        const auto probe = scriptDir.filePath("env_probe.py");
+        QFile::copy(scripts.filePath("env_probe.py"), probe);
+        const auto folder = startRun(runs, probe, "job");
+        const bool probed = waitFor([runs] { return idle(runs); }, 120000);
+        const auto runRecord = readJson(folder + "/run.json");
+        const auto result = readJson(folder + "/outputs/env.json");
+        QJsonObject activation{{"finished", probed}, {"run", runRecord}, {"probe", result}};
+        activation["prefixIsAlpha"] = QFileInfo(result["prefix"].toString()).canonicalFilePath() ==
+                                      QFileInfo(run.filePath("envs/alpha")).canonicalFilePath();
+        activation["packageImported"] = result["demo_pkg"].toString() == "1.0";
+        activation["poolWorked"] = result["pool"] == QJsonArray{1, 2};
+        activation["recordNamesIt"] =
+            runRecord["environment"].toObject()["name"].toString() == "alpha";
+        activation["modelActive"] = model->property("activeEnvironment").toString() == "alpha";
+        mReport["activation"] = activation;
+        checks["firstUseStartsInTheDefault"] = allTrue(activation) && probed;
+
+        // Beta: Ready, then a protected package forced in -> Incompatible with the reason.
+        call(controller, "create", "beta", run.filePath("envs/beta"));
+        const bool betaReady =
+            waitFor([&] { return idleController() && text("status", "beta") == "Ready"; }, 120000);
+        runProgram(python("beta"), {"-I", "-B", wheelMaker, wheels, "numpy", "1.0"}, &commands);
+        auto bypass = QProcessEnvironment::systemEnvironment();
+        bypass.insert("PIP_CONFIG_FILE", "/dev/null");
+        runProgram(python("beta"),
+                   {"-I", "-B", "-m", "pip", "install", "--no-index", "--disable-pip-version-check",
+                    QDir(wheels).filePath("numpy-1.0-py3-none-any.whl")},
+                   &commands, bypass);
+        call(controller, "refresh", "beta");
+        const bool incompatible = waitFor(
+            [&] { return idleController() && text("status", "beta") == "Incompatible"; }, 60000);
+        mReport["betaReasons"] = QJsonArray::fromStringList(reasons("beta"));
+        checks["shadowedProtectedIsIncompatible"] =
+            betaReady && incompatible && reasons("beta").join('\n').contains("numpy 1.0");
+
+        // A new default after first use asks for a restart; going back clears it.
+        call(model, "setDefaultEnvironment", "beta");
+        QMessageBox *prompt = nullptr;
+        waitFor(
+            [&] {
+                for (auto *widget : QApplication::topLevelWidgets())
+                    if (auto *box = qobject_cast<QMessageBox *>(widget);
+                        box && box->isVisible() &&
+                        box->objectName() == "ext." + pluginId + ".restart")
+                        prompt = box;
+                return prompt != nullptr;
+            },
+            5000);
+        QJsonObject restart{{"required", model->property("restartRequired").toBool()},
+                            {"reason", model->property("restartReason").toString()},
+                            {"prompted", prompt != nullptr},
+                            {"promptText", prompt ? prompt->text() : QString()},
+                            {"outputSaysSo", output().contains("restart")}};
+        if (prompt)
+            prompt->close();
+        call(model, "setDefaultEnvironment", "alpha");
+        restart["clearedWhenBack"] = !model->property("restartRequired").toBool();
+        mReport["restart"] = restart;
+        checks["changeAfterFirstUseAsksForRestart"] = allTrue(restart);
+
+        // The Preferences page shows the same model: read it inside the dialog, then cancel.
+        QJsonObject page;
+        QTimer::singleShot(1000, this, [&page]() {
+            auto *dialog = QApplication::activeModalWidget();
+            page["dialog"] = dialog ? dialog->objectName() : QString();
+            auto *table = dialog ? dialog->findChild<QAbstractItemView *>(
+                                       "ext." + pluginId + ".preferences.environments")
+                                 : nullptr;
+            QJsonArray rows;
+            for (int row = 0; table && row < table->model()->rowCount(); ++row) {
+                QJsonArray cells;
+                for (int column = 0; column < table->model()->columnCount(); ++column)
+                    cells.append(table->model()->index(row, column).data().toString());
+                rows.append(cells);
+            }
+            page["rows"] = rows;
+            if (auto *box = qobject_cast<QDialog *>(dialog))
+                box->reject();
+        });
+        if (auto *settingsAction =
+                mHost->ui()->mainWindow()->findChild<QAction *>("actionSettings"))
+            settingsAction->trigger();
+        const auto rows = page["rows"].toArray();
+        const auto rowText = [&rows](const QString &name) {
+            for (const auto &row : rows)
+                if (row.toArray().first().toString().startsWith(name))
+                    return row.toArray();
+            return QJsonArray{};
+        };
+        page["showsAlphaReady"] = rowText("alpha").contains("Ready");
+        page["showsBetaIncompatible"] = rowText("beta").contains("Incompatible");
+        page["showsBase"] = rows.size() == 3;
+        mReport["preferencesPage"] = page;
+        checks["preferencesPageShowsTheModel"] = page["showsAlphaReady"].toBool() &&
+                                                 page["showsBetaIncompatible"].toBool() &&
+                                                 page["showsBase"].toBool();
+
+        // Remove beta: folder and registry entry go.
+        call(controller, "remove", "beta");
+        const bool removed = waitFor(idleController, 60000);
+        QStringList names;
+        QMetaObject::invokeMethod(model, "names", Qt::DirectConnection,
+                                  Q_RETURN_ARG(QStringList, names));
+        checks["removeDeletesFolderAndEntry"] =
+            removed && !QFileInfo::exists(run.filePath("envs/beta")) && !names.contains("beta");
+
+        mReport["commands"] = commands;
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
     ExtensionHost *mHost = nullptr;
     ISessionEvents *mSessions = nullptr;
     IActivityEvents *mActivity = nullptr;
     QElapsedTimer mWait;
     QJsonObject mReport;
+    QVariantMap mSettingsBefore; ///< The plugin's settings group when the driver loaded.
 };
 
 #include "driver.moc"

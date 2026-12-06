@@ -19,6 +19,8 @@
 #include <QObject>
 #include <QString>
 
+#include <functional>
+
 namespace OpenSWMM::Sdk
 {
 class IConsole;
@@ -48,7 +50,14 @@ class PythonSession final : public QObject
     Q_PROPERTY(int openMpImages READ openMpImages NOTIFY changed)
     /** @brief Interpreter starts made by this session: 0 or 1. */
     Q_PROPERTY(int starts READ starts NOTIFY changed)
+    /** @brief The environment Python runs in (`base` for the runtime itself), once running. */
+    Q_PROPERTY(QString environment READ environment NOTIFY changed)
 public:
+    /** @brief Where Python starts: the base runtime, or an environment made from it. */
+    struct Environment {
+        QString name = QStringLiteral("base"); ///< `base`, or the environment's name.
+        QString folder;                        ///< The environment's folder; empty for the base.
+    };
     /** @brief Create a session that has not started Python.
      * @param[in] layout Runtime paths beside the plugin.
      * @param[in] hostAbiTag ExtensionHost::manifest().engineAbiTag.
@@ -65,6 +74,16 @@ public:
     int engineImages() const { return mEngineImages; }
     int openMpImages() const { return mOpenMpImages; }
     int starts() const { return mStarts; }
+    QString environment() const { return mEnvironment.name; }
+    /** @brief The running environment's folder; empty for the base or before Python starts. */
+    QString environmentFolder() const { return mEnvironment.folder; }
+    /** @brief Choose the environment at the start of Python; asked once, by the first use.
+     * @param[in] resolver Returns the environment to start in. Without one Python starts in the
+     * base. */
+    void setEnvironmentResolver(std::function<Environment()> resolver);
+    /** @brief The interpreter for this session's child processes: the running environment's
+     * `python`, or the base's. */
+    QString pythonExecutable() const;
     /** @brief Start Python if it has not started, then have Python print
      * `openswmm.engine.abi_tag()` to Output. A disabled session prints why instead. */
     void printEngineAbiTag();
@@ -118,6 +137,8 @@ private:
     int mEngineImages = -1;
     int mOpenMpImages = -1;
     int mStarts = 0;
+    std::function<Environment()> mResolveEnvironment;
+    Environment mEnvironment;
     void *mRun = nullptr;           ///< swmmvis_bridge_run_fn once started.
     void *mDetach = nullptr;        ///< swmmvis_bridge_detach_fn once started.
     void *mThreadIdent = nullptr;   ///< swmmvis_bridge_thread_ident_fn once started.

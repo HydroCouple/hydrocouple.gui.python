@@ -2,7 +2,7 @@
  * @file swmmvis_bridge.cpp
  * @brief The embedded interpreter and the built-in `_swmmvis` module.
  * @details The interpreter runs isolated (no environment variables, no user site) from the bundled
- * runtime and installs no signal handlers. After it starts, the starting thread releases the GIL;
+ * runtime, or from a `venv` made from it, and installs no signal handlers. After it starts, the starting thread releases the GIL;
  * every later call takes it with PyGILState_Ensure, so calls may come from any thread. The
  * interpreter is never finalized. `_swmmvis` has three functions: `write(text)` appends text to the
  * plugin's Output; `call(method, arguments)` passes a JSON call to the plugin with the GIL released
@@ -203,21 +203,30 @@ int swmmvis_bridge_start(const swmmvis_bridge_host *host, int *startedNow, char 
         Gil gil;
         gHost = *host;
         gHost.python_home = nullptr;
+        gHost.environment = nullptr;
         return 0;
     }
     if (PyImport_AppendInittab("_swmmvis", &initModule) == -1)
         return fail("Cannot register the _swmmvis module", error, errorSize);
     const std::string home = host->python_home;
+    const std::string environment = host->environment ? host->environment : "";
 #if defined(_WIN32)
-    const std::string executable = home + "\\python.exe";
+    const std::string executable =
+        environment.empty() ? home + "\\python.exe" : environment + "\\Scripts\\python.exe";
 #else
-    const std::string executable = home + "/bin/python3";
+    const std::string executable =
+        environment.empty() ? home + "/bin/python3" : environment + "/bin/python3";
 #endif
     PyConfig config;
     PyConfig_InitIsolatedConfig(&config);
     // The runtime may be signed or read-only: never write bytecode into it (or beside scripts).
     config.write_bytecode = 0;
-    PyStatus status = PyConfig_SetBytesString(&config, &config.home, home.c_str());
+    PyStatus status = PyStatus_Ok();
+    // In an environment, CPython finds the base from pyvenv.cfg beside the executable, puts the
+    // environment's packages first and sets sys.executable to the environment's python, which
+    // multiprocessing then starts. A home would turn that detection off.
+    if (environment.empty())
+        status = PyConfig_SetBytesString(&config, &config.home, home.c_str());
     if (!PyStatus_Exception(status))
         status = PyConfig_SetBytesString(&config, &config.executable, executable.c_str());
     if (!PyStatus_Exception(status))
@@ -229,6 +238,7 @@ int swmmvis_bridge_start(const swmmvis_bridge_host *host, int *startedNow, char 
                     error, errorSize);
     gHost = *host;
     gHost.python_home = nullptr;
+    gHost.environment = nullptr;
     gStarted = true;
     if (startedNow)
         *startedNow = 1;

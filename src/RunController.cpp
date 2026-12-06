@@ -299,14 +299,19 @@ QJsonObject RunController::newRecord(const QString &script, const QString &mode)
             ? QString::fromLatin1(
                   QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex())
             : QString();
-    // Installed packages, as their dist-info folders name them.
+    // Installed packages, as their dist-info folders name them; an environment's own packages
+    // come before the base's, as on sys.path.
     QJsonObject packages;
-    const QDir site(mSession->layout().pythonHome + "/" SWMMVIS_SITE_RELATIVE);
-    for (const auto &info : site.entryList({"*.dist-info"}, QDir::Dirs)) {
-        const auto stem = info.chopped(QStringLiteral(".dist-info").size());
-        const auto dash = stem.indexOf('-');
-        if (dash > 0)
-            packages[stem.left(dash)] = stem.mid(dash + 1);
+    const auto environment = mSession->environmentFolder();
+    for (const auto &prefix : {mSession->layout().pythonHome, environment}) {
+        const QDir site(prefix + "/" SWMMVIS_SITE_RELATIVE);
+        for (const auto &info :
+             prefix.isEmpty() ? QStringList() : site.entryList({"*.dist-info"}, QDir::Dirs)) {
+            const auto stem = info.chopped(QStringLiteral(".dist-info").size());
+            const auto dash = stem.indexOf('-');
+            if (dash > 0)
+                packages[stem.left(dash)] = stem.mid(dash + 1);
+        }
     }
     const auto manifest = mHost->manifest();
     return {
@@ -315,6 +320,9 @@ QJsonObject RunController::newRecord(const QString &script, const QString &mode)
         {"status", "running"},
         {"started", now()},
         {"python", mSession->pythonVersion()},
+        {"environment", QJsonObject{{"name", mSession->environment()},
+                                    {"path", environment.isEmpty() ? mSession->layout().pythonHome
+                                                                   : environment}}},
         {"packages", packages},
         {"engineAbiTag", manifest.engineAbiTag},
         {"application", QJsonObject{{"guiVersion", manifest.guiVersion},
@@ -368,11 +376,7 @@ void RunController::startIsolated()
     auto *session = mSession;
     auto *console = mConsole;
     auto *output = mHost->console();
-#if defined(_WIN32)
-    const auto python = session->layout().pythonHome + "/python.exe";
-#else
-    const auto python = session->layout().pythonHome + "/bin/python3";
-#endif
+    const auto python = session->pythonExecutable();
     run->job = mHost->runJob(
         tr("Python (isolated): %1").arg(QFileInfo(run->script).fileName()),
         [run, console, output, python](IJobContext &context) {

@@ -5,8 +5,9 @@
  * interpreter if needed, checks that Python uses the application's own engine, and has Python
  * print `openswmm.engine.abi_tag()` to this plugin's Output. "Run Script" runs a Python file as a
  * job, "Run Interactive" on the GUI thread and "Run Isolated" in a child process; "Stop" stops a
- * job or isolated run. The "Python Console" dock shows each run's output and has a REPL. Loading
- * the plugin loads no Python.
+ * job or isolated run. The "Python Console" dock shows each run's output and has a REPL.
+ * Preferences ▸ Python manages environments made from the bundled Python; Python starts in the
+ * default one, or in the base when that cannot be used. Loading the plugin loads no Python.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -14,6 +15,9 @@
  */
 #include "ConsoleModel.hpp"
 #include "ConsolePanel.hpp"
+#include "EnvironmentController.hpp"
+#include "EnvironmentModel.hpp"
+#include "EnvironmentPreferences.hpp"
 #include "HostApi.hpp"
 #include "PythonSession.hpp"
 #include "RunController.hpp"
@@ -23,7 +27,9 @@
 #include <sdk/IGuiExtension.hpp>
 
 #include <QAction>
+#include <QApplication>
 #include <QFileDialog>
+#include <QMessageBox>
 #include <QPointer>
 
 #include <memory>
@@ -74,6 +80,43 @@ public:
             else if (method == "Console.prompt")
                 console->setMore(arguments["more"].toBool());
         });
+        auto *environments =
+            new EnvironmentModel(host->settings(), layout.pythonHome, host->lifetime());
+        environments->setObjectName("ext." + info().id + ".environments");
+        auto *environmentJobs =
+            new EnvironmentController(host, environments, console, host->lifetime());
+        environmentJobs->setObjectName("ext." + info().id + ".environments.controller");
+        mSession->setEnvironmentResolver([environments, host]() -> PythonSession::Environment {
+            const auto name = environments->defaultEnvironment();
+            QString why;
+            if (!environments->canStartIn(name, &why)) {
+                host->console()->append("warning",
+                                        tr("Python starts in SWMMVis's own Python: the default "
+                                           "environment %1 cannot be used: %2.")
+                                            .arg(name, why));
+                return {};
+            }
+            return {name, name == EnvironmentModel::base() ? QString() : environments->path(name)};
+        });
+        connect(mSession, &PythonSession::changed, environments,
+                [session = mSession.data(), environments]() {
+                    if (session->state() == "running")
+                        environments->setActiveEnvironment(session->environment());
+                });
+        const auto restartId = "ext." + info().id + ".restart";
+        connect(environments, &EnvironmentModel::restartNeeded, environments,
+                [host, restartId](const QString &reason) {
+                    host->console()->append("warning", reason);
+                    auto *parent = QApplication::activeModalWidget();
+                    auto *box = new QMessageBox(QMessageBox::Information, tr("Restart SWMMVis"),
+                                                reason, QMessageBox::Ok,
+                                                parent ? parent : host->ui()->mainWindow());
+                    box->setObjectName(restartId);
+                    box->setInformativeText(
+                        tr("Quit SWMMVis and open it again to use the new choice."));
+                    box->setAttribute(Qt::WA_DeleteOnClose);
+                    box->open();
+                });
         auto *runs = new RunController(host, mSession, api, console, host->lifetime());
         runs->setObjectName("ext." + info().id + ".runs");
         const auto runCommand = [host, runs](const QString &text, const QString &tip,
@@ -130,6 +173,13 @@ public:
                 *error = tr("The Python Console could not be registered.");
             return false;
         }
+        mPreferences = std::make_unique<EnvironmentPreferencesFactory>(
+            environments, environmentJobs, "ext." + info().id);
+        if (!host->ui()->registerPreferencesPage(mPreferences.get())) {
+            if (error)
+                *error = tr("Preferences ▸ Python could not be registered.");
+            return false;
+        }
         runs->recoverCrashedRun();
         const auto missing = layout.missing();
         if (!missing.isEmpty())
@@ -144,11 +194,12 @@ public:
         if (mSession)
             mSession->detach();
     }
-    QStringList contributions() const override { return {"ribbon", "dock"}; }
+    QStringList contributions() const override { return {"ribbon", "dock", "preferences"}; }
 
 private:
     QPointer<PythonSession> mSession;
     std::unique_ptr<ConsolePanelFactory> mConsoleFactory; ///< Borrowed by the host.
+    std::unique_ptr<EnvironmentPreferencesFactory> mPreferences; ///< Borrowed by the host.
 };
 
 #include "Extension.moc"

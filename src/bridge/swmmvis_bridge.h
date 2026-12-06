@@ -24,7 +24,7 @@ extern "C" {
 #endif
 
 /** @brief Version of swmmvis_bridge_host this header describes. */
-#define SWMMVIS_BRIDGE_VERSION 3
+#define SWMMVIS_BRIDGE_VERSION 4
 
 /** @brief Receiver of text written with `_swmmvis.write()`; called with the GIL held. */
 typedef void (*swmmvis_bridge_write_fn)(void *context, const char *utf8, size_t size);
@@ -58,6 +58,9 @@ typedef struct swmmvis_bridge_host {
     swmmvis_bridge_call_fn call;   /**< Handler of `_swmmvis.call()`; may be null. */
     swmmvis_bridge_run_on_gui_fn
         run_on_gui; /**< Handler of `_swmmvis.run_on_gui()`; may be null. */
+    /** UTF-8 folder of a `venv` made from python_home to start in; null or empty for the base.
+     * Read only by the call that starts the interpreter. */
+    const char *environment;
 } swmmvis_bridge_host;
 
 /** @brief Start the interpreter on first call, or replace the host callbacks on later calls.

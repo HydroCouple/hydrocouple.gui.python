@@ -4,15 +4,16 @@
  * @details One run at a time. Modes:
  * - `interactive`: on the GUI thread, in process; returns when the script ends.
  * - `job`: on an ExtensionHost::runJob() worker, in process; listed in Simulation Status.
- * - `isolated`: the runtime's own `python3` in a child process, watched by a runJob() worker; it
- *   gets a snapshot of the active model and reports progress as JSON lines.
+ * - `isolated`: the session's `python` (its environment's, or the runtime's) in a child process,
+ *   watched by a runJob() worker; it gets a snapshot of the active model and reports progress as
+ *   JSON lines.
  *
  * Each run prints to its own Python Console channel, named after its run folder, and to
  * `stdout.log`; a traceback also goes to Output, located at the script line it came from.
  *
  * Every run writes `<script folder>/.swmmvis/runs/<UTC time>-<script name>/` with `run.json`
- * (script and its SHA-256, mode, times, status, exit, Python and package versions, engine ABI
- * tag, application version, autosaves, snapshot), `stdout.log`, `outputs/` and, for isolated runs,
+ * (script and its SHA-256, mode, times, status, exit, Python, environment and package versions,
+ * engine ABI tag, application version, autosaves, snapshot), `stdout.log`, `outputs/` and, for isolated runs,
  * `snapshot/`. Before an interactive or job run, every project with an open model is autosaved.
  * While a run is active, `RUNNING` in its folder and the plugin setting `activeRun` mark it; if
  * the application ends without clearing them, the next start marks the run `crashed`.

@@ -1,0 +1,122 @@
+/**
+ * @file EnvironmentModel.hpp
+ * @brief The Python environments SWMMVis knows, their status, the default and the one in use.
+ * @details One model for every view of environments (Preferences ▸ Python now, the Workspace dock
+ * later). Row 0 is the base, SWMMVis's own Python, named `base`; the other rows are the
+ * environments in the plugin setting `environments` (name to folder). The plugin setting
+ * `defaultEnvironment` names the environment Python starts in; absent means the base. Python
+ * starts once per session, so after it has started, choosing another default sets
+ * restartRequired and emits restartNeeded(). Statuses come from EnvironmentController; until an
+ * environment is checked its status is "Not checked".
+ * @author Caleb Buahin <caleb.buahin@gmail.com>
+ * @date 2026
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license GPL-3.0-or-later
+ */
+#pragma once
+#include <QAbstractTableModel>
+#include <QString>
+#include <QStringList>
+
+namespace OpenSWMM::Sdk
+{
+class ISettings;
+}
+
+namespace SwmmvisAutomation
+{
+/** @brief Environments and their status; GUI thread. */
+class EnvironmentModel final : public QAbstractTableModel
+{
+    Q_OBJECT
+    /** @brief The environment Python starts in: `base` or a registered name. */
+    Q_PROPERTY(QString defaultEnvironment READ defaultEnvironment NOTIFY changed)
+    /** @brief The environment Python runs in; empty before Python starts. */
+    Q_PROPERTY(QString activeEnvironment READ activeEnvironment NOTIFY changed)
+    /** @brief True when the default differs from the environment Python already runs in. */
+    Q_PROPERTY(bool restartRequired READ restartRequired NOTIFY changed)
+    /** @brief Why a restart is required; empty otherwise. */
+    Q_PROPERTY(QString restartReason READ restartReason NOTIFY changed)
+public:
+    /** @brief Table columns. */
+    enum Column { Name, Status, Location, Reason, ColumnCount };
+    /** @brief Create the model from the plugin settings.
+     * @param[in] settings Borrowed plugin settings, valid for the model's life.
+     * @param[in] pythonHome The base's Python home (RuntimeLayout::pythonHome).
+     * @param[in] parent Owner. */
+    EnvironmentModel(OpenSWMM::Sdk::ISettings *settings, QString pythonHome,
+                     QObject *parent = nullptr);
+    /** @brief The base's reserved name. */
+    static QString base() { return QStringLiteral("base"); }
+    /** @brief The `python` inside an environment folder. */
+    static QString pythonIn(const QString &folder);
+    /** @brief The base's `python`. */
+    QString basePython() const;
+    /** @brief Whether name can name a new environment. @param[out] why The reason if not. */
+    bool isNewName(const QString &name, QString *why) const;
+    /** @brief Whether Python can start in a registered environment: its folder is an environment
+     * made from this base and has a `python`. A cheap check of files; it runs nothing.
+     * @param[out] why The reason if not. */
+    bool canStartIn(const QString &name, QString *why) const;
+
+    int rowCount(const QModelIndex &parent = {}) const override;
+    int columnCount(const QModelIndex &parent = {}) const override;
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    QVariant headerData(int section, Qt::Orientation orientation,
+                        int role = Qt::DisplayRole) const override;
+
+    /** @brief Registered environment names, without the base. */
+    Q_INVOKABLE QStringList names() const;
+    /** @brief An environment's folder; the base's Python home for `base`; empty if unknown. */
+    Q_INVOKABLE QString path(const QString &name) const;
+    /** @brief Ready, Needs sync, Incompatible, Broken, Not checked; Built-in for the base. */
+    Q_INVOKABLE QString status(const QString &name) const;
+    /** @brief Why the status is not Ready. */
+    Q_INVOKABLE QStringList reasons(const QString &name) const;
+    /** @brief Make name (`base` or registered) the environment Python starts in.
+     * @return False when name is neither. */
+    Q_INVOKABLE bool setDefaultEnvironment(const QString &name);
+    /** @brief Names with status "Not checked". */
+    QStringList unchecked() const;
+    /** @brief The name in a row: `base` in row 0. */
+    QString nameAt(int row) const;
+
+    QString defaultEnvironment() const { return mDefault; }
+    QString activeEnvironment() const { return mActive; }
+    bool restartRequired() const { return !mRestartReason.isEmpty(); }
+    QString restartReason() const { return mRestartReason; }
+
+    /** @brief Register a new environment. @return False if the name is taken. */
+    bool add(const QString &name, const QString &folder);
+    /** @brief Forget an environment; the default goes back to the base if it was the default. */
+    void remove(const QString &name);
+    /** @brief Record a checked status. */
+    void setStatus(const QString &name, const QString &status, const QStringList &reasons);
+    /** @brief Record the environment Python started in. */
+    void setActiveEnvironment(const QString &name);
+
+signals:
+    /** @brief A property changed. */
+    void changed();
+    /** @brief The default changed after Python started; reason says what to do. */
+    void restartNeeded(const QString &reason);
+
+private:
+    struct Entry {
+        QString name;
+        QString folder;
+        QString status;
+        QStringList reasons;
+    };
+    int rowOf(const QString &name) const;
+    void store() const;
+    void updateRestart(bool announce);
+
+    OpenSWMM::Sdk::ISettings *mSettings = nullptr;
+    QString mPythonHome;
+    QList<Entry> mEntries; ///< Row order; row 0 is the base.
+    QString mDefault;
+    QString mActive;
+    QString mRestartReason;
+};
+}

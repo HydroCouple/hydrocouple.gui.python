@@ -9,11 +9,12 @@ Python scripting for SWMMVis, as a plugin built against the installed SWMMVis GU
 ## What it does today
 
 The plugin adds an **Automation** ribbon tab with **Check Python**, **Run Script**, **Run
-Interactive**, **Run Isolated** and **Stop**, and a **Python Console** dock. Loading the plugin
-loads no Python. The first use of a command or of the console:
+Interactive**, **Run Isolated** and **Stop**, a **Python Console** dock and a **Python** page in
+Preferences for environments (see [Environments](#environments)). Loading the plugin loads no
+Python. The first use of a command or of the console:
 
 1. loads the bundled `libpython` and the bridge library beside the plugin;
-2. starts the interpreter, isolated from the user's environment;
+2. starts the interpreter, isolated from the user's environment, in the default environment;
 3. reads `ENGINE_ABI_TAG` from `openswmm/_external_engine.py` without importing `openswmm`;
    only if it equals the engine ABI tag in the application's manifest does it import
    `openswmm.engine`;
@@ -124,6 +125,27 @@ clones and removes environments and runs pip in them (`list`, `pip`, `sync`, `ex
   base, or its Python does not start), with the reasons. The check runs the environment's Python
   with `-S` and reads dist-info and the openswmm marker as text: no package code runs.
 
+In SWMMVis, **Preferences ▸ Python** lists the base and the environments with their status and
+reason. It makes, clones, checks, repairs and removes environments (removing deletes the folder,
+after a question) and installs, upgrades, uninstalls or lists packages. New environments go to
+`<application data>/python/envs/<name>` unless another empty folder is chosen. Each operation is a
+job that runs `_envtool` in the base interpreter; its output goes to the environment's Python
+Console channel (`env:<name>`) and, when it ends, to
+`<environment>/.swmmvis/logs/<UTC time>-<operation>.log`.
+One operation runs at a time. When SWMMVis works offline, pip gets `--offline`. pip reads the
+environment's own configuration: `PIP_CONFIG_FILE` is not passed on. Opening the page checks the
+environments not checked in this session.
+
+**Start Python in** on the same page (applied by OK or Apply) chooses the default environment.
+Python starts in it at first use: the embedded interpreter's executable is the environment's
+`python`, so `sys.prefix`, `sys.path` (the environment's packages first, then the base's) and
+`sys.executable` are the environment's, and `multiprocessing` starts the environment's `python`.
+Isolated runs use the same `python`, and `run.json` records `environment` (name and folder). If the
+default's folder is not an environment made from this base, Python starts in the base and Output
+says why. Python starts once per session: choosing another default after it has started shows a
+**Restart SWMMVis** message and an Output warning, and the change takes effect at the next start.
+The registry and the default are the plugin settings `environments` and `defaultEnvironment`.
+
 ## Base runtime
 
 `cmake/BaseRuntime.cmake` pins every download by URL and SHA-256:
@@ -166,6 +188,7 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_section4_in_app` | The real SWMMVis opens `tests/data/weir_model.inp`; the driver selects W1 and runs `tests/scripts/section4_example.py` as an interactive run. Checks the script's record (read, edit, snapshot run, run in Simulation Status, results, plot), the model's attributes and revisions after the edit, that the edit is one undo step and that undoing it restores the crest. |
 | `automation_modes_in_app` | The real SWMMVis runs the scripts in `tests/scripts/` through the run controller: an interactive run; a job that is refused the live engine, edits with `inst.apply` (one undo step) and reports progress; Stop of a busy job and of a busy isolated run within 1 s; an isolated run on the snapshot; an isolated run that aborts, leaving SWMMVis running and a complete run folder; a left-behind run marked crashed at start. Every run's record is checked. |
 | `automation_environments` | `swmmvis._envtool` on the base runtime, offline (`--no-index`, an unreachable proxy): a new environment is Ready and imports the base's openswmm; pip refuses another openswmm; numpy forced in with pip's configuration bypassed is Incompatible, as is an importable PyQt6; a moved base is Broken until repaired; clone, sync (Needs sync before), export, list, refusal to uninstall a protected package, remove only of environments; the base runtime is unchanged. |
+| `automation_environments_in_app` | The real SWMMVis with the plugin's environment model and controller: an environment made through the controller is Ready, with its output in its console channel and a `create` log; a wheel installs into it; before first use a new default asks for no restart; the first run, a job of `tests/scripts/env_probe.py`, runs in the environment (`sys.prefix`, a package only it has, a spawn pool of two workers) and `run.json` names it; a second environment with numpy forced in is Incompatible with the reason; a new default after first use shows the restart message, sets the restart flag and warns in Output, and going back clears it; Preferences ▸ Python shows the three rows with their status; remove deletes the folder and the entry. The plugin's settings are put back afterwards. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

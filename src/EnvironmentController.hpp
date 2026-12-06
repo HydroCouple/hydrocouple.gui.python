@@ -1,0 +1,89 @@
+/**
+ * @file EnvironmentController.hpp
+ * @brief Operations on Python environments: create, clone, packages, check, repair, remove.
+ * @details Each operation is an ExtensionHost job that runs the base interpreter,
+ * `python -I -B -u -m swmmvis._envtool ...`, in a child process, so it never touches the embedded
+ * interpreter. Its output goes to the Python Console channel `env:<name>` and, when it ends, to
+ * `<environment>/.swmmvis/logs/<UTC time>-<operation>.log` (not for remove, which deletes that
+ * folder). After every operation but remove, the tool's `status` check updates the
+ * EnvironmentModel. One operation runs at a time; another is refused while busy. When SWMMVis is
+ * offline, pip installs from SWMMVis's own wheels and the files given only. pip reads the
+ * environment's own configuration, which pins the protected packages: `PIP_CONFIG_FILE` is not
+ * passed on. A failed operation is reported in Output.
+ * @author Caleb Buahin <caleb.buahin@gmail.com>
+ * @date 2026
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license GPL-3.0-or-later
+ */
+#pragma once
+#include <QObject>
+#include <QString>
+#include <QStringList>
+
+namespace OpenSWMM::Sdk
+{
+class ExtensionHost;
+}
+
+namespace SwmmvisAutomation
+{
+class ConsoleModel;
+class EnvironmentModel;
+
+/** @brief Runs environment operations; GUI thread. */
+class EnvironmentController final : public QObject
+{
+    Q_OBJECT
+    /** @brief True while an operation runs. */
+    Q_PROPERTY(bool busy READ busy NOTIFY changed)
+public:
+    /** @brief Create the controller. @param[in] host Borrowed host. @param[in] model Environments.
+     * @param[in] console Channels for operation output. @param[in] parent Owner. */
+    EnvironmentController(OpenSWMM::Sdk::ExtensionHost *host, EnvironmentModel *model,
+                          ConsoleModel *console, QObject *parent = nullptr);
+    bool busy() const { return mBusy; }
+    /** @brief `<application data>/python/envs/<name>`. */
+    static QString defaultFolder(const QString &name);
+    /** @brief Make a new environment from the base and register it.
+     * @param[in] name New name. @param[in] folder Empty or missing folder; empty for the default.
+     * @return True when the operation started; otherwise Output says why. */
+    Q_INVOKABLE bool create(const QString &name, const QString &folder = {});
+    /** @brief Make a new environment with the packages of a registered one. */
+    Q_INVOKABLE bool clone(const QString &source, const QString &name, const QString &folder = {});
+    /** @brief `pip install` a requirement (`name`, `name==version`) or a wheel file. */
+    Q_INVOKABLE bool install(const QString &name, const QString &requirement);
+    /** @brief `pip install --upgrade` a package. */
+    Q_INVOKABLE bool upgrade(const QString &name, const QString &package);
+    /** @brief `pip uninstall` a package; the tool refuses a protected one. */
+    Q_INVOKABLE bool uninstall(const QString &name, const QString &package);
+    /** @brief List the environment's own packages in its console channel. */
+    Q_INVOKABLE bool listPackages(const QString &name);
+    /** @brief Check an environment's status. */
+    Q_INVOKABLE bool refresh(const QString &name);
+    /** @brief Make an environment use this base again and pin the protected packages again. */
+    Q_INVOKABLE bool repair(const QString &name);
+    /** @brief Delete a registered environment's folder and forget it. Refused for the
+     * environment Python runs in. Ask the user first: this deletes files. */
+    Q_INVOKABLE bool remove(const QString &name);
+    /** @brief Check, one after another, the environments not checked in this session. */
+    void refreshUnchecked();
+
+signals:
+    /** @brief A property changed. */
+    void changed();
+
+private:
+    bool known(const QString &name) const;
+    bool offline() const;
+    bool launch(const QString &name, const QString &folder, const QString &operation,
+                const QStringList &arguments);
+    void refuse(const QString &text) const;
+    void checkNext();
+
+    OpenSWMM::Sdk::ExtensionHost *mHost = nullptr;
+    EnvironmentModel *mModel = nullptr;
+    ConsoleModel *mConsole = nullptr;
+    bool mBusy = false;
+    QStringList mChecks; ///< Environments refreshUnchecked() has still to check.
+};
+}
