@@ -87,6 +87,60 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-plugins")
     set(SWMMVIS_APP "" CACHE FILEPATH "SWMMVis executable for the in-application tests")
     set(SWMMVIS_QT_PLATFORM_PLUGINS "" CACHE PATH "Qt platforms plugin folder for offscreen runs")
+    set(SWMMVIS_ENGINE_IMAGE "" CACHE FILEPATH
+        "Engine library for automation_read_guard; empty takes the one in SWMMVIS_APP's bundle")
+
+    # Tests that need the bundled Python runtime but not the application, so CI runs them too.
+    set(_evidence_2a "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2a")
+    set(_evidence_2t "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2t")
+    set(_evidence_2k "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2k")
+    set(_evidence_2d "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2d")
+    set(_evidence_w1 "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/ui-alignment/w1")
+    add_test(NAME automation_environments COMMAND
+        "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
+        "${PROJECT_SOURCE_DIR}/tests/python/test_environments.py"
+        --evidence "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2b/environments")
+    set_tests_properties(automation_environments PROPERTIES TIMEOUT 600)
+    # Package 2a: the engine image is SWMMVIS_ENGINE_IMAGE, or the application's own.
+    set(_engine_image "${SWMMVIS_ENGINE_IMAGE}")
+    if(NOT _engine_image AND SWMMVIS_APP)
+        get_filename_component(_app_contents "${SWMMVIS_APP}" DIRECTORY)
+        file(GLOB _engine_image "${_app_contents}/../Frameworks/libopenswmm.engine.*.dylib")
+    endif()
+    if(_engine_image)
+        list(GET _engine_image 0 _engine_image)
+        add_test(NAME automation_read_guard COMMAND
+            "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I
+            "${PROJECT_SOURCE_DIR}/tests/python/test_read_guard.py"
+            --engine "${_engine_image}"
+            --model "${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            --evidence "${_evidence_2a}/read-guard")
+    endif()
+    # Package 2t.
+    add_test(NAME automation_toolscan COMMAND
+        "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
+        "${PROJECT_SOURCE_DIR}/tests/python/test_toolscan.py"
+        --evidence "${_evidence_2t}/toolscan")
+    set_tests_properties(automation_toolscan PROPERTIES TIMEOUT 120)
+    # Package 2k.
+    add_test(NAME automation_coupling_templates COMMAND
+        "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
+        "${PROJECT_SOURCE_DIR}/tests/python/test_coupling_templates.py"
+        --evidence "${_evidence_2k}/templates")
+    set_tests_properties(automation_coupling_templates PROPERTIES TIMEOUT 120)
+    # Package 2d: PySide6 on SWMMVis's own Qt, and the refusal of foreign Qt bindings.
+    add_test(NAME automation_qtguard COMMAND
+        "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
+        "${PROJECT_SOURCE_DIR}/tests/python/test_qtguard.py"
+        --evidence "${_evidence_2d}/qtguard")
+    set_tests_properties(automation_qtguard PROPERTIES TIMEOUT 120)
+    # Workspace imports (W1): a run's import path, packages and fresh modules.
+    add_test(NAME automation_imports COMMAND
+        "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
+        "${PROJECT_SOURCE_DIR}/tests/python/test_imports.py"
+        --evidence "${_evidence_w1}/imports")
+    set_tests_properties(automation_imports PROPERTIES TIMEOUT 120)
+
     if(SWMMVIS_APP)
         add_test(NAME automation_first_use_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
@@ -98,24 +152,6 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_first_use_in_app PROPERTIES TIMEOUT 150)
 
-        # Package 2a. The application's own engine image, for tests outside the application.
-        get_filename_component(_app_contents "${SWMMVIS_APP}" DIRECTORY)
-        file(GLOB _engine_image "${_app_contents}/../Frameworks/libopenswmm.engine.*.dylib")
-        set(_evidence_2a "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2a")
-        add_test(NAME automation_environments COMMAND
-            "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
-            "${PROJECT_SOURCE_DIR}/tests/python/test_environments.py"
-            --evidence "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2b/environments")
-        set_tests_properties(automation_environments PROPERTIES TIMEOUT 600)
-        if(_engine_image)
-            list(GET _engine_image 0 _engine_image)
-            add_test(NAME automation_read_guard COMMAND
-                "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I
-                "${PROJECT_SOURCE_DIR}/tests/python/test_read_guard.py"
-                --engine "${_engine_image}"
-                --model "${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
-                --evidence "${_evidence_2a}/read-guard")
-        endif()
         add_test(NAME automation_section4_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
             "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
@@ -214,12 +250,6 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         set_tests_properties(automation_language_in_app PROPERTIES TIMEOUT 660)
 
         # Package 2t.
-        set(_evidence_2t "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2t")
-        add_test(NAME automation_toolscan COMMAND
-            "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
-            "${PROJECT_SOURCE_DIR}/tests/python/test_toolscan.py"
-            --evidence "${_evidence_2t}/toolscan")
-        set_tests_properties(automation_toolscan PROPERTIES TIMEOUT 120)
         add_test(NAME automation_tools_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
             "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
@@ -258,7 +288,6 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         set_tests_properties(automation_tools_compose_in_app PROPERTIES TIMEOUT 1260)
 
         # Package 2k.
-        set(_evidence_2k "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2k")
         add_test(NAME automation_coupling_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
             "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
@@ -271,11 +300,6 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_coupling_in_app PROPERTIES TIMEOUT 660)
-        add_test(NAME automation_coupling_templates COMMAND
-            "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
-            "${PROJECT_SOURCE_DIR}/tests/python/test_coupling_templates.py"
-            --evidence "${_evidence_2k}/templates")
-        set_tests_properties(automation_coupling_templates PROPERTIES TIMEOUT 120)
         add_test(NAME automation_coupling_templates_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
             "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
@@ -288,20 +312,7 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_coupling_templates_in_app PROPERTIES TIMEOUT 960)
-        # Package 2d: PySide6 on SWMMVis's own Qt, and the refusal of foreign Qt bindings.
-        set(_evidence_2d "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2d")
-        add_test(NAME automation_qtguard COMMAND
-            "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
-            "${PROJECT_SOURCE_DIR}/tests/python/test_qtguard.py"
-            --evidence "${_evidence_2d}/qtguard")
-        set_tests_properties(automation_qtguard PROPERTIES TIMEOUT 120)
-        # Workspace imports (W1): a run's import path, packages and fresh modules.
-        set(_evidence_w1 "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/ui-alignment/w1")
-        add_test(NAME automation_imports COMMAND
-            "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
-            "${PROJECT_SOURCE_DIR}/tests/python/test_imports.py"
-            --evidence "${_evidence_w1}/imports")
-        set_tests_properties(automation_imports PROPERTIES TIMEOUT 120)
+        # Workspace imports (W1).
         add_test(NAME automation_imports_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
             "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"

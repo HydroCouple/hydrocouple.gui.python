@@ -475,6 +475,12 @@ ctest --test-dir build/release --output-on-failure
 
 Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EXTENSION_PATH`).
 
+Without `SWMMVIS_APP`, ctest runs only the tests that need no application, as CI does:
+`automation_preflight`, `automation_includes`, `automation_environments`, `automation_toolscan`,
+`automation_coupling_templates`, `automation_qtguard`, `automation_imports`, and
+`automation_read_guard` when `-DSWMMVIS_ENGINE_IMAGE=<engine library>` names the engine image
+(with the application, it defaults to the application's own).
+
 ## Tests
 
 | Test | What it checks |
@@ -482,7 +488,7 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_preflight` | The preflight's marker, tag and image-count rules, image-name matching, the runtime layout. |
 | `automation_includes` | Code includes only the SDK, Qt, CPython, engine public C headers, the standard library, loader headers and this repository's headers. |
 | `automation_first_use_in_app` | The real SWMMVis (`SWMMVIS_APP`) with this plugin and a test driver: no Python before first use; first use starts it, reads the marker, passes the preflight and prints the tag to Output; one engine image, counted the same way by the preflight and by the conformance test's rule; a second use does not restart Python; the run leaves the bundled runtime unchanged. |
-| `automation_read_guard` | The read guard on a real borrowed solver (the application's engine image, `tests/data/weir_model.inp`): reads, catalog read methods and container reads pass; property sets, write, structural and file methods, uncatalogued and private members, and item assignment are refused; views go stale when the borrow ends. |
+| `automation_read_guard` | The read guard on a real borrowed solver (`SWMMVIS_ENGINE_IMAGE`, or the application's engine image; `tests/data/weir_model.inp`): reads, catalog read methods and container reads pass; property sets, write, structural and file methods, uncatalogued and private members, and item assignment are refused; views go stale when the borrow ends. |
 | `automation_section4_in_app` | The real SWMMVis opens `tests/data/weir_model.inp`; the driver selects W1 and runs `tests/scripts/section4_example.py` as an interactive run. Checks the script's record (read, edit, snapshot run, run in Simulation Status, results, plot), the model's attributes and revisions after the edit, that the edit is one undo step and that undoing it restores the crest. |
 | `automation_modes_in_app` | The real SWMMVis runs the scripts in `tests/scripts/` through the run controller: an interactive run; a job that is refused the live engine, edits with `inst.apply` (one undo step) and reports progress; Stop of a busy job and of a busy isolated run within 1 s; an isolated run on the snapshot; an isolated run that aborts, leaving SWMMVis running and a complete run folder; a left-behind run marked crashed at start. Every run's record is checked. |
 | `automation_environments` | `swmmvis._envtool` on the base runtime, offline (`--no-index`, an unreachable proxy): a new environment is Ready and imports the base's openswmm; pip refuses another openswmm; the base's ruff is pinned, formats and lints from standard input without a cache folder, and pip refuses another ruff; numpy forced in with pip's configuration bypassed is Incompatible, as is an importable PyQt6; a moved base is Broken until repaired; clone, sync (Needs sync before), export, list, refusal to uninstall a protected package, remove only of environments; the base runtime is unchanged. |
