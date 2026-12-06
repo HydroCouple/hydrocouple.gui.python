@@ -8,7 +8,8 @@
  * job or isolated run. The "Python Console" dock shows each run's output and has a REPL.
  * Preferences ▸ Python manages environments made from the bundled Python. Python starts in the
  * environment the first open project's workspace names, else in the default one, or in the base
- * when that cannot be used. The "Workspace" dock shows the folders scripts live in; a workspace's
+ * when that cannot be used; the status bar shows Python's version and that environment. The
+ * "Workspace" dock shows the folders scripts live in; a workspace's
  * scripts run only once the user trusts it. "Open Script" and the Workspace dock open Python files
  * in editor tabs, which save with the project and format and check with ruff on save; an editor
  * runs its file, a `# %%` cell or a selection, and completes, explains and renames names through
@@ -37,6 +38,7 @@
 #include "Participants.hpp"
 #include "PythonExtensions.hpp"
 #include "PythonSession.hpp"
+#include "PythonStatusItem.hpp"
 #include "RunController.hpp"
 #include "RuntimeLayout.hpp"
 #include "ScriptDocument.hpp"
@@ -47,6 +49,7 @@
 
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/IGuiExtension.hpp>
+#include <sdk/IStatusBarItems.hpp>
 
 #include <QAction>
 #include <QApplication>
@@ -185,6 +188,9 @@ public:
                     if (session->state() == "running")
                         environments->setActiveEnvironment(session->environment());
                 });
+        // "Python 3.13 · environment <name>" in the status bar (SDK 1.13 IStatusBarItems).
+        if (auto *items = qobject_cast<IStatusBarItems *>(host->lifetime()))
+            new PythonStatusItem(items, mSession, environments, workspaces, host->lifetime());
         const auto restartId = "ext." + info().id + ".restart";
         connect(environments, &EnvironmentModel::restartNeeded, environments,
                 [host, restartId](const QString &reason) {

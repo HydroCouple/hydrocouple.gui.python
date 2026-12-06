@@ -24,6 +24,9 @@
  *   Python starts and runs AUTOMATION_TEST_SCRIPTS/env_probe.py as a job in it; forces a protected
  *   package into the other and checks that it is reported Incompatible; changes the default after
  *   first use and checks the restart prompt; reads the Preferences page; removes one environment.
+ *   Throughout, the status bar item "Python 3.13 · environment <name>" sits before Engine and
+ *   follows the default before Python starts, then where Python runs, its tooltip naming a choice
+ *   that needs a restart.
  * - `workspaces` (launch 1 of 2): waits for the model; the project's workspace `<run>/scripts`
  *   is listed untrusted; a script there is refused before Python starts and Sync is refused;
  *   then binds it to a new environment `ws`, trusts it from the Workspace dock's banner, Syncs a
@@ -202,6 +205,7 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QMainWindow>
+#include <QStatusBar>
 #include <QMdiArea>
 #include <QMessageBox>
 #include <QNetworkProxy>
@@ -1107,6 +1111,46 @@ private:
             finish(false);
             return;
         }
+        // The status bar item (UI-4c): Python's version and the environment it starts or runs in,
+        // first among the status bar's permanent widgets, before Engine. Widgets are laid out only
+        // in a shown window.
+        auto *main = qobject_cast<QMainWindow *>(mHost->ui()->mainWindow());
+        if (main)
+            main->show();
+        auto *bar = main ? main->statusBar() : nullptr;
+        const auto pythonItem = [bar] {
+            return bar ? bar->findChild<QLabel *>("ext." + pluginId + ".python") : nullptr;
+        };
+        const auto readItem = [&pythonItem] {
+            auto *label = pythonItem();
+            return QJsonObject{{"text", label ? label->text() : QString()},
+                               {"toolTip", label ? label->toolTip() : QString()}};
+        };
+        QJsonObject status;
+        status["beforeStart"] = readItem();
+        {
+            QLabel *engine = nullptr;
+            if (bar)
+                for (auto *label : bar->findChildren<QLabel *>(Qt::FindDirectChildrenOnly))
+                    if (label->text() == "Engine")
+                        engine = label;
+            status["engineFound"] = engine != nullptr;
+            status["beforeEngine"] = waitFor(
+                [&] {
+                    auto *label = pythonItem();
+                    return label && engine && label->isVisible() &&
+                           label->mapTo(bar, QPoint()).x() < engine->x();
+                },
+                3000);
+        }
+        const auto itemSays = [](const QJsonValue &item, const QString &environment,
+                                 const QString &tip) {
+            return item["text"].toString() == "Python 3.13 · environment " + environment &&
+                   item["toolTip"].toString().contains(tip);
+        };
+        checks["statusItemBeforeEngineBeforeStart"] =
+            status["beforeEngine"].toBool() &&
+            itemSays(status["beforeStart"], "base", "Python has not started");
         const auto call = [](QObject *object, const char *method, const QString &a = {},
                              const QString &b = {}) {
             bool ok = false;
@@ -1177,6 +1221,10 @@ private:
         // Default before first use: no restart needed; then the first run starts in alpha.
         call(model, "setDefaultEnvironment", "alpha");
         checks["noRestartBeforeFirstUse"] = !model->property("restartRequired").toBool();
+        status["defaultBeforeStart"] = readItem();
+        checks["statusItemFollowsTheDefault"] =
+            itemSays(status["defaultBeforeStart"], "alpha", "Python has not started") &&
+            status["defaultBeforeStart"].toObject()["toolTip"].toString().contains("alpha");
         const auto scriptDir = QDir(run.filePath("scripts"));
         QDir().mkpath(scriptDir.path());
         const auto probe = scriptDir.filePath("env_probe.py");
@@ -1195,6 +1243,10 @@ private:
         activation["modelActive"] = model->property("activeEnvironment").toString() == "alpha";
         mReport["activation"] = activation;
         checks["firstUseStartsInTheDefault"] = allTrue(activation) && probed;
+        status["running"] = readItem();
+        checks["statusItemShowsWherePythonRuns"] =
+            itemSays(status["running"], "alpha", "Python runs in the environment alpha") &&
+            !status["running"].toObject()["toolTip"].toString().contains("has not started");
 
         // Beta: Ready, then a protected package forced in -> Incompatible with the reason.
         call(controller, "create", "beta", run.filePath("envs/beta"));
@@ -1234,10 +1286,18 @@ private:
                             {"outputSaysSo", output().contains("restart")}};
         if (prompt)
             prompt->close();
+        status["restartNeeded"] = readItem();
         call(model, "setDefaultEnvironment", "alpha");
         restart["clearedWhenBack"] = !model->property("restartRequired").toBool();
         mReport["restart"] = restart;
         checks["changeAfterFirstUseAsksForRestart"] = allTrue(restart);
+        // Python still runs in alpha; the tooltip names the new choice until it is taken back.
+        status["back"] = readItem();
+        mReport["status"] = status;
+        checks["statusItemNamesTheChoiceAfterRestart"] =
+            itemSays(status["restartNeeded"], "alpha", "the environment beta") &&
+            itemSays(status["back"], "alpha", "Python runs in the environment alpha") &&
+            !status["back"].toObject()["toolTip"].toString().contains("beta");
 
         // pip follows SWMMVis's network: the proxy SWMMVis uses (a dead one here), and offline
         // means local files only. The offline switch is the user's: put it back afterwards.

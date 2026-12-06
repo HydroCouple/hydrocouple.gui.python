@@ -45,6 +45,7 @@ openswmmvis_add_extension(swmmvis_python
             src/LanguageClient.cpp src/LanguageClient.hpp
             src/ToolCatalog.cpp src/ToolCatalog.hpp
             src/ToolPanel.cpp src/ToolPanel.hpp
+            src/PythonStatusItem.cpp src/PythonStatusItem.hpp
             src/bridge/swmmvis_bridge.h)
 target_compile_features(swmmvis_python PRIVATE cxx_std_20)
 target_compile_definitions(swmmvis_python PRIVATE
