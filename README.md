@@ -508,3 +508,18 @@ Without `SWMMVIS_APP`, ctest runs only the tests that need no application, as CI
 | `automation_ui_layout_in_app` | The real SWMMVis with `tests/data/weir_model.inp`: the Automation tab has the groups Python, Scripts and tools, and Panels with their buttons, and the run commands are registered but not on it; each Panels button shows its hidden dock; the Python Console is at the bottom in the tabs of Output and the Workspace is alone on the left; the editor's status line starts at "Ln 1, Col 1", follows the cursor and says what Save does; the console's first tab is REPL, and saving a file with an unused import shows "Problems (1)". |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.
+
+## Continuous integration
+
+`.github/workflows/`; the two that build run on macOS arm64 (`macos-15`):
+- `build_and_test.yml` (pushes, pull requests, on demand): builds openswmm.engine, the GUI SDK
+  against it (`SWMMVIS_SDK_ONLY=ON` with `OPENSWMMENGINE_INSTALL_DIR`), the external-engine
+  `openswmm` wheel and the plugin, then runs the tests that need no application. On demand, the
+  inputs `gui_sdk_ref` and `engine_ref` choose the GUI and engine refs.
+- `in_app.yml` (nightly, on demand): builds SWMMVis from the GUI ref with the GUI's own
+  configuration and runs every test, in the application too.
+- `lint.yml`: clang-format 19 on the changed C++ lines, `ruff check` with the runtime's ruff
+  (0.17.6), and no workplans in incoming commits.
+- `codeql.yml` (C++ and Python) and `scorecard.yml`.
+
+The build and test workflows upload `tests/verification/` as an artifact.

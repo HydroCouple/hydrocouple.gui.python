@@ -1,0 +1,187 @@
+name: Build and offline tests
+
+# The plugin needs an engine, the GUI SDK built against that engine, and the external-engine
+# openswmm wheel of the same engine. This workflow builds the three in that order, then the plugin,
+# then runs the tests that need no SWMMVis application. Only macOS arm64 is pinned so far
+# (cmake/BaseRuntime.cmake).
+
+on:
+  push:
+    branches: [main, automation-2026-12]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      gui_sdk_ref:
+        description: openswmm.gui branch or commit the SDK is built from (SDK 1.13 or newer)
+        default: automation-2026-12
+        type: string
+      engine_ref:
+        description: openswmm.engine branch or commit
+        default: automation-2026-12
+        type: string
+
+permissions:
+  contents: read
+
+# One run per branch or pull request: a newer commit cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GUI_SDK_REF: ${{ inputs.gui_sdk_ref || 'automation-2026-12' }}
+  ENGINE_REF: ${{ inputs.engine_ref || 'automation-2026-12' }}
+  VCPKG_ROOT: ${{ github.workspace }}/.ci/vcpkg
+  # vcpkg's files provider, persisted by the restore and save steps below, as in openswmm.gui's CI.
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.ci/vcpkg-bincache
+  VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.ci/vcpkg-bincache,readwrite"
+  QT_QPA_PLATFORM: offscreen
+  OMP_NUM_THREADS: 1
+
+jobs:
+  offline:
+    name: Build and offline tests (macOS arm64)
+    # macos-15, not macos-latest, as openswmm.gui's CI pins it.
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Checkout openswmm.engine
+        uses: actions/checkout@v5
+        with:
+          repository: HydroCouple/openswmm.engine
+          ref: ${{ env.ENGINE_REF }}
+          path: .ci/openswmm.engine
+          persist-credentials: false
+
+      - name: Checkout the GUI SDK source
+        uses: actions/checkout@v5
+        with:
+          repository: HydroCouple/openswmm.gui
+          ref: ${{ env.GUI_SDK_REF }}
+          path: .ci/openswmm.gui
+          persist-credentials: false
+
+      - name: Checkout vcpkg
+        uses: actions/checkout@v5
+        with:
+          repository: microsoft/vcpkg
+          ref: 2025.10.17
+          fetch-depth: 0
+          path: .ci/vcpkg
+          persist-credentials: false
+
+      - name: Bootstrap vcpkg
+        working-directory: ${{ env.VCPKG_ROOT }}
+        run: ./bootstrap-vcpkg.sh -disableMetrics
+
+      # The engine's parallel loops link OpenMP, which AppleClang does not ship.
+      - name: Install build tools
+        run: brew install ninja libomp
+
+      - name: Install Qt 6.9.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          # 6.9.3 exactly: the bundled PySide6 is pinned to the same Qt.
+          version: '6.9.3'
+          arch: clang_64
+          cache: true
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-bin-macos-arm64-${{ hashFiles('.ci/openswmm.engine/vcpkg.json', '.ci/openswmm.engine/vcpkg-configuration.json') }}
+          restore-keys: |
+            vcpkg-bin-macos-arm64-
+
+      - name: Ensure vcpkg binary cache dir exists
+        run: mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+
+      # The application's macOS engine without the GPU plugin and Metal, which are not part of
+      # the engine ABI tag, so the tag equals the application's.
+      - name: Build and install openswmm.engine
+        working-directory: .ci/openswmm.engine
+        run: |
+          cmake --preset Darwin \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/.ci/install/engine" \
+            -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON "-DVCPKG_MANIFEST_FEATURES=2d;geopackage" \
+            -DOPENSWMM_BUILD_GPU_PLUGIN=OFF -DOPENSWMM_ENABLE_METAL_FACES=OFF \
+            -DOPENSWMM_BUILD_TESTS=OFF -DOPENSWMM_BUILD_UNIT_TESTS=OFF \
+            -DOPENSWMM_BUILD_REGRESSION_TESTS=OFF -DOPENSWMM_BUILD_BENCHMARKS=OFF
+          cmake --build build/darwin
+          cmake --install build/darwin
+
+      # Saved even when a later step fails, so the next run starts warm.
+      - name: Save vcpkg binary cache
+        if: always() && steps.vcpkg_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-bin-macos-arm64-${{ hashFiles('.ci/openswmm.engine/vcpkg.json', '.ci/openswmm.engine/vcpkg-configuration.json') }}
+
+      # SDK-only, with the engine: the installed SDK carries the engine's headers, link stub and
+      # ABI tag, which plugins built with REQUIRES_ENGINE_ABI need.
+      - name: Build and install the GUI SDK
+        run: |
+          cmake -S .ci/openswmm.gui -B .ci/sdk-build -G Ninja \
+            -DSWMMVIS_SDK_ONLY=ON -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DOPENSWMMENGINE_INSTALL_DIR="$GITHUB_WORKSPACE/.ci/install/engine"
+          cmake --build .ci/sdk-build
+          cmake --install .ci/sdk-build --component GuiSdk --prefix "$GITHUB_WORKSPACE/.ci/install/sdk"
+          cat .ci/install/sdk/lib/cmake/OpenSWMMVisSdk/sdk-manifest.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Build the external-engine openswmm wheel
+        env:
+          OPENSWMM_ENGINE_INSTALL_PREFIX: ${{ github.workspace }}/.ci/install/engine
+          CMAKE_ARGS: >-
+            -DVCPKG_INSTALLED_DIR=${{ github.workspace }}/.ci/openswmm.engine/build/darwin/vcpkg_installed
+            -DVCPKG_MANIFEST_INSTALL=OFF -DVCPKG_TARGET_TRIPLET=arm64-osx
+        run: |
+          python -m venv .ci/wheel-venv
+          .ci/wheel-venv/bin/python -m pip install "scikit-build-core>=0.11" "cython>=3.0.12" "numpy==2.5.5"
+          .ci/wheel-venv/bin/python .ci/openswmm.engine/python/scripts/build_external_engine_wheel.py \
+            .ci/wheelhouse
+          ls .ci/wheelhouse
+
+      # The pinned CPython runtime and wheels (cmake/BaseRuntime.cmake), each checked by SHA-256.
+      - name: Cache the base runtime downloads
+        uses: actions/cache@v4
+        with:
+          path: build/downloads
+          key: base-runtime-${{ hashFiles('cmake/BaseRuntime.cmake') }}
+
+      - name: Configure
+        run: |
+          wheel=$(ls .ci/wheelhouse/openswmm-*+abi.*.whl | head -1)
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.ci/install/sdk;$QT_ROOT_DIR" \
+            -DSWMMVIS_OPENSWMM_WHEEL="$GITHUB_WORKSPACE/$wheel" \
+            -DSWMMVIS_QT_PLATFORM_PLUGINS="$QT_ROOT_DIR/plugins/platforms" \
+            -DSWMMVIS_ENGINE_IMAGE="$GITHUB_WORKSPACE/.ci/install/engine/lib/libopenswmm.engine.6.dylib"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Offline tests
+        run: ctest --test-dir build --output-on-failure
+
+      # The tests' evidence (run folders, logs), so a failure can be reviewed without a rerun.
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-test-evidence
+          path: tests/verification/
+          if-no-files-found: ignore
+          retention-days: 14
