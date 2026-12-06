@@ -228,6 +228,17 @@ and the base's, and nothing installed elsewhere. An untrusted workspace gets no 
 jedi's caches are in `<application cache>/python/jedi`, and its log is the Python Console's
 **Language server** channel.
 
+Closing SWMMVis while a script has unsaved changes asks first, naming the files:
+- **Save All** saves them (as Save does) and closes. If one cannot be saved, SWMMVis stays open
+  and Output says why.
+- **Discard** closes without saving.
+- **Cancel** keeps SWMMVis open.
+
+The SDK has no close hook, so the plugin watches the main window's close request.
+
+Run Interactive runs on the GUI thread: SWMMVis waits for it, and Stop cannot interrupt it. Use
+Run (a job) for anything long.
+
 Before an in-process run, the editor compares environments. When the file's workspace uses another
 environment than the one Python runs in, a message box offers:
 - **Run Isolated**, in the workspace's environment (whole files only);
@@ -461,6 +472,7 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_coupling_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. An added folder holds the two-engine exchange template, `tests/data/coupling_receiver.inp` (a small 2D surface, CPU LOCAL_INERTIAL) and two coupling configurations. Once trusted, "Exchange" is in the toolbox under Python tools › Coupling. It runs isolated from the Workspace dock, with the open weir model as upstream (snapshotted) and the receiver as downstream (copied). History has it Completed with the exported, requested, applied and rejected volumes and `receipts.json`. Over 24 five-minute windows, requested equals exported and applied plus rejected, to 1e-9 relative. At least 3 progress updates reached SWMMVis before the run finished. The run's upstream output is then the open model's active results, a time-series plot of O1 opens from it, and both roles' outputs are File results in History. "Slow" (`tests/scripts/coupling/slow_driver.py`), canceled with History's Cancel, is Canceled within 3 s, and its child process is gone. The runtime is unchanged. |
 | `automation_coupling_templates` | The coupling templates as SWMMVis's own Python has them: `templates.json` lists exactly the five shipped files, each entry has a title, a description, unique roles, JSON parameters, a positive interval and a mode, each template parses, has a docstring, imports `swmmvis.coupling` and names its roles. |
 | `automation_coupling_templates_in_app` | The real SWMMVis with `tests/data/weir_model.inp` and its workspace trusted. New Coupling Run's invokable makes "Inflow" from `external_inflow.py`: `coupling/inflow.py`, a configuration whose model is `../weir_model.inp` and mode job, the driver open, and Inflow under Python tools › Coupling. With node J1, Inflow runs as a job and completes, with `inflow.csv` and a volume handed over. "Control" from `control_loop.py` (J2, W1, target 0.6 m) runs isolated and completes, with 120 rows of settings within [0, 1] that change. "Peers" from `split_peers.py` runs on `tests/data/split_peers.inp` (the engine test's deck) and completes. The runtime is unchanged. |
+| `automation_close_guard_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. An editor's file is made dirty. A close request on the main window shows the unsaved-scripts box naming the file, with Save All, Discard and Cancel. Cancel keeps SWMMVis open, with the text still unsaved and the file unchanged. A second close request answered with Save All writes the file and lets the window close. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

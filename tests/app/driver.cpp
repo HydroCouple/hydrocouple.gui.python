@@ -78,6 +78,10 @@
  *   to J1; "Control" from control_loop.py runs isolated and moves W1's setting within [0, 1];
  *   "Peers" from split_peers.py runs on AUTOMATION_TEST_SCRIPTS/../data/split_peers.inp and
  *   settles, with History saying how.
+ * - `close-guard`: waits for the model; makes an editor's file dirty; a close request on the main
+ *   window shows the unsaved-scripts box, and Cancel keeps SWMMVis open with the text still dirty
+ *   and the file unchanged; a second close request answered with Save All writes the file and
+ *   lets the window close. The report is written before the application ends.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -218,7 +222,7 @@ public:
             scenario == "editor-reopen" || scenario == "language" || scenario == "tools" ||
             scenario == "tools-run" || scenario == "tools-compose" ||
             scenario == "tools-compose-reopen" || scenario == "coupling" ||
-            scenario == "coupling-templates") {
+            scenario == "coupling-templates" || scenario == "close-guard") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -411,6 +415,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveCoupling);
             else if (mReport["scenario"] == "coupling-templates")
                 QTimer::singleShot(500, this, &AutomationDriver::driveCouplingTemplates);
+            else if (mReport["scenario"] == "close-guard")
+                QTimer::singleShot(500, this, &AutomationDriver::driveCloseGuard);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -3334,6 +3340,96 @@ private:
         peers["saysHow"] = !peersResult["history"].toObject()["summary"].toString().isEmpty();
         mReport["peers"] = peers;
         checks["splitPeersSettles"] = allTrue(peers);
+
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    /** @brief Ask the main window to close while a timer answers the unsaved-scripts box with
+     * button; record what the box said. @return Whether the window accepted the close. */
+    bool closeAnswering(QMessageBox::StandardButton button, QJsonObject *seen)
+    {
+        auto *answer = new QTimer(this);
+        connect(answer, &QTimer::timeout, this, [answer, button, seen]() {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box || box->objectName() != "ext." + pluginId + ".editor.unsaved")
+                return;
+            (*seen)["shown"] = true;
+            (*seen)["text"] = box->text();
+            (*seen)["files"] = box->informativeText();
+            (*seen)["buttons"] = box->button(QMessageBox::SaveAll) &&
+                                 box->button(QMessageBox::Discard) &&
+                                 box->button(QMessageBox::Cancel);
+            answer->stop();
+            if (auto *choice = box->button(button))
+                choice->click();
+        });
+        answer->start(100);
+        const bool closed = mHost->ui()->mainWindow()->close();
+        answer->stop();
+        answer->deleteLater();
+        return closed;
+    }
+
+    void driveCloseGuard()
+    {
+        QJsonObject checks;
+        auto *workspaces = pluginObject("workspaces");
+        auto *editor = pluginObject("editor");
+        auto *documents = pluginObject("documents");
+        checks["found"] = workspaces && editor && documents;
+        if (!checks["found"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto scripts = run.filePath("scripts");
+        QDir().mkpath(scripts);
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, scripts);
+        const auto file = scripts + "/guarded.py";
+        writeText(file, "x = 1\n");
+        invoke<bool>(editor, "open", file, 0);
+        QJsonObject dirty;
+        dirty["opened"] = waitFor([&] { return editorText(file) != nullptr; }, 10000);
+        if (auto *text = editorText(file)) {
+            text->moveCursor(QTextCursor::End);
+            text->insertPlainText("y = 2\n");
+        }
+        dirty["dirty"] = invoke<bool>(documents, "isDirty", file);
+        mReport["dirty"] = dirty;
+        checks["documentDirty"] = allTrue(dirty);
+
+        // Cancel: SWMMVis stays open, the text stays dirty, the file is unchanged.
+        QJsonObject cancel;
+        QJsonObject seen;
+        const bool visibleBefore = mHost->ui()->mainWindow()->isVisible();
+        cancel["visibleBefore"] = visibleBefore ? "visible" : "hidden (offscreen)";
+        cancel["closeRefused"] = !closeAnswering(QMessageBox::Cancel, &seen);
+        cancel["seen"] = seen;
+        cancel["boxShown"] = seen["shown"].toBool() && seen["buttons"].toBool() &&
+                             seen["files"].toString().contains("guarded.py");
+        cancel["stayedOpen"] = cancel["closeRefused"].toBool() &&
+                               mHost->ui()->mainWindow()->isVisible() == visibleBefore;
+        cancel["stillDirty"] = invoke<bool>(documents, "isDirty", file);
+        cancel["fileUnchanged"] = readText(file) == "x = 1\n";
+        mReport["cancel"] = cancel;
+        checks["cancelKeepsSWMMVisOpen"] = allTrue(cancel);
+
+        // Save All: the file is written and the window closes.
+        QJsonObject save;
+        QJsonObject seenAgain;
+        save["closed"] = closeAnswering(QMessageBox::SaveAll, &seenAgain);
+        save["boxShown"] = seenAgain["shown"].toBool();
+        save["written"] = readText(file).contains("y = 2");
+        save["clean"] = !invoke<bool>(documents, "isDirty", file);
+        mReport["save"] = save;
+        checks["saveAllWritesAndCloses"] = allTrue(save);
 
         mReport["output"] = output();
         bool ok = true;

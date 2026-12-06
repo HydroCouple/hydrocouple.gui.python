@@ -212,7 +212,9 @@ public:
                        tr("Run a Python file on a worker; it edits models with inst.apply"), "job");
         auto *interactive = runCommand(
             tr("Run Interactive"),
-            tr("Run a Python file on the GUI thread; it can read and edit the open models"),
+            tr("Run a Python file on the GUI thread; it can read and edit the open models. "
+               "SWMMVis waits for it and Stop cannot interrupt it, so use Run Script for "
+               "anything long"),
             "interactive");
         auto *isolated =
             runCommand(tr("Run Isolated"),
@@ -227,6 +229,9 @@ public:
                                 prefix = "ext." + info().id](const QString &id) -> QWidget * {
             return new ToolPanel(id, tools, runs, editor, host, prefix);
         });
+        // Unsaved script text is never lost to a close without asking (G-0017).
+        editor->installCloseGuard(host->ui()->mainWindow());
+        mEditor = editor;
         auto *open = new QAction(tr("Open Script"), host->lifetime());
         open->setToolTip(tr("Open a Python file in an editor tab"));
         connect(open, &QAction::triggered, editor, [host, editor]() {
@@ -331,6 +336,8 @@ public:
     /** @brief Stop Python from calling into this plugin before it unloads. */
     void shutdown() override
     {
+        if (mEditor)
+            mEditor->installCloseGuard(nullptr);
         if (mSession)
             mSession->detach();
     }
@@ -359,6 +366,7 @@ public:
 
 private:
     QPointer<PythonSession> mSession;
+    QPointer<EditorController> mEditor;
     std::unique_ptr<ConsolePanelFactory> mConsoleFactory; ///< Borrowed by the host.
     std::unique_ptr<EditorViewFactory> mEditorFactory;    ///< Borrowed by the host.
     std::unique_ptr<WorkspacePanelFactory> mWorkspaceFactory;    ///< Borrowed by the host.

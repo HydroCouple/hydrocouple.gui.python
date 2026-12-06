@@ -32,6 +32,12 @@
  *
  * Double-clicking a located line in Output opens its file at that line. Colors follow the host's
  * theme.
+ *
+ * Close guard: with installCloseGuard(), a close request on the main window while any open file
+ * has unsaved changes shows a message box (`<prefix>.editor.unsaved`) naming them: Save All saves
+ * each as Save does and lets the close go on (if one cannot be saved, the close is canceled and
+ * Output says why); Discard lets the close go on; Cancel keeps SWMMVis open. The SDK has no close
+ * hook, so this is a Qt event filter on IUiHost::mainWindow().
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -105,6 +111,8 @@ public:
     Q_INVOKABLE bool rename(const QString &path, int line, int column, const QString &name);
     RunController *runs() const { return mRuns; }
 
+    /** @brief Guard window's close against unsaved files; null removes the guard. */
+    void installCloseGuard(QWidget *window);
     /** @brief A new tab for the factory: the file open() is opening, or empty for a restore. */
     EditorView *createView();
     /** @brief Show a saved tab's file again. */
@@ -128,8 +136,13 @@ public:
     /** @brief Sort the imports with ruff. */
     void organizeImports(EditorView *view);
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
     enum class Choice { Proceed, Isolated, Cancel };
+    /** @brief Whether the close may go on, after asking about unsaved files. */
+    bool confirmClose();
     bool saveDocument(ScriptDocument *document);
     void format(ScriptDocument *document);
     void replaceText(ScriptDocument *document, const QString &text);
@@ -158,5 +171,6 @@ private:
     QStringList mTold; ///< Workspaces whose language refusal the status bar has shown.
     QString mPending; ///< The file open() is making a tab for.
     QList<QPointer<EditorView>> mViews;
+    QPointer<QWidget> mGuarded; ///< The window whose close is guarded.
 };
 }

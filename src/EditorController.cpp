@@ -23,6 +23,7 @@
 #include <sdk/ISettings.hpp>
 
 #include <QDir>
+#include <QCloseEvent>
 #include <QFile>
 #include <QSaveFile>
 #include <QFileInfo>
@@ -152,6 +153,60 @@ QString EditorController::newTool(const QString &title, const QString &folder)
                       "    ctx.progress(0.5, \"Working\")\n"
                       "    ctx.result_value(\"Value\", value)\n";
     return writeTool(workspace, stem, text, 7);
+}
+
+void EditorController::installCloseGuard(QWidget *window)
+{
+    if (mGuarded)
+        mGuarded->removeEventFilter(this);
+    mGuarded = window;
+    if (mGuarded)
+        mGuarded->installEventFilter(this);
+}
+
+bool EditorController::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == mGuarded && event->type() == QEvent::Close && !confirmClose()) {
+        event->ignore();
+        return true;
+    }
+    return QObject::eventFilter(watched, event);
+}
+
+bool EditorController::confirmClose()
+{
+    QList<ScriptDocument *> dirty;
+    for (const auto &path : mDocuments->paths())
+        if (auto *document = mDocuments->find(path); document && document->isDirty())
+            dirty << document;
+    if (dirty.isEmpty())
+        return true;
+    QStringList names;
+    for (auto *document : std::as_const(dirty))
+        names << QDir::toNativeSeparators(document->path());
+    QMessageBox box(
+        QMessageBox::Warning, tr("Unsaved scripts"),
+        dirty.size() == 1
+            ? tr("A script has unsaved changes. Save it before closing?")
+            : tr("%1 scripts have unsaved changes. Save them before closing?").arg(dirty.size()),
+        QMessageBox::SaveAll | QMessageBox::Discard | QMessageBox::Cancel, mGuarded);
+    box.setObjectName(mPrefix + ".editor.unsaved");
+    box.setInformativeText(names.join('\n'));
+    box.setDefaultButton(QMessageBox::SaveAll);
+    box.setEscapeButton(QMessageBox::Cancel);
+    const auto choice = box.exec();
+    if (choice == QMessageBox::Discard)
+        return true;
+    if (choice != QMessageBox::SaveAll)
+        return false;
+    for (auto *document : std::as_const(dirty))
+        if (!saveDocument(document)) {
+            mHost->console()->append("warning",
+                                     tr("SWMMVis stays open: %1 could not be saved.")
+                                         .arg(QDir::toNativeSeparators(document->path())));
+            return false;
+        }
+    return true;
 }
 
 QVariantList EditorController::couplingTemplates() const

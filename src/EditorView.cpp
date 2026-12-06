@@ -50,7 +50,9 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
                          QKeySequence::Save);
     auto *run = command("run", tr("Run"), tr("Run the file on a worker"), Qt::Key_F5);
     auto *interactive = command("run-interactive", tr("Run Interactive"),
-                                tr("Run the file on the GUI thread"), Qt::SHIFT | Qt::Key_F5);
+                                tr("Run the file on the GUI thread. SWMMVis waits for it and Stop "
+                                   "cannot interrupt it: use Run for anything long"),
+                                Qt::SHIFT | Qt::Key_F5);
     auto *isolated = command("run-isolated", tr("Run Isolated"),
                              tr("Run the file in its own process on a model snapshot"));
     auto *selection =
