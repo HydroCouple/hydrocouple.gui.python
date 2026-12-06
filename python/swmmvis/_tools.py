@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import params
+from . import _run, params
 from ._errors import SwmmvisError, ToolInputError
 from ._host import call
 from ._run import RunContext
@@ -137,8 +137,14 @@ class ToolContext(RunContext):
             call("Tool.publish", **entry)
 
 
-def load(path, function):
-    """Import the tool file at path as a new module (so edits apply) and return its function."""
+def load(path, function, module=None):
+    """Return a tool's function. A package's tool is imported by its module name; a workspace's
+    tool file is imported as a new module each time, so edits apply."""
+    if module:
+        target = getattr(importlib.import_module(module), function, None)
+        if getattr(target, "__swmmvis_tool__", None) is None:
+            raise SwmmvisError(f"{module} has no tool {function}")
+        return target
     path = str(Path(path).resolve())
     name = "swmmvis_tool_" + hashlib.sha1(path.encode()).hexdigest()[:12]
     spec = importlib.util.spec_from_file_location(name, path)
@@ -184,3 +190,33 @@ def call_tool(function, given, context):
     if result is not None:
         context.result_value("Result", result)
     return result
+
+
+class Tools:
+    """The Analysis Toolbox's Python tools, for scripts: ``swmmvis.app.tools``."""
+
+    def list(self):
+        """Every registered Python tool: dicts of ``id``, ``title``, ``file`` and ``module``."""
+        return call("Tools.list")
+
+    def run(self, tool_id, /, **values):
+        """Run the tool ``tool_id`` (as History names it) in this thread and return its results.
+
+        Values are given by parameter name; a missing one gets its default (the active model,
+        the selection, or the declared default). Inside a tool's run the results also go to that
+        run's History entry; inside another run they only come back; outside any run the tool's
+        outputs folder is the user workspace's ``outputs``. ``isolated=True`` applies to the
+        toolbox only: here the tool always runs in this thread.
+        """
+        spec = call("Tools.get", id=tool_id)
+        function = load(spec["file"], spec["function"], spec.get("module"))
+        current = _run.active()
+        if current is None:
+            context = ToolContext(Path(spec["userWorkspace"]), "interactive", None, tool_id,
+                                  publish=False)
+            context.outputs.mkdir(parents=True, exist_ok=True)
+        else:
+            context = ToolContext(current.folder, current.mode, current.snapshot, tool_id,
+                                  publish=isinstance(current, ToolContext) and current._publish)
+        call_tool(function, values, context)
+        return context.results

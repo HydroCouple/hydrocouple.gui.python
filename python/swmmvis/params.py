@@ -68,6 +68,11 @@ class Objects(Parameter):
         self.multiple = multiple
 
     def convert(self, value, context):
+        if value is None and context.mode != "isolated":
+            from ._model import App
+
+            instance = App().active_instance()  # the selection, as the panel fills it
+            value = getattr(instance.selection, self.category + "s") if instance else []
         names = [str(v) for v in value] if isinstance(value, (list, tuple)) else (
             [str(value)] if value else [])
         return names if self.multiple else (names[0] if names else "")

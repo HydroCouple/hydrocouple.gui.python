@@ -23,6 +23,7 @@
 #include <sdk/ISettings.hpp>
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -115,6 +116,108 @@ bool EditorController::save(const QString &path)
 {
     auto *document = mDocuments->find(path);
     return document && saveDocument(document);
+}
+
+QString EditorController::newTool(const QString &title, const QString &folder)
+{
+    const auto name = title.simplified();
+    if (name.isEmpty()) {
+        mHost->console()->append("warning", tr("A new tool needs a title."));
+        return {};
+    }
+    auto workspace = folder;
+    for (const auto &candidate : workspace.isEmpty() ? mWorkspaces->folders() : QStringList())
+        if (mWorkspaces->kind(candidate) == "project" && mWorkspaces->isTrusted(candidate)) {
+            workspace = candidate;
+            break;
+        }
+    if (workspace.isEmpty())
+        workspace = WorkspaceModel::userFolder();
+    // A file name and id from the title: "Flow check" -> flow_check.py, flow-check.
+    QString stem;
+    for (const QChar c : name.toLower())
+        stem += (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ? c : QChar('_');
+    stem = stem.split('_', Qt::SkipEmptyParts).join('_');
+    if (stem.isEmpty() || stem.front().isDigit())
+        stem.prepend("tool_");
+    const auto text = "\"\"\"A Python tool for the Analysis Toolbox.\"\"\"\n"
+                      "from swmmvis import params as p\n"
+                      "from swmmvis import tool\n\n\n"
+                      "@tool(id=%ID%, title=" +
+                      PythonSession::literal(name) +
+                      ", tags=[\"python\"])\n"
+                      "def run(ctx, value: p.Float(1.0, label=\"Value\")):\n"
+                      "    \"\"\"What the tool does: its description in the toolbox.\"\"\"\n"
+                      "    ctx.progress(0.5, \"Working\")\n"
+                      "    ctx.result_value(\"Value\", value)\n";
+    return writeTool(workspace, stem, text, 7);
+}
+
+QString EditorController::saveScriptAsTool(const QString &path)
+{
+    const QFileInfo script(path);
+    if (auto *document = mDocuments->find(path); document && document->isDirty())
+        saveDocument(document);
+    const auto workspace = mWorkspaces->workspaceOf(script.absoluteFilePath());
+    if (!script.isFile() || workspace.isEmpty()) {
+        mHost->console()->append("warning",
+                                 tr("Save Script as Tool needs a saved file in a workspace; %1 is "
+                                    "not one.")
+                                     .arg(QDir::toNativeSeparators(path)));
+        return {};
+    }
+    const QDir tools(workspace + "/tools");
+    if (script.absolutePath() == tools.absolutePath()) {
+        mHost->console()->append(
+            "warning",
+            tr("%1 is already in the tools folder.").arg(QDir::toNativeSeparators(path)));
+        return {};
+    }
+    QString stem;
+    for (const QChar c : script.completeBaseName().toLower())
+        stem += (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ? c : QChar('_');
+    if (stem.isEmpty() || stem.front().isDigit())
+        stem.prepend("script_");
+    const auto text =
+        "\"\"\"Runs a script as an Analysis Toolbox tool; the tool's run is its current run.\"\"\"\n"
+        "import runpy\n"
+        "from pathlib import Path\n\n"
+        "from swmmvis import tool\n\n"
+        "SCRIPT = Path(__file__).resolve().parent / " +
+        PythonSession::literal(tools.relativeFilePath(script.absoluteFilePath())) +
+        "\n\n\n"
+        "@tool(id=" +
+        PythonSession::literal(QString(stem).replace('_', '-') + "-script") +
+        ", title=" + PythonSession::literal(tr("Run %1").arg(script.fileName())) +
+        ", tags=[\"script\"])\n"
+        "def run(ctx):\n"
+        "    \"\"\"Runs the script as __main__.\"\"\"\n"
+        "    runpy.run_path(str(SCRIPT), run_name=\"__main__\")\n";
+    return writeTool(workspace, stem + "_tool", text, 11);
+}
+
+QString EditorController::writeTool(const QString &folder, const QString &stem,
+                                    const QByteArray &text, int line)
+{
+    const QDir tools(folder + "/tools");
+    auto file = tools.filePath(stem + ".py");
+    for (int i = 2; QFileInfo::exists(file); ++i)
+        file = tools.filePath(stem + "_" + QString::number(i) + ".py");
+    // A template's id is its file's name, so two new tools never share one.
+    auto content = text;
+    content.replace("%ID%",
+                    PythonSession::literal(QFileInfo(file).completeBaseName().replace('_', '-')));
+    QFile out(file);
+    if (!QDir().mkpath(tools.path()) || !out.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+        out.write(content) != content.size()) {
+        mHost->console()->append("warning",
+                                 tr("%1 could not be written: %2")
+                                     .arg(QDir::toNativeSeparators(file), out.errorString()));
+        return {};
+    }
+    out.close();
+    open(file, line, 5);
+    return file;
 }
 
 EditorView *EditorController::createView()

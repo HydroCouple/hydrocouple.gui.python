@@ -143,6 +143,12 @@ void HostApi::setToolSink(std::function<QString(const QJsonObject &)> sink)
     mTool = std::move(sink);
 }
 
+void HostApi::setCatalogSink(
+    std::function<QJsonValue(const QString &, const QJsonObject &, QString *)> sink)
+{
+    mCatalog = std::move(sink);
+}
+
 void HostApi::setProgressSink(std::function<void(double, const QString &)> sink)
 {
     mProgress = std::move(sink);
@@ -185,6 +191,13 @@ QJsonValue HostApi::dispatch(const QString &method, const QJsonObject &arguments
         if (!why.isEmpty())
             throw Refusal{why};
         return {};
+    }
+    if (method.startsWith(QLatin1String("Tools."))) {
+        QString why = mCatalog ? QString() : tr("Python tools are not available.");
+        const auto value = mCatalog ? mCatalog(method, arguments, &why) : QJsonValue();
+        if (!why.isEmpty())
+            throw Refusal{why};
+        return value;
     }
     if (method == "App.instances") {
         QJsonArray instances;

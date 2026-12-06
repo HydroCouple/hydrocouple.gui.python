@@ -25,6 +25,10 @@
  * the file's workspace; open documents are left changed, files that were not open are saved.
  * Organize Imports is `ruff check --select I --fix` on the buffer, as one undo step.
  *
+ * New Tool writes a tool file from a template into a workspace's `tools/` folder and opens it;
+ * Save Script as Tool writes a tool there that runs a workspace's script with `runpy`. ToolCatalog
+ * registers both as soon as they are written.
+ *
  * Double-clicking a located line in Output opens its file at that line. Colors follow the host's
  * theme.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
@@ -78,6 +82,13 @@ public:
     /** @brief Save an open file as the Save command does. @return False if it is not open or
      * cannot be written. */
     Q_INVOKABLE bool save(const QString &path);
+    /** @brief Write a new tool from the template and open it. @param[in] title Its title.
+     * @param[in] folder The workspace; empty for the first trusted project workspace, else the user
+     * workspace. @return The new file, or empty when it was refused (Output says why). */
+    Q_INVOKABLE QString newTool(const QString &title, const QString &folder = {});
+    /** @brief Write a tool that runs a workspace's script, as Save Script as Tool does, and open
+     * it. @return The tool's file, or empty when it was refused (Output says why). */
+    Q_INVOKABLE QString saveScriptAsTool(const QString &path);
     /** @brief Rename the name at a one-based line and column of an open file, as Rename does.
      * @return False when no request could be sent (Output or the status bar says why). */
     Q_INVOKABLE bool rename(const QString &path, int line, int column, const QString &name);
@@ -118,6 +129,7 @@ private:
     bool ruff(const QStringList &arguments, const QString &path, const QByteArray &input,
               QByteArray *output, QString *error) const;
     void problem(const QString &text);
+    QString writeTool(const QString &folder, const QString &stem, const QByteArray &text, int line);
     Choice confirmEnvironment(const QString &path, bool offerIsolated);
     EditorView *viewOf(const ScriptDocument *document) const;
     OpenSWMM::Sdk::IModelInstance *instanceFor(const QString &path) const;

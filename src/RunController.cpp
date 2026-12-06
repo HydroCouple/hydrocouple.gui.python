@@ -302,7 +302,17 @@ QString RunController::startTool(const QVariantMap &tool, const QJsonObject &val
     run->toolId = tool["id"].toString();
     run->session = session;
     run->generation = generation;
-    run->folder = makeFolder(run->script, {}, tool["localId"].toString());
+    // A package's tool records in the trusted workspace of its model's project, else in the
+    // user workspace; never beside the package.
+    auto outside = WorkspaceModel::userFolder();
+    if (mWorkspaces && instance && instance->project())
+        for (const auto &candidate : mWorkspaces->folders())
+            if (mWorkspaces->projectOf(candidate) == instance->project()->id() &&
+                mWorkspaces->isTrusted(candidate)) {
+                outside = candidate;
+                break;
+            }
+    run->folder = makeFolder(run->script, outside, tool["localId"].toString());
     if (run->folder.isEmpty() || !QDir(run->folder).mkpath("outputs"))
         return refuse(tr("Cannot create a run folder for %1.").arg(title));
     // What History shows as the run's inputs.
@@ -340,6 +350,7 @@ QString RunController::startTool(const QVariantMap &tool, const QJsonObject &val
                                       {"localId", tool["localId"].toString()},
                                       {"source", tool["source"].toString()},
                                       {"file", path},
+                                      {"module", tool["module"].toString()},
                                       {"function", tool["function"].toString()},
                                       {"line", tool["line"].toInt()},
                                       {"isolated", mode == "isolated"},

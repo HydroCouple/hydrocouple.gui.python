@@ -17,6 +17,7 @@
 
 #include <QAction>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QJsonArray>
@@ -56,16 +57,88 @@ QStringList pythonFiles(const QString &folder)
         files << QDir(folder).filePath(name);
     return files;
 }
+QStringList textLines(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split('\n')
+                                          : QStringList();
+}
+/** @brief One distribution whose entry points name Python tool modules. */
+struct Package {
+    QString name;
+    QString slug;
+    QString version;
+    QString license;
+    QStringList files;
+    QHash<QString, QString> modules; ///< File -> module name.
+};
+/** @brief The tool packages in sites, the first site first; read from dist-info text only. */
+QList<Package> readPackages(const QStringList &sites)
+{
+    QList<Package> packages;
+    QSet<QString> seen;
+    for (const auto &site : sites) {
+        const QDir folder(site);
+        for (const auto &info : folder.entryList({"*.dist-info"}, QDir::Dirs, QDir::Name)) {
+            QStringList modules;
+            bool inSection = false;
+            for (const auto &raw : textLines(folder.filePath(info + "/entry_points.txt"))) {
+                const auto line = raw.trimmed();
+                if (line.startsWith('['))
+                    inSection = line == "[swmmvis.tools]";
+                else if (inSection && line.contains('=') && !line.startsWith('#'))
+                    modules << line.section('=', 1).section(':', 0, 0).section(
+                        ' ', 0, 0, QString::SectionSkipEmpty);
+            }
+            if (modules.isEmpty())
+                continue;
+            Package package;
+            for (const auto &line : textLines(folder.filePath(info + "/METADATA"))) {
+                if (line.trimmed().isEmpty())
+                    break;
+                if (line.startsWith("Name:"))
+                    package.name = line.mid(5).trimmed();
+                else if (line.startsWith("Version:"))
+                    package.version = line.mid(8).trimmed();
+                else if (line.startsWith("License-Expression:"))
+                    package.license = line.mid(19).trimmed();
+                else if (line.startsWith("License:") && package.license.isEmpty())
+                    package.license = line.mid(8).trimmed();
+            }
+            package.slug = slug(package.name);
+            if (package.slug.isEmpty() || seen.contains(package.slug))
+                continue;
+            seen << package.slug;
+            for (const auto &module : modules) {
+                const auto relative = QString(module).replace('.', '/');
+                for (const auto &where : sites) {
+                    QString file = QDir(where).filePath(relative + ".py");
+                    if (!QFileInfo(file).isFile())
+                        file = QDir(where).filePath(relative + "/__init__.py");
+                    if (QFileInfo(file).isFile()) {
+                        package.files << file;
+                        package.modules.insert(file, module);
+                        break;
+                    }
+                }
+            }
+            packages << package;
+        }
+    }
+    return packages;
+}
 }
 
 ToolCatalog::ToolCatalog(ExtensionHost *host, WorkspaceModel *workspaces,
-                         EnvironmentModel *environments, QObject *parent)
+                         EnvironmentModel *environments, std::function<QString()> environmentFolder,
+                         QObject *parent)
     : QObject(parent), mHost(host), mWorkspaces(workspaces), mEnvironments(environments),
-      mWatcher(new QFileSystemWatcher(this))
+      mWatcher(new QFileSystemWatcher(this)), mEnvironmentFolder(std::move(environmentFolder))
 {
     connect(mWatcher, &QFileSystemWatcher::directoryChanged, this, &ToolCatalog::pathChanged);
     connect(mWatcher, &QFileSystemWatcher::fileChanged, this, &ToolCatalog::pathChanged);
     connect(mWorkspaces, &WorkspaceModel::changed, this, &ToolCatalog::updateSources);
+    connect(mEnvironments, &EnvironmentModel::changed, this, &ToolCatalog::updateSources);
     updateSources();
 }
 
@@ -103,37 +176,71 @@ QVariantMap ToolCatalog::tool(const QString &id) const
     return mTools.value(id).tool;
 }
 
+QVariantList ToolCatalog::packages() const
+{
+    QVariantList list;
+    for (const auto &source : mSources)
+        if (source.package)
+            list << QVariantMap{{"slug", source.slug},
+                                {"distribution", source.title},
+                                {"version", source.version},
+                                {"license", source.license},
+                                {"modules", QStringList(source.modules.values())}};
+    return list;
+}
+
 void ToolCatalog::updateSources()
 {
-    // The trusted workspaces, in the model's order, with unique slugs.
-    QHash<QString, QPair<QString, QString>> wanted; // folder -> (slug, title)
+    // The trusted workspaces, in the model's order, then the tool packages; unique slugs. A
+    // package source's key is "package:" and its slug.
+    QHash<QString, Source> wanted;
     QSet<QString> slugs;
+    const auto unique = [&slugs](const QString &base) {
+        auto name = base;
+        for (int i = 2; slugs.contains(name); ++i)
+            name = base + "-" + QString::number(i);
+        slugs << name;
+        return name;
+    };
     for (const auto &folder : mWorkspaces->folders()) {
         if (!mWorkspaces->isTrusted(folder))
             continue;
-        const auto title = mWorkspaces->name(folder);
-        auto base = mWorkspaces->kind(folder) == "user" ? QStringLiteral("user") : slug(title);
-        if (base.isEmpty())
-            base = QStringLiteral("workspace");
-        auto unique = base;
-        for (int i = 2; slugs.contains(unique); ++i)
-            unique = base + "-" + QString::number(i);
-        slugs << unique;
-        wanted.insert(folder, {unique, title});
+        Source source;
+        source.title = mWorkspaces->name(folder);
+        const auto base =
+            mWorkspaces->kind(folder) == "user" ? QStringLiteral("user") : slug(source.title);
+        source.slug = unique(base.isEmpty() ? QStringLiteral("workspace") : base);
+        wanted.insert(folder, source);
+    }
+    QStringList sites;
+    if (const auto environment = mEnvironmentFolder ? mEnvironmentFolder() : QString();
+        !environment.isEmpty())
+        sites << environment + "/" SWMMVIS_SITE_RELATIVE;
+    sites << mEnvironments->pythonHome() + "/" SWMMVIS_SITE_RELATIVE;
+    for (const auto &package : readPackages(sites)) {
+        Source source;
+        source.package = true;
+        source.title = package.name;
+        source.slug = unique(package.slug);
+        source.version = package.version;
+        source.license = package.license;
+        source.files = package.files;
+        source.modules = package.modules;
+        wanted.insert("package:" + package.slug, source);
     }
     QStringList dropped;
-    for (auto it = mSources.cbegin(); it != mSources.cend(); ++it)
-        if (!wanted.contains(it.key()) ||
-            wanted[it.key()] != qMakePair(it->slug, it->title)) // ids change: register again
+    for (auto it = mSources.cbegin(); it != mSources.cend(); ++it) {
+        const auto want = wanted.value(it.key());
+        if (!wanted.contains(it.key()) || want.slug != it->slug || want.title != it->title ||
+            want.files != it->files || want.version != it->version) // ids change: register again
             dropped << it.key();
+    }
     for (const auto &folder : dropped)
         dropSource(folder);
     for (auto it = wanted.cbegin(); it != wanted.cend(); ++it) {
         if (mSources.contains(it.key()))
             continue;
-        Source source;
-        source.slug = it->first;
-        source.title = it->second;
+        Source source = it.value();
         source.timer = new QTimer(this);
         source.timer->setSingleShot(true);
         source.timer->setInterval(200);
@@ -186,7 +293,7 @@ void ToolCatalog::pathChanged(const QString &path)
 {
     for (auto it = mSources.cbegin(); it != mSources.cend(); ++it) {
         const auto tools = toolsFolder(it.key());
-        if (path == it.key() || path == tools || QFileInfo(path).path() == tools)
+        if (!it->package && (path == it.key() || path == tools || QFileInfo(path).path() == tools))
             it->timer->start();
     }
 }
@@ -200,8 +307,9 @@ void ToolCatalog::scan(const QString &folder)
         it->again = true;
         return;
     }
-    watch(folder);
-    const auto files = pythonFiles(toolsFolder(folder));
+    if (!it->package)
+        watch(folder);
+    const auto files = it->package ? it->files : pythonFiles(toolsFolder(folder));
     if (files.isEmpty()) {
         apply(folder, {});
         return;
@@ -216,8 +324,10 @@ void ToolCatalog::scan(const QString &folder)
     process->setProcessEnvironment(environment);
     process->setProgram(mEnvironments->basePython());
     process->setArguments({"-I", "-B", "-m", "swmmvis._toolscan"});
-    process->setWorkingDirectory(folder);
-    const auto done = [this, folder, process](const QString &failure) {
+    process->setWorkingDirectory(it->package ? QFileInfo(files.first()).path() : folder);
+    const auto where = it->package ? tr("package %1").arg(it->title)
+                                   : QDir::toNativeSeparators(toolsFolder(folder));
+    const auto done = [this, folder, process, where](const QString &failure) {
         auto source = mSources.find(folder);
         process->deleteLater();
         if (source == mSources.end() || source->scan != process)
@@ -229,13 +339,10 @@ void ToolCatalog::scan(const QString &folder)
             if (parse.error == QJsonParseError::NoError)
                 apply(folder, answer.object()["files"].toObject());
             else
-                warn(tr("Python tools in %1 could not be read: %2")
-                         .arg(QDir::toNativeSeparators(toolsFolder(folder)), parse.errorString()),
+                warn(tr("Python tools in %1 could not be read: %2").arg(where, parse.errorString()),
                      {}, 0);
         } else {
-            warn(tr("Python tools in %1 could not be read: %2")
-                     .arg(QDir::toNativeSeparators(toolsFolder(folder)), failure),
-                 {}, 0);
+            warn(tr("Python tools in %1 could not be read: %2").arg(where, failure), {}, 0);
         }
         source = mSources.find(folder);
         if (source != mSources.end() && source->again) {
@@ -290,8 +397,10 @@ void ToolCatalog::apply(const QString &folder, const QJsonObject &files)
             tool["id"] = id;
             tool["source"] = source.slug;
             tool["sourceTitle"] = source.title;
-            tool["workspace"] = folder;
+            tool["workspace"] = source.package ? QString() : folder;
             tool["file"] = path;
+            if (source.package)
+                tool["module"] = source.modules.value(path);
             found.insert(id, tool);
         }
     }

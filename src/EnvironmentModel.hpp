@@ -52,6 +52,8 @@ public:
     static QString pythonIn(const QString &folder);
     /** @brief The base's `python`. */
     QString basePython() const;
+    /** @brief The base runtime's folder (its `sys.prefix`). */
+    QString pythonHome() const { return mPythonHome; }
     /** @brief Whether name can name a new environment. @param[out] why The reason if not. */
     bool isNewName(const QString &name, QString *why) const;
     /** @brief Whether Python can start in a registered environment: its folder is an environment

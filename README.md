@@ -8,8 +8,8 @@ Python scripting for SWMMVis, as a plugin built against the installed SWMMVis GU
 
 ## What it does today
 
-The plugin adds an **Automation** ribbon tab with **Check Python**, **Open Script**, **Run
-Script**, **Run Interactive**, **Run Isolated** and **Stop**, a **Python Console** dock, a
+The plugin adds an **Automation** ribbon tab with **Check Python**, **Open Script**, **New
+Tool**, **Run Script**, **Run Interactive**, **Run Isolated** and **Stop**, a **Python Console** dock, a
 **Workspace** dock, editor tabs (see [Editor](#editor)), Python tools in the Analysis Toolbox
 (see [Python tools](#python-tools)) and a **Python** page in Preferences for environments (see
 [Environments](#environments)). Loading the plugin loads no Python. The first use of a command or of the console:
@@ -265,6 +265,16 @@ def run(ctx, nodes: p.Objects("node", multiple=True), threshold: p.Float(0.5, un
   in SWMMVis.
 - **Errors.** A tool that cannot be read is left out, and Output names its file and line.
 - **Trust.** Only trusted workspaces have tools. Distrusting a workspace removes its tools.
+- **Tool packages.** An installed distribution can add tools: its `entry_points.txt` names modules
+  under `[swmmvis.tools]`. The packages are found in the environment Python runs in (or will
+  start in) and in SWMMVis's own Python, by reading their dist-info text; nothing is imported.
+  - Their tools appear under **Python tools** › the distribution's name, with ids
+    `py.<distribution>.<id>`.
+  - They run by importing the module, so relative imports work.
+  - Their runs record in the trusted workspace of the model's project, else in the user
+    workspace; never beside the package.
+  - Packages found when SWMMVis starts are listed under SWMMVis Automation in Tools ▸ Plugins.
+    One installed later shows its tools at once, and in the Plugins dialog after a restart.
 - **Edits.** Saving a tool file updates its tools within a moment; new files add tools and deleted
   files remove them.
 - **Panels.** A tool's panel is made only when the tool is first opened (listing tools makes
@@ -279,6 +289,29 @@ def run(ctx, nodes: p.Objects("node", multiple=True), threshold: p.Float(0.5, un
   - Text and TimeSeriesName: a line.
 
   The panel also has **Run**, **Cancel** and **Edit Source**, which opens the file at the tool.
+
+### Making tools
+
+- **New Tool** (Automation ribbon) asks for a title. It writes `tools/<title>.py` from a template
+  into the open project's trusted workspace (else the user workspace) and opens it. The tool
+  appears as soon as the file is written.
+- **Save Script as Tool** (in the editor's context menu) writes `tools/<script>_tool.py`. That tool
+  runs the script with `runpy`, so the script's `current_run()` is the tool's run.
+
+### Using tools from scripts
+
+`app.tools.run(tool_id, **values)` runs a tool's function in the calling thread and returns its
+results, a list of dicts with `kind`, `title` and `value` or `path`.
+- **Defaults.** A missing value gets its default: the active model, the selection, or the
+  declared default.
+- **Where results go.** Inside a tool's run, the results also go to that run's History entry;
+  inside a script's run, they only come back to the caller.
+- **Outputs.** The tool writes into the caller's outputs folder. Outside any run, it writes into
+  the user workspace's `outputs`.
+- **Isolated tools.** `isolated=True` applies to the toolbox only; here the tool runs in this
+  thread. `app.tools.run` needs SWMMVis, so an isolated run cannot call it.
+
+`app.tools.list()` lists the tools' ids, titles, files and modules.
 
 ### Running a tool
 
@@ -364,6 +397,7 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_toolscan` | `swmmvis._toolscan` on the base runtime, as SWMMVis runs it: a tool's id, title, docstring description, toolset, tags and typed parameters are read from a file whose import would write a marker, and the marker never appears; aliases of `swmmvis`, `tool` and `swmmvis.params`, bare `@tool`, plain annotated defaults and `validate`; a non-literal argument, an unknown type, a missing annotation, a bad tag or id, a missing context, a duplicate id and a bad category each leave out only their tool, at the decorator's line; a syntax error and a missing file; the scanner's table of types matches `swmmvis.params`; the decorator returns the function unchanged; the runtime is unchanged. |
 | `automation_tools_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. A tool file in the project's workspace registers nothing while the workspace is untrusted. Once trusted, the tool is in the Analysis Toolbox under Python tools › weir_model scripts › Results, with id `py.weir-model-scripts.peak-flow-summary`, its docstring and its tags; the marker its import would write is absent and Python has not started. Editing its title and tags updates the toolbox; a new file adds a tool, a deleted file removes it; a file with a non-literal title is reported in Output at its line. 200 generated tool files in an added trusted folder register, with the time recorded, and no tool dock or panel widget exists; distrusting the folder removes them. The runtime is unchanged. |
 | `automation_tools_run_in_app` | The real SWMMVis with `tests/data/weir_model.inp` and `tests/scripts/tools/run_tools.py` in the project's trusted workspace, with J1 and J2 selected. Every tool opens from its toolbox row. A panel with one field of every type shows its defaults (a 0.5 cms threshold labeled Threshold, limits, the choice, the UTC range), the active model and the selected nodes, and refuses to run without a link. A run of Peak summary with the threshold set to 0.75 completes in History with the value `J1, J2`, its CSV file in the run's outputs and the returned `2`, and `run.json` has the tool and its parameters. A slow tool canceled with History's Cancel is Canceled within 1 s and keeps the file it published first. An isolated tool completes with its value from another process. A tool whose `validate` refuses fails with "Invalid input: n must be positive". A raising tool fails with its error, located in Output. A layer result adds a layer to the project. Edit Source opens the file at the tool's decorator. The runtime is unchanged. |
+| `automation_tools_compose_in_app` | Two starts of the real SWMMVis with `tests/data/weir_model.inp`. First, before Python starts: an environment `toolenv` gets a test wheel `demo-tools` (one tool, a `swmmvis.tools` entry point) and becomes the default; its tool appears under Python tools › demo-tools › Demo and Python has not started. With `run_tools.py` in the trusted project workspace and J1, J2 selected, `tests/scripts/compose_tools.py` runs as a job. It calls `app.tools.run` on Peak summary with values (J1, its CSV in the script's outputs, 1 returned), without nodes (the selection), and on Isolated double (in SWMMVis's process, mode job, 8.0), and `app.tools.list()` lists both workspace and package tools; no History entry is made. New Tool writes `tools/flow_check.py`, opens it, registers Flow check and runs it from its panel. Save Script as Tool on `tests/scripts/report.py` writes `tools/report_tool.py`, which runs the script inside the tool's run. The package's tool runs from its panel, imported by module (`demo_tools.tools`, with a relative import), with its record in the project's workspace, in `toolenv`. The project is saved. Second start, with the first's settings: Tools ▸ Plugins lists demo-tools 1.0 (MIT) under SWMMVis Automation, and its tool is in the toolbox. The runtime is unchanged. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

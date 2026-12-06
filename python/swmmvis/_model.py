@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from ._guard import ReadOnlyView
 from ._host import call, on_gui_thread, run_on_gui
+from ._tools import Tools
 
 _CATEGORIES = ("nodes", "links", "subcatchments", "gages")
 
@@ -250,6 +251,7 @@ class App:
     """The running SWMMVis."""
 
     plots = Plots()
+    tools = Tools()
 
     def instances(self):
         """Every open model."""

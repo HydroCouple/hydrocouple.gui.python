@@ -14,8 +14,10 @@
  * runs its file, a `# %%` cell or a selection, and completes, explains and renames names through
  * a language server for its workspace. Python tools in a trusted workspace's `tools/` folder appear
  * in the Analysis Toolbox, read from their syntax tree by a child process of the bundled Python;
- * a tool's panel runs it as a job, or isolated, and History shows its results. Loading the plugin
- * loads no Python.
+ * a tool's panel runs it as a job, or isolated, and History shows its results. Installed packages
+ * that advertise `swmmvis.tools` entry points add tools too, and are listed as this plugin's
+ * children. "New Tool" writes a tool from a template; scripts call tools with `app.tools.run`.
+ * Loading the plugin loads no Python.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -45,6 +47,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QFileDialog>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPointer>
 
@@ -105,8 +110,48 @@ public:
         auto *workspaces = new WorkspaceModel(host, environments, host->lifetime());
         workspaces->setObjectName("ext." + info().id + ".workspaces");
         environmentJobs->setWorkspaces(workspaces);
-        auto *tools = new ToolCatalog(host, workspaces, environments, host->lifetime());
+        // Tool packages come from the environment Python runs in, or the one it will start in.
+        const auto environmentFolder = [session = mSession.data(), environments, workspaces]() {
+            if (session->state() == "running")
+                return session->environmentFolder();
+            const auto project = workspaces->projectEnvironment();
+            const auto name = project.isEmpty() ? environments->defaultEnvironment() : project;
+            QString why;
+            return name == EnvironmentModel::base() || !environments->canStartIn(name, &why)
+                       ? QString()
+                       : environments->path(name);
+        };
+        auto *tools =
+            new ToolCatalog(host, workspaces, environments, environmentFolder, host->lifetime());
         tools->setObjectName("ext." + info().id + ".tools");
+        mTools = tools;
+        connect(mSession, &PythonSession::changed, tools, &ToolCatalog::updateSources);
+        api->setCatalogSink([tools](const QString &method, const QJsonObject &arguments,
+                                    QString *why) -> QJsonValue {
+            if (method == "Tools.list") {
+                QJsonArray list;
+                for (const auto &item : tools->tools()) {
+                    const auto tool = item.toMap();
+                    list.append(QJsonObject{{"id", tool["id"].toString()},
+                                            {"title", tool["title"].toString()},
+                                            {"file", tool["file"].toString()},
+                                            {"module", tool["module"].toString()}});
+                }
+                return list;
+            }
+            if (method == "Tools.get") {
+                const auto id = arguments["id"].toString();
+                auto tool = QJsonObject::fromVariantMap(tools->tool(id));
+                if (tool.isEmpty()) {
+                    *why = tr("No Python tool %1 is in the Analysis Toolbox.").arg(id);
+                    return {};
+                }
+                tool["userWorkspace"] = WorkspaceModel::userFolder();
+                return tool;
+            }
+            *why = tr("Unknown call %1.").arg(method);
+            return {};
+        });
         mSession->setEnvironmentResolver([environments, workspaces,
                                           host]() -> PythonSession::Environment {
             const auto project = workspaces->projectEnvironment();
@@ -188,6 +233,15 @@ public:
             if (!path.isEmpty())
                 editor->open(path);
         });
+        auto *newTool = new QAction(tr("New Tool"), host->lifetime());
+        newTool->setToolTip(tr("Make a Python tool for the Analysis Toolbox from a template"));
+        connect(newTool, &QAction::triggered, editor, [host, editor]() {
+            bool ok = false;
+            const auto title = QInputDialog::getText(host->ui()->mainWindow(), tr("New Tool"),
+                                                     tr("Title:"), QLineEdit::Normal, {}, &ok);
+            if (ok && !title.trimmed().isEmpty())
+                editor->newTool(title);
+        });
         auto *stop = new QAction(tr("Stop"), host->lifetime());
         stop->setToolTip(tr("Stop the running script"));
         stop->setEnabled(false);
@@ -198,14 +252,15 @@ public:
             for (auto *action : {job, interactive, isolated})
                 action->setEnabled(idle);
         });
-        const RibbonTabSpec tab{
-            "automation",
-            tr("Automation"),
-            false,
-            {{tr("Python"),
-              {"check", "open-script", "run-script", "run-interactive", "run-isolated", "stop"}}}};
+        const RibbonTabSpec tab{"automation",
+                                tr("Automation"),
+                                false,
+                                {{tr("Python"),
+                                  {"check", "open-script", "new-tool", "run-script",
+                                   "run-interactive", "run-isolated", "stop"}}}};
         if (!host->ui()->registerAction("check", check) ||
             !host->ui()->registerAction("open-script", open) ||
+            !host->ui()->registerAction("new-tool", newTool) ||
             !host->ui()->registerAction("run-script", job) ||
             !host->ui()->registerAction("run-interactive", interactive) ||
             !host->ui()->registerAction("run-isolated", isolated) ||
@@ -255,6 +310,24 @@ public:
         if (mSession)
             mSession->detach();
     }
+    /** @brief One child per Python tool package found at load (the host asks once). */
+    QList<ExtensionInfo> children() const override
+    {
+        QList<ExtensionInfo> list;
+        for (const auto &item : mTools ? mTools->packages() : QVariantList()) {
+            const auto package = item.toMap();
+            ExtensionInfo child;
+            child.id = info().id + "." + package["slug"].toString();
+            child.caption = package["distribution"].toString();
+            child.description =
+                tr("Python tools from %1").arg(package["modules"].toStringList().join(", "));
+            child.version = package["version"].toString();
+            child.licenseType = package["license"].toString();
+            child.tags = {"python", "tools"};
+            list << child;
+        }
+        return list;
+    }
     QStringList contributions() const override
     {
         return {"ribbon", "dock", "document-view", "preferences", "toolbox"};
@@ -266,6 +339,7 @@ private:
     std::unique_ptr<EditorViewFactory> mEditorFactory;    ///< Borrowed by the host.
     std::unique_ptr<WorkspacePanelFactory> mWorkspaceFactory;    ///< Borrowed by the host.
     std::unique_ptr<EnvironmentPreferencesFactory> mPreferences; ///< Borrowed by the host.
+    QPointer<ToolCatalog> mTools;
 };
 
 #include "Extension.moc"

@@ -52,6 +52,11 @@ def end():
     _current = None
 
 
+def active():
+    """The current run, or None."""
+    return _current
+
+
 def current_run():
     """The run of the script SWMMVis is running."""
     if _current is None:

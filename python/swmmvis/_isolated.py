@@ -31,7 +31,7 @@ def main(folder):
     _run.begin(context)
     try:
         if tool:
-            function = _tools.load(script, tool["function"])
+            function = _tools.load(script, tool["function"], tool.get("module"))
             _tools.call_tool(function, tool.get("parameters", {}), context)
         else:
             runpy.run_path(script, run_name="__main__")

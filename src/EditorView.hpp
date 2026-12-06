@@ -3,12 +3,12 @@
  * @brief An editor tab: one ScriptDocument in a CodeEdit, with its commands and a find bar.
  * @details The toolbar has Save, Run, Run Interactive, Run Isolated, Run Selection, Run Cell and
  * Stop. Comment, Find, Go to Line, Complete, Go to Definition, Rename and Organize Imports are
- * commands of the view too, also in the text's context menu. The view sends file, run and language
+ * commands of the view too, also in the text's context menu, as is Save Script as Tool. The view sends file, run and language
  * commands to EditorController and edits the text itself. objectNames, under `<prefix>.editor`:
  * `view`, `text` (the CodeEdit), the actions (`save`, `run`, `run-interactive`, `run-isolated`,
  * `run-selection`, `run-cell`, `stop`, `comment`, `find`, `go-to-line`, `complete`,
- * `go-to-definition`, `rename`, `organize-imports`), `completions` (the completion popup),
- * `find.text` and `find.replace`.
+ * `go-to-definition`, `rename`, `organize-imports`, `save-as-tool`), `completions` (the completion
+ * popup), `find.text` and `find.replace`.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.

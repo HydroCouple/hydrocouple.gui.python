@@ -9,7 +9,7 @@
  * answer on any thread: `Host.on_gui_thread`, `Run.progress`, `Run.cancelled` (whether the
  * current run was asked to stop), `Output.location` (a located line in the plugin's Output) and
  * every `Console.` call (to the console sink). `Tool.publish` hands a tool's result or message to
- * the tool sink on the GUI thread. `Instance.solver` and
+ * the tool sink on the GUI thread; `Tools.get` and `Tools.list` ask the catalog sink. `Instance.solver` and
  * `Instance.native_edit` open a scope that Python ends with `Scope.end`; `Run.wait` refuses to
  * wait while a scope is open, because the SDK forbids an event loop inside one.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
@@ -67,6 +67,10 @@ public:
     void setCancelledSink(std::function<bool()> sink);
     /** @brief Receiver of `Tool.publish` on the GUI thread; returns why it was refused, or empty. */
     void setToolSink(std::function<QString(const QJsonObject &)> sink);
+    /** @brief Answer of `Tools.` calls (method, arguments, why) on the GUI thread; why set when
+     * refused. */
+    void
+    setCatalogSink(std::function<QJsonValue(const QString &, const QJsonObject &, QString *)> sink);
 
 private:
     struct Scope;
@@ -89,5 +93,6 @@ private:
     std::function<void(const QString &, const QJsonObject &)> mConsole;
     std::function<bool()> mCancelled;
     std::function<QString(const QJsonObject &)> mTool;
+    std::function<QJsonValue(const QString &, const QJsonObject &, QString *)> mCatalog;
 };
 }

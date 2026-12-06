@@ -80,19 +80,22 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
     auto *organize =
         command("organize-imports", tr("Organize Imports"),
                 tr("Sort and group the imports with ruff"), Qt::ALT | Qt::SHIFT | Qt::Key_O);
+    auto *asTool = command("save-as-tool", tr("Save Script as Tool"),
+                           tr("Make a tool in the workspace's tools folder that runs this script"));
     for (auto *action : {save, run, interactive, isolated, selection, cell, stop})
         bar->addAction(action);
     mEdit->setCommands(actions());
     mEdit->completer()->popup()->setObjectName(prefix + ".editor.completions");
     mEdit->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(mEdit, &QWidget::customContextMenuRequested, this,
-            [this, definition, rename, organize, comment, findCommand](const QPoint &point) {
-                std::unique_ptr<QMenu> menu(mEdit->createStandardContextMenu(point));
-                menu->addSeparator();
-                for (auto *action : {definition, rename, organize, comment, findCommand})
-                    menu->addAction(action);
-                menu->exec(mEdit->viewport()->mapToGlobal(point));
-            });
+    connect(
+        mEdit, &QWidget::customContextMenuRequested, this,
+        [this, definition, rename, organize, comment, findCommand, asTool](const QPoint &point) {
+            std::unique_ptr<QMenu> menu(mEdit->createStandardContextMenu(point));
+            menu->addSeparator();
+            for (auto *action : {definition, rename, organize, comment, findCommand, asTool})
+                menu->addAction(action);
+            menu->exec(mEdit->viewport()->mapToGlobal(point));
+        });
     layout->addWidget(mEdit, 1);
 
     // Find bar.
@@ -135,6 +138,10 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
             if (mController)
                 mController->run(this, mode);
         });
+    connect(asTool, &QAction::triggered, this, [this]() {
+        if (mController && mDocument)
+            mController->saveScriptAsTool(mDocument->path());
+    });
     connect(selection, &QAction::triggered, this, [this]() {
         if (mController)
             mController->runCode(this, true);

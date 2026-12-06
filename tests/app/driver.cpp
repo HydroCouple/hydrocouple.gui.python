@@ -58,6 +58,14 @@
  *   whose record has the tool's parameters; a slow run canceled from History within 1 s, keeping
  *   the file it published first; an isolated run; a refused validation; a raising tool located in
  *   Output; a layer result added to the project; Edit Source opens the file at the tool.
+ * - `tools-compose` (launch 1 of 2): waits for the model; before Python starts, an environment
+ *   `toolenv` with a test package advertising a `swmmvis.tools` entry point is made the default,
+ *   and the package's tool appears in the toolbox; with run_tools.py in the trusted project
+ *   workspace and J1, J2 selected, AUTOMATION_TEST_SCRIPTS/compose_tools.py runs as a job and
+ *   calls tools with app.tools.run; New Tool and Save Script as Tool make tools that run from
+ *   their panels; the package's tool runs from its panel.
+ * - `tools-compose-reopen` (launch 2): the Plugins dialog lists the package under SWMMVis
+ *   Automation, and its tool is in the toolbox.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -102,6 +110,8 @@
 #include <QFileSystemModel>
 #include <QLabel>
 #include <QTreeView>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QMdiArea>
 #include <QMessageBox>
 #include <QNetworkProxy>
@@ -193,7 +203,8 @@ public:
             scenario == "environments" || scenario == "workspaces" ||
             scenario == "workspaces-reopen" || scenario == "editor" ||
             scenario == "editor-reopen" || scenario == "language" || scenario == "tools" ||
-            scenario == "tools-run") {
+            scenario == "tools-run" || scenario == "tools-compose" ||
+            scenario == "tools-compose-reopen") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -316,7 +327,8 @@ private:
             if (!mSettingsBefore.contains(key))
                 left[key] = QJsonValue::fromVariant(settings.value(key));
         mReport["settingsLeftByTest"] = left;
-        if (ok && (mReport["scenario"] == "workspaces" || mReport["scenario"] == "editor")) {
+        if (ok && (mReport["scenario"] == "workspaces" || mReport["scenario"] == "editor" ||
+                   mReport["scenario"] == "tools-compose")) {
             // What the next start of the application would find; workspaces-reopen reads it.
             QSettings saved(settingsFile(), QSettings::IniFormat);
             saved.clear();
@@ -377,6 +389,10 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveTools);
             else if (mReport["scenario"] == "tools-run")
                 QTimer::singleShot(500, this, &AutomationDriver::driveToolsRun);
+            else if (mReport["scenario"] == "tools-compose")
+                QTimer::singleShot(500, this, &AutomationDriver::driveToolsCompose);
+            else if (mReport["scenario"] == "tools-compose-reopen")
+                QTimer::singleShot(500, this, &AutomationDriver::driveToolsComposeReopen);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -2313,6 +2329,13 @@ private:
         finish(ok);
     }
 
+    /** @brief The names in "A, B" text, sorted: the host's selection has no fixed order. */
+    static QStringList sortedNames(const QString &text)
+    {
+        auto names = text.split(", ", Qt::SkipEmptyParts);
+        names.sort();
+        return names;
+    }
     /** @brief The Analysis Toolbox's History: the runs panel that lists every plugin's runs. */
     static QWidget *history()
     {
@@ -2475,7 +2498,7 @@ private:
             every["series"] = series->text() == "TS1";
         if (auto *nodes = toolPart<QLineEdit>(panel, "param.nodes")) {
             every["nodesText"] = nodes->text();
-            every["nodesFromSelection"] = nodes->text() == "J1, J2";
+            every["nodesFromSelection"] = sortedNames(nodes->text()) == QStringList{"J1", "J2"};
         }
         if (auto *link = toolPart<QLineEdit>(panel, "param.link"))
             every["linkEmpty"] = link->text().isEmpty();
@@ -2505,13 +2528,14 @@ private:
         auto entry = historyRecord(base + "summary");
         summary["history"] = entry;
         const auto results = entry["results"].toObject();
-        summary["value"] = results["Nodes"].toString() == "J1, J2";
+        summary["value"] = sortedNames(results["Nodes"].toString()) == QStringList{"J1", "J2"};
         summary["file"] = results["Summary table"].toString().endsWith("/outputs/summary.csv") &&
                           QFileInfo::exists(results["Summary table"].toString());
         summary["returned"] = results["Result"].toString() == "2";
         summary["message"] = entry["messages"].toString().contains("float threshold 0.75");
-        summary["table"] = readText(results["Summary table"].toString()) ==
-                           "node,threshold,mode\nJ1,0.75,max\nJ2,0.75,max\n";
+        auto rows = readText(results["Summary table"].toString()).split('\n', Qt::SkipEmptyParts);
+        rows.sort();
+        summary["table"] = rows == QStringList{"J1,0.75,max", "J2,0.75,max", "node,threshold,mode"};
         const auto record = lastRecord();
         const auto tool = record["tool"].toObject();
         summary["recordTool"] = tool["id"].toString() == base + "summary" &&
@@ -2624,6 +2648,245 @@ private:
         mReport["source"] = source;
         checks["editSourceOpensTool"] = allTrue(source);
 
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    /** @brief Open the tool titled title from the toolbox and run it; return its History entry
+     * once it is no longer Running. */
+    QJsonObject runFromPanel(QObject *runs, const QString &title, const QString &id)
+    {
+        openToolRow(title);
+        auto *panel = toolPanel(id);
+        QJsonObject result{{"clicked", clickPart(panel, "run")}};
+        result["finished"] = waitFor(
+            [&] {
+                const auto status = historyStatus(id);
+                return !status.isEmpty() && status != "Running" && status != "Canceling" &&
+                       runs->property("state").toString() == "idle";
+            },
+            120000);
+        result["history"] = historyRecord(id);
+        result["folder"] = runs->property("folder").toString();
+        return result;
+    }
+
+    void driveToolsCompose()
+    {
+        QJsonObject checks;
+        QJsonArray commands;
+        auto *catalog = pluginObject("tools");
+        auto *workspaces = pluginObject("workspaces");
+        auto *runs = pluginObject("runs");
+        auto *editor = pluginObject("editor");
+        auto *environments = pluginObject("environments");
+        auto *controller = pluginObject("environments.controller");
+        auto *python = findSession(findAction());
+        auto *instance = mHost->activeInstance();
+        checks["found"] =
+            catalog && workspaces && runs && editor && environments && controller && python;
+        if (!checks["found"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto tests = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"));
+        const auto scripts = run.filePath("scripts");
+        const QString base = "py.weir-model-scripts.";
+        const auto idle = [runs] { return runs->property("state").toString() == "idle"; };
+
+        // A package's tool, from the environment Python will start in.
+        QJsonObject package;
+        invoke<bool>(controller, "create", QString("toolenv"), run.filePath("envs/toolenv"));
+        package["created"] = waitFor(
+            [&] {
+                return !controller->property("busy").toBool() &&
+                       invoke<QString>(environments, "status", QString("toolenv")) == "Ready";
+            },
+            120000);
+        runProgram(run.filePath("envs/toolenv/bin/python3"),
+                   {"-I", "-B", tests.filePath("../python/dummy_wheels.py"), "--tool-package",
+                    run.filePath("wheels")},
+                   &commands);
+        invoke<bool>(controller, "install", QString("toolenv"),
+                     run.filePath("wheels/demo_tools-1.0-py3-none-any.whl"));
+        waitFor([&] { return !controller->property("busy").toBool(); }, 120000);
+        package["installed"] = QFileInfo::exists(
+            run.filePath("envs/toolenv/lib/python3.13/site-packages/demo_tools/tools.py"));
+        package["default"] =
+            invoke<bool>(environments, "setDefaultEnvironment", QString("toolenv"));
+        package["appeared"] =
+            waitFor([&] { return !toolboxPath("Greet from a package").isEmpty(); }, 30000);
+        package["path"] = QJsonArray::fromStringList(toolboxPath("Greet from a package"));
+        package["underPackage"] =
+            toolboxPath("Greet from a package") ==
+            QStringList{"Python tools", "demo-tools", "Demo", "Greet from a package"};
+        package["pythonNotStarted"] = python->property("state").toString() == "not-started";
+        mReport["package"] = package;
+        checks["packageToolAppears"] = allTrue(package);
+
+        // app.tools.run from a job script: values, defaults, and an isolated tool in process.
+        QJsonObject composed;
+        QDir().mkpath(scripts + "/tools");
+        QFile::copy(tests.filePath("tools/run_tools.py"), scripts + "/tools/run_tools.py");
+        QFile::copy(tests.filePath("compose_tools.py"), scripts + "/compose_tools.py");
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, scripts);
+        composed["registered"] =
+            waitFor([&] { return !toolboxPath("Peak summary").isEmpty(); }, 30000);
+        instance->select({{{"type", 1}, {"name", "J1"}}, {{"type", 1}, {"name", "J2"}}});
+        const auto folder = startRun(runs, scripts + "/compose_tools.py", "job");
+        composed["ran"] = waitFor(idle, 120000) &&
+                          readJson(folder + "/run.json")["status"].toString() == "succeeded";
+        const auto result = readJson(folder + "/outputs/composed.json");
+        mReport["composedJson"] = result;
+        const auto values = [](const QJsonValue &list) {
+            QJsonObject map;
+            for (const auto &entry : list.toArray()) {
+                const auto object = entry.toObject();
+                map[object["title"].toString()] =
+                    object.contains("value") ? object["value"] : object["path"];
+            }
+            return map;
+        };
+        const auto given = values(result["given"]);
+        const auto defaulted = values(result["defaulted"]);
+        const auto isolated = values(result["isolated"]);
+        composed["givenValues"] = given["Nodes"].toString() == "J1" &&
+                                  given["Result"].toString() == "1" &&
+                                  given["Summary table"].toString().startsWith(folder);
+        composed["defaultsFromSelection"] =
+            sortedNames(defaulted["Nodes"].toString()) == QStringList{"J1", "J2"};
+        composed["isolatedToolInProcess"] =
+            isolated["Doubled"].toString() == "8.0" && isolated["Mode"].toString() == "job" &&
+            isolated["Process"].toString() == QString::number(result["pid"].toInt()) &&
+            result["pid"].toInt() == QCoreApplication::applicationPid();
+        QStringList listed;
+        for (const auto &id : result["listed"].toArray())
+            listed << id.toString();
+        composed["listed"] =
+            listed.contains(base + "summary") && listed.contains("py.demo-tools.greet");
+        composed["noHistoryEntry"] = historyEntry(base + "isolated-double") < 0;
+        mReport["composed"] = composed;
+        checks["appToolsRunComposes"] = allTrue(composed);
+
+        // New Tool: a template file, opened, registered and run.
+        QJsonObject created;
+        const auto path = invoke<QString>(editor, "newTool", QString("Flow check"), QString());
+        created["path"] = path;
+        created["inTools"] = path == scripts + "/tools/flow_check.py" && QFileInfo::exists(path);
+        created["opened"] = waitFor([&] { return editorText(path) != nullptr; }, 10000);
+        created["registered"] =
+            waitFor([&] { return !toolboxPath("Flow check").isEmpty(); }, 30000);
+        const auto flow = runFromPanel(runs, "Flow check", base + "flow-check");
+        created["run"] = flow;
+        created["completed"] = flow["history"].toObject()["status"].toString() == "Completed" &&
+                               flow["history"].toObject()["results"].toObject()["Value"] == "1.0";
+        mReport["created"] = created;
+        checks["newToolRuns"] = allTrue(created);
+
+        // Save Script as Tool: a wrapper that runs the script inside the tool's run.
+        QJsonObject saved;
+        QFile::copy(tests.filePath("report.py"), scripts + "/report.py");
+        const auto wrapper = invoke<QString>(editor, "saveScriptAsTool", scripts + "/report.py");
+        saved["path"] = wrapper;
+        saved["inTools"] =
+            wrapper == scripts + "/tools/report_tool.py" && QFileInfo::exists(wrapper);
+        saved["opened"] = waitFor([&] { return editorText(wrapper) != nullptr; }, 10000);
+        saved["registered"] =
+            waitFor([&] { return !toolboxPath("Run report.py").isEmpty(); }, 30000);
+        const auto report = runFromPanel(runs, "Run report.py", base + "report-script");
+        saved["run"] = report;
+        saved["completed"] = report["history"].toObject()["status"].toString() == "Completed";
+        saved["scriptRanInTheToolRun"] =
+            readText(report["folder"].toString() + "/outputs/report.txt") == "report from job\n";
+        mReport["saved"] = saved;
+        checks["scriptSavedAsToolRuns"] = allTrue(saved);
+
+        // The package's tool runs from its panel; its record is in the project's workspace.
+        QJsonObject packaged;
+        const auto greet = runFromPanel(runs, "Greet from a package", "py.demo-tools.greet");
+        packaged["run"] = greet;
+        packaged["completed"] =
+            greet["history"].toObject()["status"].toString() == "Completed" &&
+            greet["history"].toObject()["results"].toObject()["Greeting"] == "hello world";
+        const auto record = readJson(greet["folder"].toString() + "/run.json");
+        packaged["module"] = record["tool"].toObject()["module"].toString() == "demo_tools.tools";
+        packaged["recordInProject"] =
+            greet["folder"].toString().startsWith(scripts + "/.swmmvis/runs/");
+        packaged["pythonInToolenv"] = python->property("environment").toString() == "toolenv";
+        mReport["packaged"] = packaged;
+        checks["packageToolRuns"] = allTrue(packaged);
+
+        // Save the project for the second start.
+        auto *save = mHost->ui()->mainWindow()->findChild<QAction *>("actionSave");
+        if (save)
+            save->trigger();
+        checks["projectSaved"] =
+            waitFor([&] { return QFileInfo::exists(run.filePath("weir_model.oswp")); }, 10000);
+
+        mReport["commands"] = commands;
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    void driveToolsComposeReopen()
+    {
+        QJsonObject checks;
+        checks["settingsCarried"] = mSettingsCarried;
+        // The Plugins dialog is modal: read it from a timer while it is open, then close it.
+        QJsonArray children, rows;
+        bool seen = false;
+        auto *reader = new QTimer(this);
+        connect(reader, &QTimer::timeout, this, [&]() {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->objectName() != "PluginsDialog")
+                return;
+            // Plugins are grouped under category rows; find the plugin's row anywhere.
+            if (auto *tree = dialog->findChild<QTreeWidget *>("pluginsTree"))
+                for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+                    auto *item = *it;
+                    if (item->text(0) != "SWMMVis Automation")
+                        continue;
+                    rows.append(QJsonObject{{"caption", item->text(0)},
+                                            {"id", item->data(0, Qt::UserRole).toString()},
+                                            {"children", item->childCount()}});
+                    for (int j = 0; j < item->childCount(); ++j)
+                        children.append(QJsonObject{{"caption", item->child(j)->text(0)},
+                                                    {"version", item->child(j)->text(1)},
+                                                    {"license", item->child(j)->text(3)}});
+                }
+            seen = true;
+            reader->stop();
+            dialog->reject();
+        });
+        reader->start(200);
+        auto *plugins = mHost->ui()->mainWindow()->findChild<QAction *>("actionPlugins");
+        checks["pluginsAction"] = plugins != nullptr;
+        if (plugins)
+            plugins->trigger();
+        reader->stop();
+        reader->deleteLater();
+        mReport["children"] = children;
+        mReport["pluginRows"] = rows;
+        checks["dialogRead"] = seen;
+        bool listed = false;
+        for (const auto &child : children)
+            listed = listed ||
+                     (child.toObject()["caption"] == "demo-tools" &&
+                      child.toObject()["version"] == "1.0" && child.toObject()["license"] == "MIT");
+        checks["packageListedAsChild"] = listed;
+        checks["packageToolInToolbox"] =
+            waitFor([&] { return !toolboxPath("Greet from a package").isEmpty(); }, 30000);
         mReport["output"] = output();
         bool ok = true;
         for (const auto &value : checks)

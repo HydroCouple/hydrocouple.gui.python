@@ -76,6 +76,6 @@ def run_tool(folder):
     context = _tools.ToolContext(folder, record["mode"], record.get("snapshot"), tool["id"])
 
     def body():
-        function = _tools.load(tool["file"], tool["function"])
+        function = _tools.load(tool["file"], tool["function"], tool.get("module"))
         _tools.call_tool(function, tool.get("parameters", {}), context)
     _recorded(folder, record["mode"], tool["file"], body, context)

@@ -36,8 +36,9 @@
  * startTool() runs a Python tool (ToolCatalog) with its parameters: a job, or an isolated run when
  * the tool asks. It is also an Analysis Toolbox run (IToolRuns): its job runs under that run, its
  * progress, messages and results (`ctx.result_value`, `result_file`, `result_layer`) appear in
- * History, and History's Cancel stops it as Stop does. The record gains `tool` (id, file,
- * function, line, parameters) and `results`. Its folder is named after the tool's id. When the
+ * History, and History's Cancel stops it as Stop does. The record gains `tool` (id, file, module,
+ * function, line, parameters) and `results`. Its folder is named after the tool's id; a package's
+ * tool records in the trusted workspace of its model's project, else the user workspace. When the
  * job ends, the toolbox run settles: Completed (with warnings if the tool posted one), Canceled
  * when stopped, else Failed with the error.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
