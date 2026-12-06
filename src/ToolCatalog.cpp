@@ -378,8 +378,9 @@ void ToolCatalog::registerTool(const QString &folder, const QVariantMap &tool)
                         tool["tags"].toStringList(),
                         tr("Python tools")};
     QString error;
-    // The panel arrives with slice 2t.2; until then the toolbox refuses to open the tool.
-    const auto create = [](ExtensionHost *) -> QWidget * { return nullptr; };
+    const auto create = [this, id](ExtensionHost *) -> QWidget * {
+        return mPanelFactory ? mPanelFactory(id) : nullptr;
+    };
     if (!toolbox->registerTool(spec, this, create, &error)) {
         mHost->ui()->unregisterAction(id);
         delete action;

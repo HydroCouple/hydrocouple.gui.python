@@ -17,3 +17,7 @@ class GuiThreadError(SwmmvisError):
 
 class ReadOnlyError(SwmmvisError):
     """A read lease (``inst.solver(read=True)``) refused a member that changes the model."""
+
+
+class ToolInputError(SwmmvisError):
+    """A tool's ``validate`` refused the values it was given; the text says why."""

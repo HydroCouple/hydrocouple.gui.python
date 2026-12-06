@@ -13,7 +13,11 @@
 SWMMVis reads these annotations from the file's syntax tree without importing it, so their
 arguments must be literals (numbers, strings, lists, True, False, None). Every type also takes
 ``label`` (the field's caption; the parameter's name by default) and ``help`` (its tooltip).
+
+When the tool runs, each type turns the panel's value into what the tool gets (``convert``).
 """
+import datetime
+from pathlib import Path
 
 
 class Parameter:
@@ -27,12 +31,31 @@ class Parameter:
         values = ", ".join(f"{k}={v!r}" for k, v in vars(self).items())
         return f"{type(self).__name__}({values})"
 
+    def convert(self, value, context):
+        """What the tool gets for the panel's value; context is the run's ToolContext."""
+        return value
+
 
 class Session(Parameter):
     """An open model; the tool gets its ``swmmvis.Instance``. The active model by default."""
 
     def __init__(self, *, label=None, help=""):
         super().__init__(label=label, help=help)
+
+    def convert(self, value, context):
+        if context.mode == "isolated":
+            return None  # an isolated run has no live model; it has ctx.snapshot
+        from ._model import App
+
+        app = App()
+        if not value:
+            return app.active_instance()
+        for instance in app.instances():
+            if instance.id == value:
+                return instance
+        from ._errors import SwmmvisError
+
+        raise SwmmvisError(f"The model {value} is not open")
 
 
 class Objects(Parameter):
@@ -44,12 +67,20 @@ class Objects(Parameter):
         self.category = category
         self.multiple = multiple
 
+    def convert(self, value, context):
+        names = [str(v) for v in value] if isinstance(value, (list, tuple)) else (
+            [str(value)] if value else [])
+        return names if self.multiple else (names[0] if names else "")
+
 
 class Layer(Parameter):
     """A map layer of the model's project; the tool gets ``{"id": ..., "title": ...}``."""
 
     def __init__(self, *, label=None, help=""):
         super().__init__(label=label, help=help)
+
+    def convert(self, value, context):
+        return dict(value) if value else None
 
 
 class Results1D(Parameter):
@@ -58,12 +89,18 @@ class Results1D(Parameter):
     def __init__(self, *, label=None, help=""):
         super().__init__(label=label, help=help)
 
+    def convert(self, value, context):
+        return Path(value) if value else None
+
 
 class Results2D(Parameter):
     """A 2D results file; the tool gets its ``pathlib.Path``."""
 
     def __init__(self, *, label=None, help=""):
         super().__init__(label=label, help=help)
+
+    def convert(self, value, context):
+        return Path(value) if value else None
 
 
 class FileIn(Parameter):
@@ -72,6 +109,9 @@ class FileIn(Parameter):
     def __init__(self, filter="", *, label=None, help=""):
         super().__init__(label=label, help=help)
         self.filter = filter
+
+    def convert(self, value, context):
+        return Path(value) if value else None
 
 
 class FileOut(Parameter):
@@ -82,12 +122,19 @@ class FileOut(Parameter):
         self.filter = filter
         self.default = default
 
+    def convert(self, value, context):
+        path = Path(value or self.default)
+        return path if path.is_absolute() else context.outputs / path
+
 
 class FolderIn(Parameter):
     """An existing folder."""
 
     def __init__(self, *, label=None, help=""):
         super().__init__(label=label, help=help)
+
+    def convert(self, value, context):
+        return Path(value) if value else None
 
 
 class FolderOut(Parameter):
@@ -96,6 +143,10 @@ class FolderOut(Parameter):
     def __init__(self, default="", *, label=None, help=""):
         super().__init__(label=label, help=help)
         self.default = default
+
+    def convert(self, value, context):
+        path = Path(value or self.default)
+        return path if path.is_absolute() else context.outputs / path
 
 
 class Float(Parameter):
@@ -110,6 +161,9 @@ class Float(Parameter):
         self.unit = unit
         self.decimals = decimals
 
+    def convert(self, value, context):
+        return float(self.default if value is None else value)
+
 
 class Integer(Parameter):
     """A whole number, with optional limits."""
@@ -120,6 +174,9 @@ class Integer(Parameter):
         self.minimum = minimum
         self.maximum = maximum
 
+    def convert(self, value, context):
+        return int(self.default if value is None else value)
+
 
 class Boolean(Parameter):
     """A check box."""
@@ -127,6 +184,9 @@ class Boolean(Parameter):
     def __init__(self, default=False, *, label=None, help=""):
         super().__init__(label=label, help=help)
         self.default = default
+
+    def convert(self, value, context):
+        return bool(self.default if value is None else value)
 
 
 class Text(Parameter):
@@ -136,6 +196,9 @@ class Text(Parameter):
         super().__init__(label=label, help=help)
         self.default = default
 
+    def convert(self, value, context):
+        return str(self.default if value is None else value)
+
 
 class Choice(Parameter):
     """One of ``options`` (strings); the first by default."""
@@ -144,6 +207,11 @@ class Choice(Parameter):
         super().__init__(label=label, help=help)
         self.options = options
         self.default = default
+
+    def convert(self, value, context):
+        if value is None:
+            value = self.default if self.default is not None else self.options[0]
+        return str(value)
 
 
 class DateTimeRange(Parameter):
@@ -155,6 +223,10 @@ class DateTimeRange(Parameter):
         self.start = start
         self.end = end
 
+    def convert(self, value, context):
+        start, end = value if value else (self.start, self.end)
+        return (datetime.datetime.fromisoformat(start), datetime.datetime.fromisoformat(end))
+
 
 class TimeSeriesName(Parameter):
     """The name of one of the model's time series."""
@@ -162,3 +234,6 @@ class TimeSeriesName(Parameter):
     def __init__(self, default="", *, label=None, help=""):
         super().__init__(label=label, help=help)
         self.default = default
+
+    def convert(self, value, context):
+        return str(self.default if value is None else value)

@@ -11,7 +11,7 @@
  * Each tool gets the id `py.<source>.<tool id>`: the source is the workspace name's slug (`user`
  * for the user workspace; `-2`, `-3` for a repeated slug). It gets one command registered under
  * that id and an Analysis Toolbox entry under "Python tools" › workspace name › its toolset. The
- * toolbox creates a tool's panel only when the tool is first opened.
+ * toolbox creates a tool's panel, through the panel factory, only when the tool is first opened.
  *
  * A QFileSystemWatcher reads a source again 200 ms after its folder or files change. A changed
  * title, description or parameter list updates the tool in place (toolChanged()); changed tags or
@@ -32,10 +32,13 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <functional>
+
 class QAction;
 class QFileSystemWatcher;
 class QProcess;
 class QTimer;
+class QWidget;
 
 namespace OpenSWMM::Sdk
 {
@@ -67,6 +70,12 @@ public:
     Q_INVOKABLE void rescan();
     /** @brief One tool as tools() lists it; empty when there is none. */
     QVariantMap tool(const QString &id) const;
+    /** @brief How a tool's panel is made, on the tool's first opening; without one, opening a
+     * tool is refused. @param[in] factory Called with the tool's id; returns the new panel. */
+    void setPanelFactory(std::function<QWidget *(const QString &id)> factory)
+    {
+        mPanelFactory = std::move(factory);
+    }
 
 signals:
     /** @brief Tools or errors changed. */
@@ -106,5 +115,6 @@ private:
     QMap<QString, Entry> mTools;          ///< By tool id.
     QHash<QString, QVariantList> mErrors; ///< By workspace folder.
     bool mToldNoToolbox = false;
+    std::function<QWidget *(const QString &)> mPanelFactory;
 };
 }

@@ -32,6 +32,14 @@
  *
  * Stop: a job gets KeyboardInterrupt at its next Python bytecode; an isolated run is terminated,
  * then killed after 2 s. An interactive run holds the GUI thread and cannot be stopped.
+ *
+ * startTool() runs a Python tool (ToolCatalog) with its parameters: a job, or an isolated run when
+ * the tool asks. It is also an Analysis Toolbox run (IToolRuns): its job runs under that run, its
+ * progress, messages and results (`ctx.result_value`, `result_file`, `result_layer`) appear in
+ * History, and History's Cancel stops it as Stop does. The record gains `tool` (id, file,
+ * function, line, parameters) and `results`. Its folder is named after the tool's id. When the
+ * job ends, the toolbox run settles: Completed (with warnings if the tool posted one), Canceled
+ * when stopped, else Failed with the error.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -44,11 +52,14 @@
 #include <QStringList>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 namespace OpenSWMM::Sdk
 {
 class ExtensionHost;
+class IJob;
+class IJobContext;
 }
 
 namespace SwmmvisAutomation
@@ -68,6 +79,8 @@ class RunController final : public QObject
     Q_PROPERTY(QString folder READ folder NOTIFY changed)
     /** @brief The current or last run's mode. */
     Q_PROPERTY(QString mode READ mode NOTIFY changed)
+    /** @brief The id of the tool the current run runs; empty when none. */
+    Q_PROPERTY(QString tool READ tool NOTIFY changed)
 public:
     /** @brief Create the controller. @param[in] host Borrowed host. @param[in] session Python.
      * @param[in] api Python's calls into the application. @param[in] console Run channels.
@@ -78,6 +91,7 @@ public:
     QString state() const;
     QString folder() const;
     QString mode() const;
+    QString tool() const;
     /** @brief Refuse scripts of untrusted workspaces and give isolated runs their workspace's
      * environment. @param[in] workspaces Borrowed; outlives the controller. */
     void setWorkspaces(WorkspaceModel *workspaces) { mWorkspaces = workspaces; }
@@ -92,6 +106,15 @@ public:
      * @param[in] firstLine One-based line of origin the code starts at.
      * @return The run folder, or empty when the run was refused (Output says why). */
     QString startCell(const QString &origin, const QString &code, int firstLine);
+    /** @brief Run a tool, as a job or, when it asks, isolated.
+     * @param[in] tool The tool as ToolCatalog lists it. @param[in] values Its parameters' values
+     * by name, as JSON. @param[in] instanceId The model it works on (`IModelInstance::id()`);
+     * empty for the active model. @param[out] why Why it did not start.
+     * @return The run folder, or empty when the run was refused. */
+    QString startTool(const QVariantMap &tool, const QJsonObject &values, const QString &instanceId,
+                      QString *why);
+    /** @brief Cancel the running tool through its Analysis Toolbox run (as History's Cancel). */
+    void cancelTool();
     /** @brief Stop the job or isolated run in progress. */
     Q_INVOKABLE void stop();
     /** @brief Mark the run named by the `activeRun` setting as crashed and report it. Called at
@@ -104,7 +127,15 @@ signals:
 
 private:
     struct Run;
-    QString makeFolder(const QString &script, const QString &outside = {}) const;
+    QString makeFolder(const QString &script, const QString &outside = {},
+                       const QString &name = {}) const;
+    bool isolatedPython(const QString &file, const QString &environment, QString *python,
+                        QString *environmentFolder, QString *why) const;
+    OpenSWMM::Sdk::IJob *submit(const QString &title,
+                                std::function<void(OpenSWMM::Sdk::IJobContext &)> work,
+                                std::function<void(bool, const QString &)> finished);
+    QString publishTool(const QJsonObject &entry);
+    void settleTool(const Run &run, const QString &status, const QJsonObject &exit);
     QString launch(const std::shared_ptr<Run> &run);
     void autosave(Run &run);
     QJsonObject newRecord(const QString &script, const QString &mode, const QString &environment,

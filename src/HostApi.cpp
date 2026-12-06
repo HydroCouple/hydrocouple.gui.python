@@ -91,6 +91,10 @@ int HostApi::call(const QString &method, const QByteArray &arguments, QByteArray
         *reply = R"({"result":null})";
         return Ok;
     }
+    if (method == "Run.cancelled") {
+        *reply = mCancelled && mCancelled() ? R"({"result":true})" : R"({"result":false})";
+        return Ok;
+    }
     if (method.startsWith(QLatin1String("Console."))) {
         if (mConsole)
             mConsole(method, QJsonDocument::fromJson(arguments).object());
@@ -127,6 +131,16 @@ int HostApi::call(const QString &method, const QByteArray &arguments, QByteArray
     if (!posted)
         *reply = tr("SWMMVis could not answer %1 on its GUI thread.").arg(method).toUtf8();
     return posted ? status : int(Refused);
+}
+
+void HostApi::setCancelledSink(std::function<bool()> sink)
+{
+    mCancelled = std::move(sink);
+}
+
+void HostApi::setToolSink(std::function<QString(const QJsonObject &)> sink)
+{
+    mTool = std::move(sink);
 }
 
 void HostApi::setProgressSink(std::function<void(double, const QString &)> sink)
@@ -166,6 +180,12 @@ int HostApi::closeScopes()
 
 QJsonValue HostApi::dispatch(const QString &method, const QJsonObject &arguments)
 {
+    if (method == "Tool.publish") {
+        const auto why = mTool ? mTool(arguments) : tr("No tool is running.");
+        if (!why.isEmpty())
+            throw Refusal{why};
+        return {};
+    }
     if (method == "App.instances") {
         QJsonArray instances;
         for (auto *candidate : mHost->instances())

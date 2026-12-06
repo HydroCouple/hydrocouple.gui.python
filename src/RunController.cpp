@@ -16,7 +16,9 @@
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/IModelInstance.hpp>
 #include <sdk/IProject.hpp>
+#include <sdk/ISessionEvents.hpp>
 #include <sdk/ISettings.hpp>
+#include <sdk/IToolRuns.hpp>
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -73,6 +75,31 @@ void copyTree(const QString &from, const QString &to)
         QFile::copy(file, target);
     }
 }
+/** @brief Put a snapshot of instance in `<folder>/snapshot` and name it in record. */
+void takeSnapshot(QJsonObject &record, const QString &folder, IModelInstance *instance)
+{
+    // The child works on a snapshot of the model, never on the live engine.
+    QString error;
+    const auto snapshot = instance && instance->isOpen() ? instance->snapshot(&error) : QString();
+    if (!snapshot.isEmpty()) {
+        copyTree(QFileInfo(snapshot).path(), folder + "/snapshot");
+        record["snapshot"] = folder + "/snapshot/" + QFileInfo(snapshot).fileName();
+    } else if (!error.isEmpty()) {
+        record["snapshotError"] = error;
+    }
+}
+/** @brief Show progress in a tool's Analysis Toolbox run, from any thread. */
+void postToolProgress(QObject *context, ExtensionHost *host, const QUuid &id, double fraction,
+                      const QString &text)
+{
+    QMetaObject::invokeMethod(
+        context,
+        [host, id, fraction, text] {
+            if (auto *tools = qobject_cast<IToolRuns *>(host->lifetime()))
+                tools->updateToolRun(id, fraction, text);
+        },
+        Qt::QueuedConnection);
+}
 }
 
 /** @brief One run, shared with its worker. */
@@ -83,6 +110,11 @@ struct RunController::Run {
     QStringList arguments;
     QString python;                              ///< The isolated run's interpreter.
     int cellLine = 0;                            ///< A cell's first line in script; 0 for files.
+    QUuid toolRun;  ///< A tool run's Analysis Toolbox run; null for other runs.
+    QString toolId; ///< The tool a tool run runs.
+    QUuid session;  ///< A tool run's model session, for layer results.
+    quint64 generation = 0;
+    bool warned = false;                         ///< The tool posted a warning (GUI thread).
     QJsonObject record;                          ///< GUI thread only.
     IJob *job = nullptr;                         ///< Host-owned; job and isolated runs.
     std::atomic<bool> stopRequested{false};      ///< Set by stop().
@@ -113,15 +145,26 @@ RunController::RunController(ExtensionHost *host, PythonSession *session, HostAp
 {
     // Called on the Python thread that reports progress; the run outlives its worker.
     mApi->setProgressSink([this](double fraction, const QString &text) {
-        if (auto *run = mActive.load())
+        if (auto *run = mActive.load()) {
             run->setProgress(fraction, text);
+            if (!run->toolRun.isNull())
+                postToolProgress(this, mHost, run->toolRun, fraction, text);
+        }
     });
+    mApi->setCancelledSink([this]() {
+        auto *run = mActive.load();
+        return run && run->stopRequested.load();
+    });
+    mApi->setToolSink([this](const QJsonObject &entry) { return publishTool(entry); });
 }
 
 RunController::~RunController()
 {
-    if (mApi)
+    if (mApi) {
         mApi->setProgressSink({});
+        mApi->setCancelledSink({});
+        mApi->setToolSink({});
+    }
 }
 
 QString RunController::state() const
@@ -139,6 +182,11 @@ QString RunController::folder() const
 QString RunController::mode() const
 {
     return mLast ? mLast->mode : QString();
+}
+
+QString RunController::tool() const
+{
+    return mRun ? mRun->toolId : QString();
 }
 
 QString RunController::start(const QString &script, const QString &mode,
@@ -166,19 +214,10 @@ QString RunController::start(const QString &script, const QString &mode,
     }
     // An isolated run of a workspace's script uses the workspace's environment.
     QString python, environmentFolder;
-    if (mode == "isolated" && !environment.isEmpty()) {
-        auto *environments = mWorkspaces->environments();
-        if (!environments->canStartIn(environment, &why)) {
-            mSession->writeLine("error",
-                                tr("%1 did not run: its workspace's environment %2 cannot be "
-                                   "used: %3.")
-                                    .arg(file.fileName(), environment, why));
-            return {};
-        }
-        if (environment != EnvironmentModel::base())
-            environmentFolder = environments->path(environment);
-        python = environmentFolder.isEmpty() ? environments->basePython()
-                                             : EnvironmentModel::pythonIn(environmentFolder);
+    if (mode == "isolated" &&
+        !isolatedPython(file.absoluteFilePath(), environment, &python, &environmentFolder, &why)) {
+        mSession->writeLine("error", why);
+        return {};
     }
     if (!mSession->ensureStarted())
         return {};
@@ -205,20 +244,229 @@ QString RunController::start(const QString &script, const QString &mode,
     run->record["arguments"] = QJsonArray::fromStringList(arguments);
     run->record["folder"] = run->folder;
     if (mode == "isolated") {
-        // The child works on a snapshot of the active model, never on the live engine.
-        QString error;
-        auto *instance = mHost->activeInstance();
-        const auto snapshot =
-            instance && instance->isOpen() ? instance->snapshot(&error) : QString();
-        if (!snapshot.isEmpty()) {
-            copyTree(QFileInfo(snapshot).path(), run->folder + "/snapshot");
-            run->record["snapshot"] = run->folder + "/snapshot/" + QFileInfo(snapshot).fileName();
-        } else if (!error.isEmpty()) {
-            run->record["snapshotError"] = error;
-        }
+        takeSnapshot(run->record, run->folder, mHost->activeInstance());
         run->record["engineImage"] = mSession->engineImage();
     }
     return launch(run);
+}
+
+QString RunController::startTool(const QVariantMap &tool, const QJsonObject &values,
+                                 const QString &instanceId, QString *why)
+{
+    const auto refuse = [why](const QString &text) {
+        if (why)
+            *why = text;
+        return QString();
+    };
+    auto *tools = qobject_cast<IToolRuns *>(mHost->lifetime());
+    const auto title = tool["title"].toString();
+    const auto path = tool["file"].toString();
+    const QFileInfo file(path);
+    if (!tools)
+        return refuse(tr("This SWMMVis cannot run tools from the Analysis Toolbox."));
+    if (mRun)
+        return refuse(
+            tr("%1 is running; %2 did not start.").arg(QFileInfo(mRun->script).fileName(), title));
+    if (!file.isFile())
+        return refuse(tr("%1 is not a file.").arg(QDir::toNativeSeparators(path)));
+    // Before Python starts: an untrusted workspace's tool runs no code at all.
+    QString environment, reason;
+    if (mWorkspaces && !mWorkspaces->checkRun(file.absoluteFilePath(), &environment, &reason))
+        return refuse(reason);
+    const QString mode = tool["isolated"].toBool() ? "isolated" : "job";
+    QString python, environmentFolder;
+    if (mode == "isolated" &&
+        !isolatedPython(file.absoluteFilePath(), environment, &python, &environmentFolder, &reason))
+        return refuse(reason);
+    if (!mSession->ensureStarted())
+        return refuse(tr("Python did not start; Output says why."));
+    // The model the tool works on: its Session parameter's, else the active one.
+    IModelInstance *instance = nullptr;
+    for (auto *candidate : mHost->instances())
+        if (candidate->isOpen() && candidate->id().toString(QUuid::WithoutBraces) == instanceId)
+            instance = candidate;
+    if (!instance)
+        instance = mHost->activeInstance();
+    QUuid session;
+    quint64 generation = 0;
+    if (auto *sessions = qobject_cast<ISessionEvents *>(mHost->lifetime()); sessions && instance)
+        for (const auto &state : sessions->stateSnapshot().sessions)
+            if (sessions->resolveSession(state.sessionId) == instance) {
+                session = state.sessionId;
+                generation = state.loadGeneration;
+            }
+    auto run = std::make_shared<Run>();
+    run->script = file.absoluteFilePath();
+    run->mode = mode;
+    run->python = python.isEmpty() ? mSession->pythonExecutable() : python;
+    run->toolId = tool["id"].toString();
+    run->session = session;
+    run->generation = generation;
+    run->folder = makeFolder(run->script, {}, tool["localId"].toString());
+    if (run->folder.isEmpty() || !QDir(run->folder).mkpath("outputs"))
+        return refuse(tr("Cannot create a run folder for %1.").arg(title));
+    // What History shows as the run's inputs.
+    QStringList inputs;
+    for (auto it = values.begin(); it != values.end(); ++it) {
+        const auto value = it.value();
+        QString text;
+        if (value.isArray()) {
+            QStringList items;
+            for (const auto &item : value.toArray())
+                items << item.toVariant().toString();
+            text = items.join(", ");
+        } else if (value.isObject()) {
+            text = value.toObject()["title"].toString();
+        } else {
+            text = value.toVariant().toString();
+        }
+        inputs << it.key() + " = " + text;
+    }
+    run->toolRun =
+        tools->beginToolRun({run->toolId, tr("Run"), inputs.join("; "), session, generation}, this,
+                            [this]() { stop(); });
+    if (run->toolRun.isNull()) {
+        QDir(run->folder).removeRecursively();
+        return refuse(tr("The Analysis Toolbox did not accept a run of %1.").arg(title));
+    }
+    mConsole->addChannel(QFileInfo(run->folder).fileName(),
+                         tr("%1 (tool, %2, %3)")
+                             .arg(title, mode, QDateTime::currentDateTime().toString("HH:mm:ss")));
+    run->record = python.isEmpty() ? newRecord(run->script, mode, mSession->environment(),
+                                               mSession->environmentFolder())
+                                   : newRecord(run->script, mode, environment, environmentFolder);
+    run->record["folder"] = run->folder;
+    run->record["tool"] = QJsonObject{{"id", run->toolId},
+                                      {"localId", tool["localId"].toString()},
+                                      {"source", tool["source"].toString()},
+                                      {"file", path},
+                                      {"function", tool["function"].toString()},
+                                      {"line", tool["line"].toInt()},
+                                      {"isolated", mode == "isolated"},
+                                      {"parameters", values}};
+    run->record["toolRun"] = run->toolRun.toString(QUuid::WithoutBraces);
+    run->record["results"] = QJsonArray();
+    if (mode == "isolated") {
+        takeSnapshot(run->record, run->folder, instance);
+        run->record["engineImage"] = mSession->engineImage();
+    }
+    return launch(run);
+}
+
+void RunController::cancelTool()
+{
+    auto *tools = qobject_cast<IToolRuns *>(mHost->lifetime());
+    if (mRun && !mRun->toolRun.isNull() && tools && tools->cancelToolRun(mRun->toolRun))
+        return;
+    stop();
+}
+
+bool RunController::isolatedPython(const QString &file, const QString &environment, QString *python,
+                                   QString *environmentFolder, QString *why) const
+{
+    python->clear();
+    environmentFolder->clear();
+    if (environment.isEmpty())
+        return true;
+    auto *environments = mWorkspaces->environments();
+    QString reason;
+    if (!environments->canStartIn(environment, &reason)) {
+        *why = tr("%1 did not run: its workspace's environment %2 cannot be used: %3.")
+                   .arg(QFileInfo(file).fileName(), environment, reason);
+        return false;
+    }
+    if (environment != EnvironmentModel::base())
+        *environmentFolder = environments->path(environment);
+    *python = environmentFolder->isEmpty() ? environments->basePython()
+                                           : EnvironmentModel::pythonIn(*environmentFolder);
+    return true;
+}
+
+IJob *RunController::submit(const QString &title, std::function<void(IJobContext &)> work,
+                            std::function<void(bool, const QString &)> finished)
+{
+    // A tool run's job belongs to its Analysis Toolbox run.
+    if (!mRun->toolRun.isNull())
+        if (auto *tools = qobject_cast<IToolRuns *>(mHost->lifetime()))
+            return tools->runToolJob(mRun->toolRun, title, std::move(work), std::move(finished));
+    return mHost->runJob(title, std::move(work), std::move(finished));
+}
+
+QString RunController::publishTool(const QJsonObject &entry)
+{
+    auto run = mRun;
+    auto *tools = qobject_cast<IToolRuns *>(mHost->lifetime());
+    if (!run || run->toolRun.isNull() || !tools)
+        return tr("No tool is running.");
+    const auto kind = entry["kind"].toString();
+    if (kind == "message") {
+        auto level = entry["level"].toString();
+        if (level != "warning" && level != "error")
+            level = "info";
+        run->warned = run->warned || level == "warning";
+        return tools->appendToolMessage(run->toolRun, level, entry["text"].toString())
+                   ? QString()
+                   : tr("SWMMVis did not accept the message.");
+    }
+    ToolResult result;
+    result.title = entry["title"].toString();
+    result.path = entry["path"].toString();
+    if (kind == "value") {
+        result.kind = ToolResultKind::Value;
+        result.value = entry["value"].toString();
+    } else if (kind == "file") {
+        result.kind = ToolResultKind::File;
+    } else if (kind == "layer") {
+        auto *sessions = qobject_cast<ISessionEvents *>(mHost->lifetime());
+        auto *instance = sessions ? sessions->resolveSession(run->session) : nullptr;
+        auto *project = instance ? instance->project() : nullptr;
+        if (!project)
+            return tr("No model is open to add the layer %1 to.").arg(result.title);
+        static const QStringList rasters{"tif", "tiff", "asc", "vrt", "img", "dem", "nc"};
+        QString error;
+        const auto id = rasters.contains(QFileInfo(result.path).suffix().toLower())
+                            ? project->addRasterLayer(result.path, result.title, &error)
+                            : project->addFeatureLayer(result.path, result.title, &error);
+        if (id.isEmpty())
+            return tr("%1 could not be added as a layer: %2")
+                .arg(QDir::toNativeSeparators(result.path), error);
+        result.kind = ToolResultKind::Layer;
+        result.layerId = id;
+        result.sessionId = run->session;
+        result.loadGeneration = run->generation;
+    } else {
+        return tr("Unknown result kind %1.").arg(kind);
+    }
+    if (!tools->addToolResult(run->toolRun, result))
+        return tr("SWMMVis did not accept the result %1.").arg(result.title);
+    auto results = run->record["results"].toArray();
+    results.append(entry);
+    run->record["results"] = results;
+    return {};
+}
+
+void RunController::settleTool(const Run &run, const QString &status, const QJsonObject &exit)
+{
+    auto *tools = qobject_cast<IToolRuns *>(mHost->lifetime());
+    if (!tools || run.toolRun.isNull())
+        return;
+    auto detail = exit["error"].toString();
+    // A refused input is said as validate said it.
+    static const QString refused = QStringLiteral("ToolInputError: ");
+    if (detail.startsWith(refused))
+        detail = detail.mid(refused.size());
+    const auto outcome = status == "succeeded"
+                             ? (run.warned ? ToolRunOutcome::Warning : ToolRunOutcome::Succeeded)
+                         : status == "stopped" ? ToolRunOutcome::Cancelled
+                                               : ToolRunOutcome::Failed;
+    if (outcome == ToolRunOutcome::Failed) {
+        if (detail.isEmpty())
+            detail = status == "crashed" ? tr("The process crashed.")
+                                         : tr("Exit code %1.").arg(exit["code"].toInt());
+        tools->appendToolMessage(run.toolRun, "error", detail);
+    }
+    tools->finishToolRun(run.toolRun, outcome,
+                         outcome == ToolRunOutcome::Failed ? detail : QString());
 }
 
 QString RunController::startCell(const QString &origin, const QString &code, int firstLine)
@@ -282,7 +530,7 @@ QString RunController::launch(const std::shared_ptr<Run> &run)
     marker.close();
     mHost->settings()->setValue(activeRunKey, run->folder);
     emit changed();
-    const auto name = QFileInfo(run->script).fileName();
+    const auto name = run->toolId.isEmpty() ? QFileInfo(run->script).fileName() : run->toolId;
     mSession->writeLine(
         "info", tr("Running %1 (%2). Record: %3")
                     .arg(run->cellLine ? tr("%1:%2, cell").arg(name).arg(run->cellLine) : name,
@@ -371,7 +619,8 @@ void RunController::recoverCrashedRun()
                                        .arg(QDir::toNativeSeparators(folder)));
 }
 
-QString RunController::makeFolder(const QString &script, const QString &outside) const
+QString RunController::makeFolder(const QString &script, const QString &outside,
+                                  const QString &name) const
 {
     // A workspace's scripts record in the workspace; any other script in outside, else beside
     // itself (A8).
@@ -382,11 +631,11 @@ QString RunController::makeFolder(const QString &script, const QString &outside)
                                           : file.path()) +
                     "/.swmmvis/runs");
     const auto base = QDateTime::currentDateTimeUtc().toString("yyyyMMdd'T'HHmmss'Z'") + "-" +
-                      file.completeBaseName();
-    auto name = base;
-    for (int i = 2; runs.exists(name); ++i)
-        name = base + "-" + QString::number(i);
-    return QDir().mkpath(runs.filePath(name)) ? runs.filePath(name) : QString();
+                      (name.isEmpty() ? file.completeBaseName() : name);
+    auto unique = base;
+    for (int i = 2; runs.exists(unique); ++i)
+        unique = base + "-" + QString::number(i);
+    return QDir().mkpath(runs.filePath(unique)) ? runs.filePath(unique) : QString();
 }
 
 QJsonObject RunController::newRecord(const QString &script, const QString &mode,
@@ -433,6 +682,9 @@ QJsonObject RunController::newRecord(const QString &script, const QString &mode,
 QByteArray RunController::bootstrap() const
 {
     const auto &script = mRun->script;
+    if (!mRun->toolRun.isNull())
+        return "import swmmvis._runner\nswmmvis._runner.run_tool(" +
+               PythonSession::literal(mRun->folder) + ")\n";
     if (mRun->cellLine > 0)
         return "import swmmvis._runner\nswmmvis._runner.run_cell(" +
                PythonSession::literal(script) + ", " + PythonSession::literal(mRun->folder) + ", " +
@@ -450,8 +702,9 @@ void RunController::startJob()
     auto run = mRun;
     auto *session = mSession;
     const auto source = bootstrap();
-    run->job = mHost->runJob(
-        tr("Python: %1").arg(QFileInfo(run->script).fileName()),
+    run->job = submit(
+        run->toolId.isEmpty() ? tr("Python: %1").arg(QFileInfo(run->script).fileName())
+                              : tr("Python tool: %1").arg(run->toolId),
         [run, session, source](IJobContext &context) {
             run->context = &context;
             run->thread = session->threadIdent();
@@ -483,9 +736,11 @@ void RunController::startIsolated()
     auto *console = mConsole;
     auto *output = mHost->console();
     const auto python = run->python;
-    run->job = mHost->runJob(
-        tr("Python (isolated): %1").arg(QFileInfo(run->script).fileName()),
-        [run, console, output, python](IJobContext &context) {
+    auto *host = mHost;
+    run->job = submit(
+        run->toolId.isEmpty() ? tr("Python (isolated): %1").arg(QFileInfo(run->script).fileName())
+                              : tr("Python tool (isolated): %1").arg(run->toolId),
+        [this, run, console, output, python, host](IJobContext &context) {
             run->context = &context;
             const auto channel = QFileInfo(run->folder).fileName();
             QFile log(run->folder + "/stdout.log");
@@ -497,11 +752,28 @@ void RunController::startIsolated()
                     const auto values =
                         QJsonDocument::fromJson(line.mid(qsizetype(strlen(progressPrefix))))
                             .object();
-                    if (values.contains("traceback"))
+                    if (values.contains("traceback")) {
                         output->appendLocation("error", values["traceback"].toString(),
                                                values["path"].toString(), values["line"].toInt());
-                    else
+                        if (!run->toolRun.isNull()) // what History says the tool failed with
+                            run->exit["error"] =
+                                values["traceback"].toString().trimmed().split('\n').last();
+                    } else if (values.contains("tool")) {
+                        // A tool's result or message, published on the GUI thread.
+                        QMetaObject::invokeMethod(
+                            this,
+                            [this, entry = values["tool"].toObject()] {
+                                if (const auto why = publishTool(entry); !why.isEmpty())
+                                    mSession->writeLine("warning", why);
+                            },
+                            Qt::QueuedConnection);
+                    } else {
                         run->setProgress(values["progress"].toDouble(), values["text"].toString());
+                        if (!run->toolRun.isNull())
+                            postToolProgress(this, host, run->toolRun,
+                                             values["progress"].toDouble(),
+                                             values["text"].toString());
+                    }
                     return;
                 }
                 log.write(line + "\n");
@@ -581,6 +853,7 @@ void RunController::finish(const QString &status, const QJsonObject &exit)
     run->record["status"] = status;
     run->record["finished"] = now();
     run->record["exit"] = exit;
+    settleTool(*run, status, exit);
     {
         QMutexLocker lock(&run->mutex);
         if (run->progress >= 0)
@@ -598,7 +871,8 @@ void RunController::finish(const QString &status, const QJsonObject &exit)
         : status == "stopped" ? "warning"
                               : "error",
         tr("%1 %2. Record: %3")
-            .arg(QFileInfo(run->script).fileName(), status, QDir::toNativeSeparators(run->folder)));
+            .arg(run->toolId.isEmpty() ? QFileInfo(run->script).fileName() : run->toolId, status,
+                 QDir::toNativeSeparators(run->folder)));
 }
 
 void RunController::writeRecord() const

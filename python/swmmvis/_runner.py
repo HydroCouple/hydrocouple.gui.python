@@ -1,31 +1,37 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Caleb Buahin. All rights reserved.
-"""Runs a script file, or a cell of one, in process for the plugin."""
+"""Runs a script file, a cell of one, or a tool, in process for the plugin."""
+import json
 import runpy
 import sys
 import textwrap
 from pathlib import Path
 
-from . import _repl, _run
+from . import _repl, _run, _tools
 from ._console import Channel, bound, format_error, location
+from ._errors import ToolInputError
 from ._host import call
 
 
-def _recorded(folder, mode, path, body):
+def _recorded(folder, mode, path, body, context=None):
     """Call body() for the run recorded in folder; path is the file its tracebacks are located in.
 
     Printed text goes to the run's Python Console channel, named after the folder, and to
     ``<folder>/stdout.log``. A traceback also goes to Output, located at the line of path it came
-    from (not for Stop's KeyboardInterrupt); then the error re-raises.
+    from (not for Stop's KeyboardInterrupt, and a refused tool input is said without one); then
+    the error re-raises. context is the run's RunContext (a new one by default).
     """
     folder = Path(folder)
     with open(folder / "stdout.log", "a", encoding="utf-8") as log:
         channel = Channel(folder.name, log)
-        _run.begin(_run.RunContext(folder, mode))
+        _run.begin(context or _run.RunContext(folder, mode))
         try:
             with bound(channel, run=True):
                 try:
                     body()
+                except ToolInputError as error:
+                    channel.write(f"{error}\n")
+                    raise
                 except BaseException as error:
                     text = format_error(error, path)
                     channel.write(text)
@@ -60,3 +66,16 @@ def run_cell(origin, folder, first_line):
         # Running the user's cell is the point.
         exec(compile(padded, origin, "exec"), _repl.namespace())  # noqa: S102
     _recorded(folder, "interactive", origin, body)
+
+
+def run_tool(folder):
+    """Run the tool that ``<folder>/run.json`` names with its parameters, as a job."""
+    folder = Path(folder)
+    record = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    tool = record["tool"]
+    context = _tools.ToolContext(folder, record["mode"], record.get("snapshot"), tool["id"])
+
+    def body():
+        function = _tools.load(tool["file"], tool["function"])
+        _tools.call_tool(function, tool.get("parameters", {}), context)
+    _recorded(folder, record["mode"], tool["file"], body, context)

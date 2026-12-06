@@ -267,8 +267,47 @@ def run(ctx, nodes: p.Objects("node", multiple=True), threshold: p.Float(0.5, un
 - **Trust.** Only trusted workspaces have tools. Distrusting a workspace removes its tools.
 - **Edits.** Saving a tool file updates its tools within a moment; new files add tools and deleted
   files remove them.
-- **Panels.** Tools have no panel yet, so opening a tool is refused and nothing runs. Listing
-  tools creates no panel.
+- **Panels.** A tool's panel is made only when the tool is first opened (listing tools makes
+  none). It has one field per parameter:
+  - Session: a list of the open models;
+  - Objects: names separated by commas, filled from the selection, with **Use Selection**;
+  - Layer: the project's layers;
+  - Results1D and Results2D: the model's loaded results, or Browse;
+  - files and folders: a path with Browse;
+  - numbers: spin boxes with the tool's limits and unit;
+  - Boolean: a check box; Choice: a list; DateTimeRange: two UTC date-times;
+  - Text and TimeSeriesName: a line.
+
+  The panel also has **Run**, **Cancel** and **Edit Source**, which opens the file at the tool.
+
+### Running a tool
+
+**Run** first checks the values the tool cannot do without: an open model, objects that are in
+the model, a layer, existing input files and folders, and where to write. Then it runs the tool
+as a job, or in its own process when the tool says `isolated=True`.
+
+- **Record.** Each run is also an Analysis Toolbox run, with a record in the workspace's
+  `.swmmvis/runs/<UTC>-<id>/`. `run.json` gains `tool` (id, file, function, line, parameters) and
+  `results`.
+- **Loading.** The tool's file is loaded fresh on every run, so edits apply.
+- **The context.** The tool's first argument, `ctx`, has:
+  - `progress(fraction, text)`;
+  - `message(level, text)`;
+  - `result_value(title, value)`;
+  - `result_file(title, path)` (relative to `ctx.outputs`);
+  - `result_layer(title, path)` (added to the model's project);
+  - `cancelled`.
+
+  A returned value other than None is published as **Result**.
+- **History.** The toolbox's **History** shows the run's progress, messages and results. Its
+  **Cancel** stops the run: a job gets KeyboardInterrupt, an isolated run is ended. Results
+  published before the cancel stay.
+- **Outcomes.**
+  - A tool's `validate(values)` that returns a reason fails the run with "Invalid input: <reason>".
+  - An error fails it with the error, and Output shows the traceback at the tool's line.
+  - A posted warning makes the run "Completed with warnings".
+- **Isolated runs.** These get `None` for a Session parameter, because no live model is there;
+  `ctx.snapshot` is a snapshot of the model instead.
 
 ## Base runtime
 
@@ -324,6 +363,7 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_language_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. Environments `alpha` (with a local `demo_pkg` wheel) and `beta`, and trusted added folders bound to each. Typing `.` after `openswmm.engine.` offers `Solver` (from the bindings' stubs) in both. Completing `import demo_` offers `demo_pkg` under alpha and nothing under beta. Hover on `Solver` shows its documentation. Go to Definition opens `openswmm/engine/_solver.pyi` at `class Solver`, read-only. Typing `Solver(` shows its signature with the first parameter in bold. Rename turns a function and its use into `surface`. Organize Imports sorts `import sys` / `import os`. A file of an untrusted folder gets no completion and no server, and there are two servers in all. The runtime is unchanged afterwards, so jedi's inspection subprocess wrote no bytecode into it. |
 | `automation_toolscan` | `swmmvis._toolscan` on the base runtime, as SWMMVis runs it: a tool's id, title, docstring description, toolset, tags and typed parameters are read from a file whose import would write a marker, and the marker never appears; aliases of `swmmvis`, `tool` and `swmmvis.params`, bare `@tool`, plain annotated defaults and `validate`; a non-literal argument, an unknown type, a missing annotation, a bad tag or id, a missing context, a duplicate id and a bad category each leave out only their tool, at the decorator's line; a syntax error and a missing file; the scanner's table of types matches `swmmvis.params`; the decorator returns the function unchanged; the runtime is unchanged. |
 | `automation_tools_in_app` | The real SWMMVis with `tests/data/weir_model.inp`. A tool file in the project's workspace registers nothing while the workspace is untrusted. Once trusted, the tool is in the Analysis Toolbox under Python tools › weir_model scripts › Results, with id `py.weir-model-scripts.peak-flow-summary`, its docstring and its tags; the marker its import would write is absent and Python has not started. Editing its title and tags updates the toolbox; a new file adds a tool, a deleted file removes it; a file with a non-literal title is reported in Output at its line. 200 generated tool files in an added trusted folder register, with the time recorded, and no tool dock or panel widget exists; distrusting the folder removes them. The runtime is unchanged. |
+| `automation_tools_run_in_app` | The real SWMMVis with `tests/data/weir_model.inp` and `tests/scripts/tools/run_tools.py` in the project's trusted workspace, with J1 and J2 selected. Every tool opens from its toolbox row. A panel with one field of every type shows its defaults (a 0.5 cms threshold labeled Threshold, limits, the choice, the UTC range), the active model and the selected nodes, and refuses to run without a link. A run of Peak summary with the threshold set to 0.75 completes in History with the value `J1, J2`, its CSV file in the run's outputs and the returned `2`, and `run.json` has the tool and its parameters. A slow tool canceled with History's Cancel is Canceled within 1 s and keeps the file it published first. An isolated tool completes with its value from another process. A tool whose `validate` refuses fails with "Invalid input: n must be positive". A raising tool fails with its error, located in Output. A layer result adds a layer to the project. Edit Source opens the file at the tool's decorator. The runtime is unchanged. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

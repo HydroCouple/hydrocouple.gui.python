@@ -13,8 +13,9 @@
  * in editor tabs, which save with the project and format and check with ruff on save; an editor
  * runs its file, a `# %%` cell or a selection, and completes, explains and renames names through
  * a language server for its workspace. Python tools in a trusted workspace's `tools/` folder appear
- * in the Analysis Toolbox, read from their syntax tree by a child process of the bundled Python.
- * Loading the plugin loads no Python.
+ * in the Analysis Toolbox, read from their syntax tree by a child process of the bundled Python;
+ * a tool's panel runs it as a job, or isolated, and History shows its results. Loading the plugin
+ * loads no Python.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -34,6 +35,7 @@
 #include "RuntimeLayout.hpp"
 #include "ScriptDocument.hpp"
 #include "ToolCatalog.hpp"
+#include "ToolPanel.hpp"
 #include "WorkspaceModel.hpp"
 #include "WorkspacePanel.hpp"
 
@@ -174,6 +176,10 @@ public:
         language->setObjectName("ext." + info().id + ".language");
         auto *editor = new EditorController(host, documents, runs, workspaces, mSession, console,
                                             language, "ext." + info().id, host->lifetime());
+        tools->setPanelFactory([tools, runs, editor, host,
+                                prefix = "ext." + info().id](const QString &id) -> QWidget * {
+            return new ToolPanel(id, tools, runs, editor, host, prefix);
+        });
         auto *open = new QAction(tr("Open Script"), host->lifetime());
         open->setToolTip(tr("Open a Python file in an editor tab"));
         connect(open, &QAction::triggered, editor, [host, editor]() {

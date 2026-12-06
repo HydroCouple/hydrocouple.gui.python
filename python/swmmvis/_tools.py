@@ -1,6 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Caleb Buahin. All rights reserved.
-"""The ``tool`` decorator: a function with typed parameters becomes an Analysis Toolbox tool."""
+"""The ``tool`` decorator, and how SWMMVis loads and calls a tool with its context."""
+import hashlib
+import importlib.util
+import inspect
+import json
+import sys
+from pathlib import Path
+
+from . import params
+from ._errors import SwmmvisError, ToolInputError
+from ._host import call
+from ._run import RunContext
 
 
 def _default_title(name):
@@ -63,3 +74,113 @@ def tool(function=None, *, id=None, title=None, description=None, toolset=(), ta
 
     return mark(function) if function is not None else mark
 
+
+
+class ToolContext(RunContext):
+    """What a tool gets as its first argument: its run (folder, outputs, mode, progress) and the
+    calls that publish its results to the run's History entry in the Analysis Toolbox.
+
+    ``results`` lists what the tool published, as dicts with ``kind`` (``value``, ``file`` or
+    ``layer``), ``title`` and ``value`` or ``path``.
+    """
+
+    def __init__(self, folder, mode, snapshot=None, tool_id=None, publish=True):
+        super().__init__(folder, mode, snapshot)
+        self.tool_id = tool_id
+        self.results = []
+        self._publish = publish
+
+    def __repr__(self):
+        return f"<swmmvis.ToolContext {self.tool_id} {self.mode} {str(self.folder)!r}>"
+
+    @property
+    def cancelled(self):
+        """Whether the run was asked to stop. An in-process run also gets KeyboardInterrupt; an
+        isolated one is ended, so this stays False there."""
+        return self.mode != "isolated" and self._publish and bool(call("Run.cancelled"))
+
+    def message(self, level, text):
+        """Add a message (``info``, ``warning`` or ``error``) to the run's History entry; a
+        warning makes it complete with warnings."""
+        self._send({"kind": "message", "level": str(level), "text": str(text)})
+
+    def result_value(self, title, value):
+        """Publish a short value, such as ``"12.5 cms"``."""
+        self._result({"kind": "value", "title": str(title), "value": str(value)})
+
+    def result_file(self, title, path):
+        """Publish a file the tool wrote; a relative path is in ``outputs``."""
+        self._result({"kind": "file", "title": str(title), "path": self._existing(path)})
+
+    def result_layer(self, title, path):
+        """Add a vector or raster file as a layer of the model's project and publish it."""
+        self._result({"kind": "layer", "title": str(title), "path": self._existing(path)})
+
+    def _existing(self, path):
+        path = Path(path)
+        path = (path if path.is_absolute() else self.outputs / path).resolve()
+        if not path.is_file():
+            raise SwmmvisError(f"{path} is not a file")
+        return str(path)
+
+    def _result(self, entry):
+        self.results.append(entry)
+        self._send(entry)
+
+    def _send(self, entry):
+        if not self._publish:
+            return
+        if self.mode == "isolated":
+            # SWMMVis reads these lines from the child's output; they do not reach stdout.log.
+            print("@@swmmvis " + json.dumps({"tool": entry}), file=sys.__stdout__, flush=True)
+        else:
+            call("Tool.publish", **entry)
+
+
+def load(path, function):
+    """Import the tool file at path as a new module (so edits apply) and return its function."""
+    path = str(Path(path).resolve())
+    name = "swmmvis_tool_" + hashlib.sha1(path.encode()).hexdigest()[:12]
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    target = getattr(module, function, None)
+    if getattr(target, "__swmmvis_tool__", None) is None:
+        raise SwmmvisError(f"{path} has no tool {function}")
+    return target
+
+
+def arguments(function, given, context):
+    """The tool's keyword arguments: given values (JSON, by name) converted by their types; a
+    missing value gets the type's default."""
+    signature = inspect.signature(function, eval_str=True)
+    values = {}
+    for parameter in list(signature.parameters.values())[1:]:
+        kind = parameter.annotation
+        value = given.get(parameter.name)
+        if isinstance(kind, params.Parameter):
+            values[parameter.name] = kind.convert(value, context)
+        elif kind in (float, int, bool, str):
+            values[parameter.name] = kind(value) if value is not None else parameter.default
+        else:
+            values[parameter.name] = value
+    return values
+
+
+def call_tool(function, given, context):
+    """Validate and call a tool as SWMMVis does; a returned value is published as "Result"."""
+    info = function.__swmmvis_tool__
+    values = arguments(function, given, context)
+    if info.validate is not None:
+        reason = info.validate(values)
+        if reason:
+            raise ToolInputError(f"Invalid input: {reason}")
+    result = function(context, **values)
+    if result is not None:
+        context.result_value("Result", result)
+    return result

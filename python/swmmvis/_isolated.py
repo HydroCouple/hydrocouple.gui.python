@@ -3,8 +3,9 @@
 """Entry point of an isolated run: ``python3 -I -u -m swmmvis._isolated <run folder>``.
 
 Reads ``run.json`` from the run folder, loads the application's engine library so that
-``openswmm.engine`` uses it, and runs the script as ``__main__``. SWMMVis reads what it prints.
-A traceback is printed, then sent to SWMMVis with its location in the script, and the run exits 1.
+``openswmm.engine`` uses it, and runs the script as ``__main__``, or calls the tool the record
+names with its parameters. SWMMVis reads what it prints, and a tool's results as JSON lines. A
+traceback is printed, then sent to SWMMVis with its location in the script, and the run exits 1.
 """
 import ctypes
 import json
@@ -12,8 +13,9 @@ import runpy
 import sys
 from pathlib import Path
 
-from . import _run
+from . import _run, _tools
 from ._console import format_error, location
+from ._errors import ToolInputError
 
 
 def main(folder):
@@ -21,15 +23,22 @@ def main(folder):
     engine = record.get("engineImage")
     if engine:
         ctypes.CDLL(engine, mode=ctypes.RTLD_GLOBAL)
-    script = record["script"]["path"]
+    tool = record.get("tool")
+    script = tool["file"] if tool else record["script"]["path"]
     sys.argv = [script, *record.get("arguments", [])]
-    _run.begin(_run.RunContext(folder, "isolated", record.get("snapshot")))
+    context = (_tools.ToolContext(folder, "isolated", record.get("snapshot"), tool["id"]) if tool
+               else _run.RunContext(folder, "isolated", record.get("snapshot")))
+    _run.begin(context)
     try:
-        runpy.run_path(script, run_name="__main__")
+        if tool:
+            function = _tools.load(script, tool["function"])
+            _tools.call_tool(function, tool.get("parameters", {}), context)
+        else:
+            runpy.run_path(script, run_name="__main__")
     except SystemExit:
         raise
     except BaseException as error:
-        text = format_error(error, script)
+        text = f"{error}\n" if isinstance(error, ToolInputError) else format_error(error, script)
         sys.stderr.write(text)
         sys.stderr.flush()
         where, line = location(error, script)

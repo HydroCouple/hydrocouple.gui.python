@@ -51,6 +51,13 @@
  *   a new file adds a tool, a deleted one removes it, and a file with an error is reported in
  *   Output; 200 generated tools in an added trusted folder register with no tool dock or panel
  *   created; distrusting that folder removes them.
+ * - `tools-run`: waits for the model; copies AUTOMATION_TEST_SCRIPTS/tools/run_tools.py into the
+ *   project's trusted workspace and opens its tools from the Analysis Toolbox: a panel with one
+ *   field of each parameter type, its defaults and the selection, which refuses to run without a
+ *   required value; a run whose History entry has a value, a file and the returned value, and
+ *   whose record has the tool's parameters; a slow run canceled from History within 1 s, keeping
+ *   the file it published first; an isolated run; a refused validation; a raising tool located in
+ *   Output; a layer result added to the project; Edit Source opens the file at the tool.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -68,6 +75,7 @@
 #include <sdk/IActivityEvents.hpp>
 #include <sdk/IGuiExtension.hpp>
 #include <sdk/IModelInstance.hpp>
+#include <sdk/IProject.hpp>
 #include <sdk/ISessionEvents.hpp>
 #include <sdk/IUiHost.hpp>
 
@@ -84,7 +92,12 @@
 #include <QLineEdit>
 #include <QAbstractButton>
 #include <QAbstractItemView>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDateTimeEdit>
+#include <QDoubleSpinBox>
+#include <QSpinBox>
+#include <QTableWidget>
 #include <QDialog>
 #include <QFileSystemModel>
 #include <QLabel>
@@ -93,6 +106,7 @@
 #include <QMessageBox>
 #include <QNetworkProxy>
 #include <QProcess>
+#include <QPushButton>
 #include <QScopeGuard>
 #include <QMdiSubWindow>
 #include <QCryptographicHash>
@@ -178,7 +192,8 @@ public:
         if (scenario == "section4" || scenario == "modes" || scenario == "console" ||
             scenario == "environments" || scenario == "workspaces" ||
             scenario == "workspaces-reopen" || scenario == "editor" ||
-            scenario == "editor-reopen" || scenario == "language" || scenario == "tools") {
+            scenario == "editor-reopen" || scenario == "language" || scenario == "tools" ||
+            scenario == "tools-run") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -360,6 +375,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveLanguage);
             else if (mReport["scenario"] == "tools")
                 QTimer::singleShot(500, this, &AutomationDriver::driveTools);
+            else if (mReport["scenario"] == "tools-run")
+                QTimer::singleShot(500, this, &AutomationDriver::driveToolsRun);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -2287,6 +2304,325 @@ private:
             waitFor([&] { return toolboxCount("Generated tool ") == 0; }, 30000);
         mReport["many"] = many;
         checks["twoHundredToolsWithNoPanel"] = allTrue(many);
+
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    /** @brief The Analysis Toolbox's History: the runs panel that lists every plugin's runs. */
+    static QWidget *history()
+    {
+        for (auto *widget : QApplication::allWidgets())
+            if (widget->objectName() == "toolRunsPanel")
+                if (auto *filter = widget->findChild<QComboBox *>("toolRunToolFilter");
+                    filter && !filter->isHidden())
+                    return widget;
+        return nullptr;
+    }
+    /** @brief The newest History entry of toolId, as its index in the run selector; -1 if none. */
+    static int historyEntry(const QString &toolId)
+    {
+        auto *panel = history();
+        auto *selector = panel ? panel->findChild<QComboBox *>("toolRunSelector") : nullptr;
+        for (int i = 0; selector && i < selector->count(); ++i)
+            if (selector->itemText(i).contains(" · " + toolId + " · "))
+                return i;
+        return -1;
+    }
+    /** @brief The status History shows for toolId's newest entry. */
+    static QString historyStatus(const QString &toolId)
+    {
+        const int index = historyEntry(toolId);
+        auto *selector = index < 0 ? nullptr : history()->findChild<QComboBox *>("toolRunSelector");
+        return selector ? selector->itemText(index).section(" · ", -1) : QString();
+    }
+    /** @brief toolId's newest History entry as shown: status, summary, results, messages. */
+    static QJsonObject historyRecord(const QString &toolId)
+    {
+        QJsonObject record;
+        const int index = historyEntry(toolId);
+        auto *panel = history();
+        if (index < 0 || !panel)
+            return record;
+        panel->findChild<QComboBox *>("toolRunSelector")->setCurrentIndex(index);
+        QCoreApplication::processEvents();
+        record["status"] = historyStatus(toolId);
+        if (auto *summary = panel->findChild<QLabel *>("toolRunSummary"))
+            record["summary"] = summary->text();
+        QJsonObject results;
+        if (auto *table = panel->findChild<QTableWidget *>("toolRunResults"))
+            for (int row = 0; row < table->rowCount(); ++row)
+                if (table->item(row, 0) && table->item(row, 1))
+                    results[table->item(row, 0)->text()] = table->item(row, 1)->text();
+        record["results"] = results;
+        if (auto *messages = panel->findChild<QPlainTextEdit *>("toolRunMessages"))
+            record["messages"] = messages->toPlainText();
+        return record;
+    }
+    /** @brief Activate the toolbox row of the tool titled title, as a double-click does. */
+    static bool openToolRow(const QString &title)
+    {
+        QModelIndex index;
+        auto *tree = toolboxTree();
+        if (!tree || toolboxPath(title, &index).isEmpty())
+            return false;
+        return QMetaObject::invokeMethod(tree, "activated", Qt::DirectConnection,
+                                         Q_ARG(QModelIndex, index));
+    }
+    static QWidget *toolPanel(const QString &id)
+    {
+        QWidget *panel = nullptr;
+        waitFor(
+            [&] {
+                panel = pluginWidget<QWidget>("tool.panel." + id);
+                return panel != nullptr;
+            },
+            10000);
+        return panel;
+    }
+    template <typename T> static T *toolPart(QWidget *panel, const QString &name)
+    {
+        return panel ? panel->findChild<T *>("ext." + pluginId + ".tool." + name) : nullptr;
+    }
+    /** @brief The text of the label whose buddy is field. */
+    static QString fieldLabel(QWidget *panel, QWidget *field)
+    {
+        for (auto *label : panel ? panel->findChildren<QLabel *>() : QList<QLabel *>{})
+            if (label->buddy() == field)
+                return label->text();
+        return {};
+    }
+    static bool clickPart(QWidget *panel, const QString &name)
+    {
+        auto *button = toolPart<QAbstractButton>(panel, name);
+        if (button)
+            button->click();
+        return button != nullptr;
+    }
+
+    void driveToolsRun()
+    {
+        QJsonObject checks;
+        auto *catalog = pluginObject("tools");
+        auto *workspaces = pluginObject("workspaces");
+        auto *runs = pluginObject("runs");
+        auto *instance = mHost->activeInstance();
+        checks["found"] = catalog && workspaces && runs && instance;
+        if (!checks["found"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto scripts = run.filePath("scripts");
+        const auto file = scripts + "/tools/run_tools.py";
+        QDir().mkpath(scripts + "/tools");
+        QFile::copy(
+            QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS")).filePath("tools/run_tools.py"),
+            file);
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, scripts);
+        const QString base = "py.weir-model-scripts.";
+        const auto hasTool = [catalog](const QString &id) {
+            for (const auto &tool : invoke<QVariantList>(catalog, "tools"))
+                if (tool.toMap()["id"].toString() == id)
+                    return true;
+            return false;
+        };
+        checks["registered"] = waitFor(
+            [&] { return hasTool(base + "add-layer") && toolboxPath("Layer tool").size() > 1; },
+            30000);
+        instance->select({{{"type", 1}, {"name", "J1"}}, {{"type", 1}, {"name", "J2"}}});
+        const auto idle = [runs] { return runs->property("state").toString() == "idle"; };
+        const auto lastRecord = [runs] {
+            return readJson(runs->property("folder").toString() + "/run.json");
+        };
+
+        // A panel with one field per type, its defaults and the selection.
+        QJsonObject every;
+        every["opened"] = openToolRow("Every parameter type");
+        auto *panel = toolPanel(base + "every-type");
+        every["panel"] = panel != nullptr;
+        for (const auto &name : {"session", "nodes", "link", "layer", "results", "mesh_results",
+                                 "source", "target", "folder", "out_folder", "threshold", "count",
+                                 "flag", "label", "mode", "period.start", "period.end", "series"})
+            every[QString("field.") + name] =
+                toolPart<QWidget>(panel, QString("param.") + name) != nullptr;
+        if (auto *threshold = toolPart<QDoubleSpinBox>(panel, "param.threshold")) {
+            every["threshold"] = threshold->value() == 0.5 && threshold->suffix().contains("cms") &&
+                                 threshold->maximum() == 10.0;
+            every["thresholdLabel"] = fieldLabel(panel, threshold) == "Threshold";
+        }
+        if (auto *count = toolPart<QSpinBox>(panel, "param.count"))
+            every["count"] = count->value() == 3 && count->minimum() == 1;
+        if (auto *flag = toolPart<QCheckBox>(panel, "param.flag"))
+            every["flag"] = flag->isChecked();
+        if (auto *label = toolPart<QLineEdit>(panel, "param.label"))
+            every["label"] = label->text() == "peak";
+        if (auto *mode = toolPart<QComboBox>(panel, "param.mode"))
+            every["mode"] = mode->currentText() == "mean" && mode->count() == 2;
+        auto *start = toolPart<QDateTimeEdit>(panel, "param.period.start");
+        auto *end = toolPart<QDateTimeEdit>(panel, "param.period.end");
+        every["period"] =
+            start && end &&
+            start->dateTime() == QDateTime(QDate(2026, 1, 1), QTime(0, 0), QTimeZone::UTC) &&
+            end->dateTime() == QDateTime(QDate(2026, 1, 2), QTime(0, 0), QTimeZone::UTC);
+        if (auto *series = toolPart<QLineEdit>(panel, "param.series"))
+            every["series"] = series->text() == "TS1";
+        if (auto *nodes = toolPart<QLineEdit>(panel, "param.nodes")) {
+            every["nodesText"] = nodes->text();
+            every["nodesFromSelection"] = nodes->text() == "J1, J2";
+        }
+        if (auto *link = toolPart<QLineEdit>(panel, "param.link"))
+            every["linkEmpty"] = link->text().isEmpty();
+        if (auto *session = toolPart<QComboBox>(panel, "param.session"))
+            every["sessionIsActive"] = session->currentText() == instance->title();
+        if (auto *target = toolPart<QLineEdit>(panel, "param.target"))
+            every["target"] = target->text() == "every.csv";
+        every["runClicked"] = clickPart(panel, "run");
+        if (auto *status = toolPart<QLabel>(panel, "status")) {
+            every["refusal"] = status->text();
+            every["refusedForLink"] = status->text().contains("link");
+        }
+        every["noHistoryEntry"] =
+            !waitFor([&] { return historyEntry(base + "every-type") >= 0; }, 1000);
+        mReport["every"] = every;
+        checks["panelHasEveryType"] = allTrue(every);
+
+        // A run: History has a value, a file and the returned value; the record has the tool.
+        QJsonObject summary;
+        openToolRow("Peak summary");
+        panel = toolPanel(base + "summary");
+        if (auto *threshold = toolPart<QDoubleSpinBox>(panel, "param.threshold"))
+            threshold->setValue(0.75);
+        summary["runClicked"] = clickPart(panel, "run");
+        summary["completed"] = waitFor(
+            [&] { return historyStatus(base + "summary") == "Completed" && idle(); }, 60000);
+        auto entry = historyRecord(base + "summary");
+        summary["history"] = entry;
+        const auto results = entry["results"].toObject();
+        summary["value"] = results["Nodes"].toString() == "J1, J2";
+        summary["file"] = results["Summary table"].toString().endsWith("/outputs/summary.csv") &&
+                          QFileInfo::exists(results["Summary table"].toString());
+        summary["returned"] = results["Result"].toString() == "2";
+        summary["message"] = entry["messages"].toString().contains("float threshold 0.75");
+        summary["table"] = readText(results["Summary table"].toString()) ==
+                           "node,threshold,mode\nJ1,0.75,max\nJ2,0.75,max\n";
+        const auto record = lastRecord();
+        const auto tool = record["tool"].toObject();
+        summary["recordTool"] = tool["id"].toString() == base + "summary" &&
+                                tool["parameters"].toObject()["threshold"].toDouble() == 0.75 &&
+                                tool["file"].toString() == file;
+        summary["recordStatus"] =
+            record["status"].toString() == "succeeded" && record["mode"].toString() == "job";
+        mReport["summary"] = summary;
+        checks["runGivesValueAndFile"] = allTrue(summary);
+
+        // Cancel from History within 1 s; the file published before stays.
+        QJsonObject slow;
+        openToolRow("Slow tool");
+        panel = toolPanel(base + "slow");
+        slow["runClicked"] = clickPart(panel, "run");
+        slow["published"] = waitFor(
+            [&] { return historyRecord(base + "slow")["results"].toObject().contains("Partial"); },
+            60000);
+        historyRecord(base + "slow"); // selects the entry
+        auto *cancel = history() ? history()->findChild<QPushButton *>("cancelToolRun") : nullptr;
+        slow["cancelEnabled"] = cancel && cancel->isEnabled();
+        QElapsedTimer timer;
+        timer.start();
+        if (cancel)
+            cancel->click();
+        slow["canceled"] =
+            waitFor([&] { return historyStatus(base + "slow") == "Canceled"; }, 10000);
+        slow["milliseconds"] = qint64(timer.elapsed());
+        slow["within1s"] = timer.elapsed() <= 1000;
+        entry = historyRecord(base + "slow");
+        slow["history"] = entry;
+        const auto partial = entry["results"].toObject()["Partial"].toString();
+        slow["partialKept"] = QFileInfo::exists(partial);
+        waitFor(idle, 10000);
+        slow["recordStopped"] = lastRecord()["status"].toString() == "stopped";
+        mReport["slow"] = slow;
+        checks["cancelWorks"] = allTrue(slow);
+
+        // Isolated, refused by validate, raising, and a layer result.
+        QJsonObject others;
+        openToolRow("Isolated double");
+        panel = toolPanel(base + "isolated-double");
+        clickPart(panel, "run");
+        others["isolatedCompleted"] = waitFor(
+            [&] { return historyStatus(base + "isolated-double") == "Completed" && idle(); },
+            120000);
+        entry = historyRecord(base + "isolated-double");
+        others["isolatedHistory"] = entry;
+        others["isolatedValue"] = entry["results"].toObject()["Doubled"].toString() == "5.0" &&
+                                  entry["results"].toObject()["Mode"].toString() == "isolated";
+        others["isolatedInChild"] = entry["results"].toObject()["Process"].toString() !=
+                                    QString::number(QCoreApplication::applicationPid());
+        others["isolatedRecord"] = lastRecord()["mode"].toString() == "isolated";
+
+        openToolRow("Checked tool");
+        panel = toolPanel(base + "checked");
+        clickPart(panel, "run");
+        others["checkedFailed"] =
+            waitFor([&] { return historyStatus(base + "checked") == "Failed" && idle(); }, 60000);
+        entry = historyRecord(base + "checked");
+        others["checkedSummary"] = entry["summary"];
+        others["checkedSaysInvalid"] =
+            entry["summary"].toString().contains("Invalid input: n must be positive");
+
+        openToolRow("Raising tool");
+        panel = toolPanel(base + "raises");
+        clickPart(panel, "run");
+        others["raisesFailed"] =
+            waitFor([&] { return historyStatus(base + "raises") == "Failed" && idle(); }, 60000);
+        entry = historyRecord(base + "raises");
+        others["raisesSummary"] = entry["summary"];
+        others["raisesSaysWhy"] = entry["summary"].toString().contains("boom from the tool");
+        others["raisesLocated"] = output().contains("ValueError: boom from the tool");
+
+        openToolRow("Layer tool");
+        panel = toolPanel(base + "add-layer");
+        clickPart(panel, "run");
+        others["layerCompleted"] = waitFor(
+            [&] { return historyStatus(base + "add-layer") == "Completed" && idle(); }, 60000);
+        entry = historyRecord(base + "add-layer");
+        others["layerHistory"] = entry;
+        others["layerResult"] =
+            entry["results"].toObject()["Points"].toString().endsWith("points.geojson");
+        bool added = false;
+        for (const auto &layer : instance->project()->layers())
+            added = added || layer["title"].toString() == "Points";
+        others["layerInProject"] = added;
+        mReport["others"] = others;
+        checks["isolatedValidateFailureLayer"] = allTrue(others);
+
+        // Edit Source opens the tool's file at its decorator.
+        QJsonObject source;
+        openToolRow("Peak summary");
+        panel = toolPanel(base + "summary");
+        source["clicked"] = clickPart(panel, "edit-source");
+        QPlainTextEdit *text = nullptr;
+        source["opened"] = waitFor(
+            [&] {
+                text = editorText(file);
+                return text != nullptr;
+            },
+            10000);
+        const auto lines = readText(file).split('\n');
+        const int decorator = int(lines.indexOf("@tool(id=\"summary\", title=\"Peak summary\", "
+                                                "toolset=[\"Checks\"], tags=[\"test\"])")) +
+                              1;
+        source["decoratorLine"] = decorator;
+        source["atDecorator"] =
+            text && decorator > 0 && text->textCursor().blockNumber() + 1 == decorator;
+        mReport["source"] = source;
+        checks["editSourceOpensTool"] = allTrue(source);
 
         mReport["output"] = output();
         bool ok = true;
