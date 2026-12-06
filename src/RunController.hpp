@@ -8,11 +8,16 @@
  *   watched by a runJob() worker; it gets a snapshot of the active model and reports progress as
  *   JSON lines.
  *
+ * A script inside a workspace that is not trusted does not run, and Python does not start for it;
+ * Output says why. An isolated run of a workspace's script uses the workspace's environment
+ * (WorkspaceModel::effectiveEnvironment); in-process runs use the environment Python runs in.
+ * Arguments reach the script as `sys.argv[1:]` in every mode.
+ *
  * Each run prints to its own Python Console channel, named after its run folder, and to
  * `stdout.log`; a traceback also goes to Output, located at the script line it came from.
  *
  * Every run writes `<script folder>/.swmmvis/runs/<UTC time>-<script name>/` with `run.json`
- * (script and its SHA-256, mode, times, status, exit, Python, environment and package versions,
+ * (script and its SHA-256, arguments, mode, times, status, exit, Python, environment and package versions,
  * engine ABI tag, application version, autosaves, snapshot), `stdout.log`, `outputs/` and, for isolated runs,
  * `snapshot/`. Before an interactive or job run, every project with an open model is autosaved.
  * While a run is active, `RUNNING` in its folder and the plugin setting `activeRun` mark it; if
@@ -29,6 +34,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 #include <atomic>
 #include <memory>
@@ -43,6 +49,7 @@ namespace SwmmvisAutomation
 class ConsoleModel;
 class HostApi;
 class PythonSession;
+class WorkspaceModel;
 
 /** @brief The plugin's script runs; GUI thread. */
 class RunController final : public QObject
@@ -64,10 +71,15 @@ public:
     QString state() const;
     QString folder() const;
     QString mode() const;
+    /** @brief Refuse scripts of untrusted workspaces and give isolated runs their workspace's
+     * environment. @param[in] workspaces Borrowed; outlives the controller. */
+    void setWorkspaces(WorkspaceModel *workspaces) { mWorkspaces = workspaces; }
     /** @brief Start a run of a script. An interactive run has ended when this returns.
      * @param[in] script Python file. @param[in] mode `interactive`, `job` or `isolated`.
+     * @param[in] arguments The script's `sys.argv[1:]`.
      * @return The run folder, or empty when the run was refused (Output says why). */
-    Q_INVOKABLE QString start(const QString &script, const QString &mode);
+    Q_INVOKABLE QString start(const QString &script, const QString &mode,
+                              const QStringList &arguments = {});
     /** @brief Stop the job or isolated run in progress. */
     Q_INVOKABLE void stop();
     /** @brief Mark the run named by the `activeRun` setting as crashed and report it. Called at
@@ -81,7 +93,8 @@ signals:
 private:
     struct Run;
     QString makeFolder(const QString &script) const;
-    QJsonObject newRecord(const QString &script, const QString &mode) const;
+    QJsonObject newRecord(const QString &script, const QString &mode, const QString &environment,
+                          const QString &environmentFolder) const;
     QByteArray bootstrap(const QString &script) const;
     void startJob();
     void startIsolated();
@@ -92,6 +105,7 @@ private:
     PythonSession *mSession = nullptr;
     HostApi *mApi = nullptr;
     ConsoleModel *mConsole = nullptr;
+    WorkspaceModel *mWorkspaces = nullptr;
     std::shared_ptr<Run> mRun;           ///< The current run; null when idle.
     std::shared_ptr<Run> mLast;          ///< The last run, for folder() and mode().
     std::atomic<Run *> mActive{nullptr}; ///< mRun for other threads; cleared after its worker.

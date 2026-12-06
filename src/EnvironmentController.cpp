@@ -9,6 +9,7 @@
 #include "EnvironmentController.hpp"
 #include "ConsoleModel.hpp"
 #include "EnvironmentModel.hpp"
+#include "WorkspaceModel.hpp"
 
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/INetworkPolicy.hpp>
@@ -157,9 +158,32 @@ bool EnvironmentController::listPackages(const QString &name)
                   {"pip", mModel->path(name), "--", "list", "--local"});
 }
 
-bool EnvironmentController::refresh(const QString &name)
+bool EnvironmentController::refresh(const QString &name, const QString &requirements)
 {
-    return known(name) && launch(name, mModel->path(name), "check", {});
+    return known(name) && launch(name, mModel->path(name), "check", {}, requirements);
+}
+
+bool EnvironmentController::syncWorkspace(const QString &folder)
+{
+    const auto native = QDir::toNativeSeparators(folder);
+    if (!mWorkspaces || !mWorkspaces->isTrusted(folder)) {
+        refuse(tr("the workspace %1 is not trusted, so its requirements were not installed. Trust "
+                  "it in the Workspace dock first.")
+                   .arg(native));
+        return false;
+    }
+    const auto requirements = QDir(folder).filePath("requirements.txt");
+    if (!QFileInfo::exists(requirements)) {
+        refuse(tr("the workspace %1 has no requirements.txt to install.").arg(native));
+        return false;
+    }
+    const auto name = mWorkspaces->effectiveEnvironment(folder);
+    if (!known(name))
+        return false;
+    QStringList arguments{"sync", mModel->path(name), requirements};
+    if (offline())
+        arguments << "--offline";
+    return launch(name, mModel->path(name), "sync", arguments, requirements);
 }
 
 bool EnvironmentController::repair(const QString &name)
@@ -241,7 +265,8 @@ void EnvironmentController::refuse(const QString &text) const
 }
 
 bool EnvironmentController::launch(const QString &name, const QString &folder,
-                                   const QString &operation, const QStringList &arguments)
+                                   const QString &operation, const QStringList &arguments,
+                                   const QString &requirements)
 {
     if (mBusy) {
         refuse(tr("another operation is running; try again when it ends."));
@@ -262,8 +287,11 @@ bool EnvironmentController::launch(const QString &name, const QString &folder,
     const auto python = mModel->basePython();
     const bool check = operation != "remove";
     const auto started = QDateTime::currentDateTimeUtc();
+    QStringList statusArguments{"status", folder};
+    if (!requirements.isEmpty())
+        statusArguments << "--requirements" << requirements;
     const auto work = [outcome, console, channel, python, environment, network, folder, arguments,
-                       check](IJobContext &context) {
+                       check, statusArguments](IJobContext &context) {
         const auto echo = [&](const QString &line) {
             outcome->lines << line;
             console->append(channel, line);
@@ -276,7 +304,7 @@ bool EnvironmentController::launch(const QString &name, const QString &folder,
         if (!check || context.isCancelled() || !QFileInfo::exists(folder + "/pyvenv.cfg"))
             return;
         QByteArray json;
-        runTool(python, environment, {"status", folder}, context, echo, &json);
+        runTool(python, environment, statusArguments, context, echo, &json);
         outcome->status = QJsonDocument::fromJson(json).object();
         const auto reasons = outcome->status["reasons"].toVariant().toStringList();
         echo(reasons.isEmpty()

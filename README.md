@@ -140,14 +140,41 @@ the environment's own configuration: `PIP_CONFIG_FILE` is not passed on. Opening
 environments not checked in this session.
 
 **Start Python in** on the same page (applied by OK or Apply) chooses the default environment.
-Python starts in it at first use: the embedded interpreter's executable is the environment's
+Python starts at first use in the environment the first open project's workspace names, else in
+the default: the embedded interpreter's executable is the environment's
 `python`, so `sys.prefix`, `sys.path` (the environment's packages first, then the base's) and
 `sys.executable` are the environment's, and `multiprocessing` starts the environment's `python`.
-Isolated runs use the same `python`, and `run.json` records `environment` (name and folder). If the
-default's folder is not an environment made from this base, Python starts in the base and Output
-says why. Python starts once per session: choosing another default after it has started shows a
+Isolated runs use the same `python`, except that a workspace's scripts use the workspace's
+environment; `run.json` records `environment` (name and folder). If the chosen environment's folder
+is not an environment made from this base, Python starts in the base and Output says why. Python starts once per session: choosing another default after it has started shows a
 **Restart SWMMVis** message and an Output warning, and the change takes effect at the next start.
 The registry and the default are the plugin settings `environments` and `defaultEnvironment`.
+
+## Workspaces
+
+A workspace is a folder of scripts. The **Workspace** dock lists:
+- each open project's workspace, `<project folder>/scripts` unless the project names another;
+- the user's own, `<application data>/python/workspace`;
+- folders added with **Add Folder…**.
+
+It shows the chosen workspace's files (a Python file has Run, Run Interactive and Run Isolated in
+its context menu) and its run configurations. It also shows its environment with its status, and
+**Check** and **Sync** (Sync installs the workspace's `requirements.txt`).
+
+A workspace's optional `swmmvis-workspace.json` holds:
+- a `name`;
+- an `environment`;
+- `runs`, a list of `{"name", "script", "mode", "arguments"}`. `script` is relative to the folder, `mode` is `job`, `interactive` or `isolated`, and `arguments` become `sys.argv[1:]` and are recorded in `run.json`.
+
+**Binding.** A workspace uses the environment it is bound to, else the json's `environment`, else the default:
+- A project workspace's binding is saved in the `.oswp` as `{"folder", "environment"}`.
+- The user workspace's and added folders' bindings are the plugin setting `workspaceEnvironments`.
+
+**Trust.** A workspace's scripts run, and its requirements install, only after the user trusts it with the dock's banner:
+- Until then, a run of one of its scripts is refused before Python starts, and Output says why. Sync is refused too.
+- Trust is the plugin setting `trustedWorkspaces`, a list of canonical folder paths. It is kept by the user, never by the project, so a project from elsewhere arrives untrusted.
+- The user workspace is always trusted.
+- A script outside every workspace runs as before, because the user chose that file.
 
 ## Base runtime
 
@@ -192,6 +219,7 @@ Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EX
 | `automation_modes_in_app` | The real SWMMVis runs the scripts in `tests/scripts/` through the run controller: an interactive run; a job that is refused the live engine, edits with `inst.apply` (one undo step) and reports progress; Stop of a busy job and of a busy isolated run within 1 s; an isolated run on the snapshot; an isolated run that aborts, leaving SWMMVis running and a complete run folder; a left-behind run marked crashed at start. Every run's record is checked. |
 | `automation_environments` | `swmmvis._envtool` on the base runtime, offline (`--no-index`, an unreachable proxy): a new environment is Ready and imports the base's openswmm; pip refuses another openswmm; numpy forced in with pip's configuration bypassed is Incompatible, as is an importable PyQt6; a moved base is Broken until repaired; clone, sync (Needs sync before), export, list, refusal to uninstall a protected package, remove only of environments; the base runtime is unchanged. |
 | `automation_environments_in_app` | The real SWMMVis with the plugin's environment model and controller: an environment made through the controller is Ready, with its output in its console channel and a `create` log; a wheel installs into it; before first use a new default asks for no restart; the first run, a job of `tests/scripts/env_probe.py`, runs in the environment (`sys.prefix`, a package only it has, a spawn pool of two workers) and `run.json` names it; a second environment with numpy forced in is Incompatible with the reason; a new default after first use shows the restart message, sets the restart flag and warns in Output, and going back clears it; with SWMMVis's own proxy set to an unreachable `127.0.0.1:9`, an install from the index goes through that proxy; with SWMMVis offline, the same install uses `--offline` and never tries the proxy, and a wheel file still installs; Preferences ▸ Python shows the three rows with their status; remove deletes the folder and the entry. The plugin's settings and the offline switch are put back afterwards. |
+| `automation_workspaces_in_app` | Two starts of the real SWMMVis in one run folder. First, with `tests/data/weir_model.inp`: the project's workspace `<run>/scripts` is listed and not trusted; `tests/scripts/workspace_probe.py` there is refused with the reason before Python starts and nothing is written; Sync is refused; the workspace is bound to a new environment `ws`; the dock shows the folder's files, the run configuration and `ws: Ready`, and its banner's Trust trusts it; Sync then installs a local wheel from `requirements.txt`; the run configuration runs from the dock in `ws` with its arguments, which `run.json` records; an added folder bound to the base runs isolated in the base while Python stays in `ws`; Save writes the binding, and not the trust, into the `.oswp`. Then the saved `.oswp` reopens with the settings the first start ended with (the application clears a test run's settings at each start, so the driver loads first and puts them back): the workspace, its binding and its trust return, and Python starts in `ws` because of the project. |
 | `automation_console_in_app` | The real SWMMVis with the Python Console: typed REPL input (one line, a multi-line definition, an error and recovery, an import of a stdlib module without bytecode that must not write any); `tests/scripts/console_run.py` in each mode prints to its own channel and `stdout.log`, not to the REPL's, and its traceback reaches Output located at the failing line. |
 
 Test output stays in `tests/verification/automation_2026-12/`, one folder per run.

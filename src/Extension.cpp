@@ -6,8 +6,10 @@
  * print `openswmm.engine.abi_tag()` to this plugin's Output. "Run Script" runs a Python file as a
  * job, "Run Interactive" on the GUI thread and "Run Isolated" in a child process; "Stop" stops a
  * job or isolated run. The "Python Console" dock shows each run's output and has a REPL.
- * Preferences ▸ Python manages environments made from the bundled Python; Python starts in the
- * default one, or in the base when that cannot be used. Loading the plugin loads no Python.
+ * Preferences ▸ Python manages environments made from the bundled Python. Python starts in the
+ * environment the first open project's workspace names, else in the default one, or in the base
+ * when that cannot be used. The "Workspace" dock shows the folders scripts live in; a workspace's
+ * scripts run only once the user trusts it. Loading the plugin loads no Python.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -22,6 +24,8 @@
 #include "PythonSession.hpp"
 #include "RunController.hpp"
 #include "RuntimeLayout.hpp"
+#include "WorkspaceModel.hpp"
+#include "WorkspacePanel.hpp"
 
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/IGuiExtension.hpp>
@@ -86,14 +90,23 @@ public:
         auto *environmentJobs =
             new EnvironmentController(host, environments, console, host->lifetime());
         environmentJobs->setObjectName("ext." + info().id + ".environments.controller");
-        mSession->setEnvironmentResolver([environments, host]() -> PythonSession::Environment {
-            const auto name = environments->defaultEnvironment();
+        auto *workspaces = new WorkspaceModel(host, environments, host->lifetime());
+        workspaces->setObjectName("ext." + info().id + ".workspaces");
+        environmentJobs->setWorkspaces(workspaces);
+        mSession->setEnvironmentResolver([environments, workspaces,
+                                          host]() -> PythonSession::Environment {
+            const auto project = workspaces->projectEnvironment();
+            const auto name = project.isEmpty() ? environments->defaultEnvironment() : project;
             QString why;
             if (!environments->canStartIn(name, &why)) {
-                host->console()->append("warning",
-                                        tr("Python starts in SWMMVis's own Python: the default "
-                                           "environment %1 cannot be used: %2.")
-                                            .arg(name, why));
+                host->console()->append(
+                    "warning", (project.isEmpty() ? tr("Python starts in SWMMVis's own Python: "
+                                                       "the default environment %1 cannot be "
+                                                       "used: %2.")
+                                                  : tr("Python starts in SWMMVis's own Python: "
+                                                       "the project's environment %1 cannot be "
+                                                       "used: %2."))
+                                   .arg(name, why));
                 return {};
             }
             return {name, name == EnvironmentModel::base() ? QString() : environments->path(name)};
@@ -119,6 +132,7 @@ public:
                 });
         auto *runs = new RunController(host, mSession, api, console, host->lifetime());
         runs->setObjectName("ext." + info().id + ".runs");
+        runs->setWorkspaces(workspaces);
         const auto runCommand = [host, runs](const QString &text, const QString &tip,
                                              const QString &mode) {
             auto *action = new QAction(text, host->lifetime());
@@ -173,6 +187,13 @@ public:
                 *error = tr("The Python Console could not be registered.");
             return false;
         }
+        mWorkspaceFactory = std::make_unique<WorkspacePanelFactory>(
+            workspaces, environmentJobs, runs, mSession, "ext." + info().id + ".workspace");
+        if (!host->ui()->registerDockPanelFactory(mWorkspaceFactory.get())) {
+            if (error)
+                *error = tr("The Workspace dock could not be registered.");
+            return false;
+        }
         mPreferences = std::make_unique<EnvironmentPreferencesFactory>(
             environments, environmentJobs, "ext." + info().id);
         if (!host->ui()->registerPreferencesPage(mPreferences.get())) {
@@ -199,6 +220,7 @@ public:
 private:
     QPointer<PythonSession> mSession;
     std::unique_ptr<ConsolePanelFactory> mConsoleFactory; ///< Borrowed by the host.
+    std::unique_ptr<WorkspacePanelFactory> mWorkspaceFactory;    ///< Borrowed by the host.
     std::unique_ptr<EnvironmentPreferencesFactory> mPreferences; ///< Borrowed by the host.
 };
 

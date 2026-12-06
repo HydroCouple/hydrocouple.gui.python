@@ -4,6 +4,11 @@
 # application log, stdout, stderr and the driver's report.json. SCENARIO selects the driver's
 # scenario; MODEL, when given, is copied into the run folder and opened at startup; SCRIPT is the
 # script the scenario runs and SCRIPTS the folder of scripts it runs. The test fails unless the application exits 0 and the report says ok.
+# REOPEN, when given, names a file in the run folder (such as the project the first launch saved):
+# after the first launch passes, the application starts again in the same run folder with that file
+# opened and scenario <SCENARIO>-reopen; its files are prefixed reopen- and its report must say ok.
+# The application clears a test run's settings at each start, so the second launch loads the driver
+# before the plugin: the driver puts back the plugin's settings the first launch ended with.
 # @author Caleb Buahin <caleb.buahin@gmail.com>
 # @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -55,45 +60,58 @@ if(RUNTIME_DIR)
     _snapshot("${RUNTIME_DIR}" _runtime_before)
     file(WRITE "${_run}/runtime-before.txt" "${_runtime_before}")
 endif()
-execute_process(COMMAND "${CMAKE_COMMAND}" -E env
-    "QT_QPA_PLATFORM=offscreen"
-    "QT_QPA_PLATFORM_PLUGIN_PATH=${QT_PLATFORM_PLUGINS}"
-    "SWMMVIS_GUI_EXTENSION_PATH=${PLUGIN_DIR}${_separator}${DRIVER_DIR}"
-    "SWMMVIS_CAPTURE_MANIFEST=${_run}/settings-scope.json"
-    "SWMM_LOG_FILE=${_run}/application.log"
-    "AUTOMATION_TEST_REPORT=${_run}/report.json"
-    "AUTOMATION_TEST_SCENARIO=${SCENARIO}"
-    "AUTOMATION_TEST_SCRIPT=${SCRIPT}"
-    "AUTOMATION_TEST_SCRIPTS=${SCRIPTS}"
-    ${_open}
-    "${APP}"
-    RESULT_VARIABLE _result TIMEOUT ${_timeout}
-    OUTPUT_FILE "${_run}/stdout.log" ERROR_FILE "${_run}/stderr.log")
-file(WRITE "${_run}/exit.txt" "${_result}\n")
-if(RUNTIME_DIR)
-    _snapshot("${RUNTIME_DIR}" _runtime_after)
-    file(WRITE "${_run}/runtime-after.txt" "${_runtime_after}")
-    if(NOT _runtime_after STREQUAL _runtime_before)
-        message(FATAL_ERROR "The run changed the bundled runtime; compare runtime-before.txt and "
-            "runtime-after.txt in ${_run}")
+# Start the application once; prefix names its files in the run folder.
+function(_launch prefix scenario open extensions)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env
+        "QT_QPA_PLATFORM=offscreen"
+        "QT_QPA_PLATFORM_PLUGIN_PATH=${QT_PLATFORM_PLUGINS}"
+        "SWMMVIS_GUI_EXTENSION_PATH=${extensions}"
+        "SWMMVIS_CAPTURE_MANIFEST=${_run}/settings-scope.json"
+        "SWMM_LOG_FILE=${_run}/${prefix}application.log"
+        "AUTOMATION_TEST_REPORT=${_run}/${prefix}report.json"
+        "AUTOMATION_TEST_SCENARIO=${scenario}"
+        "AUTOMATION_TEST_SCRIPT=${SCRIPT}"
+        "AUTOMATION_TEST_SCRIPTS=${SCRIPTS}"
+        ${open}
+        "${APP}"
+        RESULT_VARIABLE _result TIMEOUT ${_timeout}
+        OUTPUT_FILE "${_run}/${prefix}stdout.log" ERROR_FILE "${_run}/${prefix}stderr.log")
+    file(WRITE "${_run}/${prefix}exit.txt" "${_result}\n")
+    set(_report "")
+    if(EXISTS "${_run}/${prefix}report.json")
+        file(READ "${_run}/${prefix}report.json" _report)
     endif()
-endif()
-set(_report "")
-if(EXISTS "${_run}/report.json")
-    file(READ "${_run}/report.json" _report)
-endif()
-if(NOT _result EQUAL 0 OR _report STREQUAL "")
-    file(READ "${_run}/stderr.log" _stderr)
-    string(LENGTH "${_stderr}" _length)
-    if(_length GREATER 6000)
-        math(EXPR _start "${_length} - 6000")
-        string(SUBSTRING "${_stderr}" ${_start} -1 _stderr)
+    if(NOT _result EQUAL 0 OR _report STREQUAL "")
+        file(READ "${_run}/${prefix}stderr.log" _stderr)
+        string(LENGTH "${_stderr}" _length)
+        if(_length GREATER 6000)
+            math(EXPR _start "${_length} - 6000")
+            string(SUBSTRING "${_stderr}" ${_start} -1 _stderr)
+        endif()
+        message(FATAL_ERROR "SWMMVis Automation in-application test failed (${_result}).\n"
+            "${_report}\n${_stderr}\nEvidence: ${_run}")
     endif()
-    message(FATAL_ERROR "SWMMVis Automation in-application test failed (${_result}).\n"
-        "${_report}\n${_stderr}\nEvidence: ${_run}")
-endif()
-string(JSON _ok GET "${_report}" ok)
-if(NOT _ok)
-    message(FATAL_ERROR "The driver's report is not ok.\n${_report}\nEvidence: ${_run}")
+    string(JSON _ok GET "${_report}" ok)
+    if(NOT _ok)
+        message(FATAL_ERROR "The driver's report is not ok.\n${_report}\nEvidence: ${_run}")
+    endif()
+endfunction()
+# Check after each launch that the bundled runtime did not change.
+function(_check_runtime suffix)
+    if(RUNTIME_DIR)
+        _snapshot("${RUNTIME_DIR}" _runtime_after)
+        file(WRITE "${_run}/runtime-after${suffix}.txt" "${_runtime_after}")
+        if(NOT _runtime_after STREQUAL _runtime_before)
+            message(FATAL_ERROR "The run changed the bundled runtime; compare runtime-before.txt and "
+                "runtime-after${suffix}.txt in ${_run}")
+        endif()
+    endif()
+endfunction()
+_launch("" "${SCENARIO}" "${_open}" "${PLUGIN_DIR}${_separator}${DRIVER_DIR}")
+_check_runtime("")
+if(REOPEN)
+    _launch("reopen-" "${SCENARIO}-reopen" "SWMMVIS_OPEN_ON_STARTUP=${_run}/${REOPEN}"
+        "${DRIVER_DIR}${_separator}${PLUGIN_DIR}")
+    _check_runtime("-reopen")
 endif()
 message(STATUS "SWMMVis Automation in-application checks passed. Evidence: ${_run}")

@@ -8,8 +8,10 @@
  */
 #include "RunController.hpp"
 #include "ConsoleModel.hpp"
+#include "EnvironmentModel.hpp"
 #include "HostApi.hpp"
 #include "PythonSession.hpp"
+#include "WorkspaceModel.hpp"
 
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/IModelInstance.hpp>
@@ -78,6 +80,8 @@ struct RunController::Run {
     QString script;
     QString mode;
     QString folder;
+    QStringList arguments;
+    QString python;                              ///< The isolated run's interpreter.
     QJsonObject record;                          ///< GUI thread only.
     IJob *job = nullptr;                         ///< Host-owned; job and isolated runs.
     std::atomic<bool> stopRequested{false};      ///< Set by stop().
@@ -136,7 +140,8 @@ QString RunController::mode() const
     return mLast ? mLast->mode : QString();
 }
 
-QString RunController::start(const QString &script, const QString &mode)
+QString RunController::start(const QString &script, const QString &mode,
+                             const QStringList &arguments)
 {
     const QFileInfo file(script);
     if (mRun) {
@@ -152,11 +157,35 @@ QString RunController::start(const QString &script, const QString &mode)
         mSession->writeLine("error", tr("%1 is not a file.").arg(QDir::toNativeSeparators(script)));
         return {};
     }
+    // Before Python starts: an untrusted workspace's script runs no code at all.
+    QString environment, why;
+    if (mWorkspaces && !mWorkspaces->checkRun(file.absoluteFilePath(), &environment, &why)) {
+        mSession->writeLine("error", why);
+        return {};
+    }
+    // An isolated run of a workspace's script uses the workspace's environment.
+    QString python, environmentFolder;
+    if (mode == "isolated" && !environment.isEmpty()) {
+        auto *environments = mWorkspaces->environments();
+        if (!environments->canStartIn(environment, &why)) {
+            mSession->writeLine("error",
+                                tr("%1 did not run: its workspace's environment %2 cannot be "
+                                   "used: %3.")
+                                    .arg(file.fileName(), environment, why));
+            return {};
+        }
+        if (environment != EnvironmentModel::base())
+            environmentFolder = environments->path(environment);
+        python = environmentFolder.isEmpty() ? environments->basePython()
+                                             : EnvironmentModel::pythonIn(environmentFolder);
+    }
     if (!mSession->ensureStarted())
         return {};
     auto run = std::make_shared<Run>();
     run->script = file.absoluteFilePath();
     run->mode = mode;
+    run->arguments = arguments;
+    run->python = python.isEmpty() ? mSession->pythonExecutable() : python;
     run->folder = makeFolder(run->script);
     if (run->folder.isEmpty() || !QDir(run->folder).mkpath("outputs")) {
         mSession->writeLine(
@@ -169,7 +198,10 @@ QString RunController::start(const QString &script, const QString &mode)
         QFileInfo(run->folder).fileName(),
         tr("%1 (%2, %3)")
             .arg(file.fileName(), mode, QDateTime::currentDateTime().toString("HH:mm:ss")));
-    run->record = newRecord(run->script, mode);
+    run->record = python.isEmpty() ? newRecord(run->script, mode, mSession->environment(),
+                                               mSession->environmentFolder())
+                                   : newRecord(run->script, mode, environment, environmentFolder);
+    run->record["arguments"] = QJsonArray::fromStringList(arguments);
     run->record["folder"] = run->folder;
     if (mode == "isolated") {
         // The child works on a snapshot of the active model, never on the live engine.
@@ -291,7 +323,9 @@ QString RunController::makeFolder(const QString &script) const
     return QDir().mkpath(runs.filePath(name)) ? runs.filePath(name) : QString();
 }
 
-QJsonObject RunController::newRecord(const QString &script, const QString &mode) const
+QJsonObject RunController::newRecord(const QString &script, const QString &mode,
+                                     const QString &environmentName,
+                                     const QString &environment) const
 {
     QFile file(script);
     const auto hash =
@@ -302,7 +336,6 @@ QJsonObject RunController::newRecord(const QString &script, const QString &mode)
     // Installed packages, as their dist-info folders name them; an environment's own packages
     // come before the base's, as on sys.path.
     QJsonObject packages;
-    const auto environment = mSession->environmentFolder();
     for (const auto &prefix : {mSession->layout().pythonHome, environment}) {
         const QDir site(prefix + "/" SWMMVIS_SITE_RELATIVE);
         for (const auto &info :
@@ -320,7 +353,7 @@ QJsonObject RunController::newRecord(const QString &script, const QString &mode)
         {"status", "running"},
         {"started", now()},
         {"python", mSession->pythonVersion()},
-        {"environment", QJsonObject{{"name", mSession->environment()},
+        {"environment", QJsonObject{{"name", environmentName},
                                     {"path", environment.isEmpty() ? mSession->layout().pythonHome
                                                                    : environment}}},
         {"packages", packages},
@@ -333,9 +366,12 @@ QJsonObject RunController::newRecord(const QString &script, const QString &mode)
 
 QByteArray RunController::bootstrap(const QString &script) const
 {
+    QByteArray arguments = "[";
+    for (const auto &argument : mRun->arguments)
+        arguments += PythonSession::literal(argument) + ", ";
     return "import swmmvis._runner\nswmmvis._runner.run_file(" + PythonSession::literal(script) +
            ", " + PythonSession::literal(mRun->folder) + ", " + PythonSession::literal(mRun->mode) +
-           ")\n";
+           ", " + arguments + "])\n";
 }
 
 void RunController::startJob()
@@ -373,10 +409,9 @@ void RunController::startJob()
 void RunController::startIsolated()
 {
     auto run = mRun;
-    auto *session = mSession;
     auto *console = mConsole;
     auto *output = mHost->console();
-    const auto python = session->pythonExecutable();
+    const auto python = run->python;
     run->job = mHost->runJob(
         tr("Python (isolated): %1").arg(QFileInfo(run->script).fileName()),
         [run, console, output, python](IJobContext &context) {

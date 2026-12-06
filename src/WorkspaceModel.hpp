@@ -1,0 +1,119 @@
+/**
+ * @file WorkspaceModel.hpp
+ * @brief The folders scripts live in: open projects' workspaces, the user workspace, added folders.
+ * @details One model for every view of workspaces (the Workspace dock now, the editor later).
+ * A workspace is a folder. Its optional `swmmvis-workspace.json` gives a `name`, an `environment`
+ * and run configurations (`runs`: `name`, `script` relative to the folder, `mode`, `arguments`).
+ * Kinds:
+ * - `project`: one per open project, `<project directory>/scripts` unless the project's data for
+ *   this plugin names another `folder`. Its environment binding is in the same data
+ *   (`environment`), which the `.oswp` saves.
+ * - `user`: `<application data>/python/workspace`; always trusted.
+ * - `added`: folders the user added (plugin setting `workspaces`).
+ *
+ * The bindings of the user workspace and added folders are in the plugin setting
+ * `workspaceEnvironments`. A workspace without a binding uses its json's `environment`, else the
+ * default environment. Trust is the plugin setting `trustedWorkspaces`, a list of canonical
+ * folder paths kept by the user and never by the project, so a project from elsewhere arrives
+ * untrusted. An untrusted workspace can be browsed and edited; its scripts do not run and its
+ * requirements are not installed.
+ * @author Caleb Buahin <caleb.buahin@gmail.com>
+ * @date 2026
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license GPL-3.0-or-later
+ */
+#pragma once
+#include <QAbstractTableModel>
+#include <QString>
+#include <QStringList>
+#include <QUuid>
+#include <QVariantList>
+
+namespace OpenSWMM::Sdk
+{
+class ExtensionHost;
+}
+
+namespace SwmmvisAutomation
+{
+class EnvironmentModel;
+
+/** @brief Workspaces, their bindings and trust; GUI thread. */
+class WorkspaceModel final : public QAbstractTableModel
+{
+    Q_OBJECT
+public:
+    /** @brief Table columns. Qt::UserRole on any column is the folder. */
+    enum Column { Name, Kind, Folder, Environment, Trust, ColumnCount };
+    /** @brief Create the model and follow projects opening and closing.
+     * @param[in] host Borrowed host. @param[in] environments Environments bindings name.
+     * @param[in] parent Owner. */
+    WorkspaceModel(OpenSWMM::Sdk::ExtensionHost *host, EnvironmentModel *environments,
+                   QObject *parent = nullptr);
+    /** @brief `<application data>/python/workspace`. */
+    static QString userFolder();
+    EnvironmentModel *environments() const { return mEnvironments; }
+
+    int rowCount(const QModelIndex &parent = {}) const override;
+    int columnCount(const QModelIndex &parent = {}) const override;
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    QVariant headerData(int section, Qt::Orientation orientation,
+                        int role = Qt::DisplayRole) const override;
+
+    /** @brief The workspaces' folders, in row order: projects, the user workspace, added. */
+    Q_INVOKABLE QStringList folders() const;
+    /** @brief `project`, `user` or `added`; empty when folder is not a workspace. */
+    Q_INVOKABLE QString kind(const QString &folder) const;
+    /** @brief The stored binding: an environment name, or empty for none. */
+    Q_INVOKABLE QString environment(const QString &folder) const;
+    /** @brief The environment the workspace uses: its binding, its json's, or the default. */
+    Q_INVOKABLE QString effectiveEnvironment(const QString &folder) const;
+    /** @brief Bind a workspace to `base`, a registered environment, or (empty) none.
+     * @return False for an unknown workspace or environment. */
+    Q_INVOKABLE bool setEnvironment(const QString &folder, const QString &name);
+    Q_INVOKABLE bool isTrusted(const QString &folder) const;
+    /** @brief Trust a listed workspace: its scripts may run and its requirements be installed. */
+    Q_INVOKABLE void trust(const QString &folder);
+    /** @brief Stop trusting a workspace; the user workspace is always trusted. */
+    Q_INVOKABLE void distrust(const QString &folder);
+    /** @brief The innermost workspace holding path; empty when none does. */
+    Q_INVOKABLE QString workspaceOf(const QString &path) const;
+    /** @brief A workspace's run configurations: maps of `name`, `script` (absolute), `mode` and
+     * `arguments`. */
+    Q_INVOKABLE QVariantList runConfigurations(const QString &folder) const;
+    /** @brief Add an existing folder as a workspace. @return False if it is missing or listed. */
+    Q_INVOKABLE bool addFolder(const QString &folder);
+    /** @brief Forget an added folder, its binding and its trust; deletes nothing. */
+    Q_INVOKABLE bool removeFolder(const QString &folder);
+    /** @brief Read the projects, settings and every `swmmvis-workspace.json` again. */
+    Q_INVOKABLE void refresh();
+    /** @brief The binding of the first open project's workspace; empty when it has none. */
+    QString projectEnvironment() const;
+    /** @brief Whether script may run, and in which environment when it runs in a child process.
+     * @param[out] environment The workspace's environment; empty when no workspace holds script.
+     * @param[out] why Why not, ready for Output. */
+    bool checkRun(const QString &script, QString *environment, QString *why) const;
+
+signals:
+    /** @brief Workspaces, bindings or trust changed. */
+    void changed();
+
+private:
+    struct Entry {
+        QString folder;
+        QString kind;
+        QString name;
+        QString environment; ///< Stored binding.
+        QString declared;    ///< The json's environment.
+        QVariantList runs;
+        QUuid project; ///< For a project workspace.
+    };
+    int rowOf(const QString &folder) const;
+    QStringList trusted() const;
+    void announce(int row);
+
+    OpenSWMM::Sdk::ExtensionHost *mHost = nullptr;
+    EnvironmentModel *mEnvironments = nullptr;
+    QList<Entry> mEntries;
+};
+}

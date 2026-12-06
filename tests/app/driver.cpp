@@ -24,7 +24,20 @@
  *   Python starts and runs AUTOMATION_TEST_SCRIPTS/env_probe.py as a job in it; forces a protected
  *   package into the other and checks that it is reported Incompatible; changes the default after
  *   first use and checks the restart prompt; reads the Preferences page; removes one environment.
- * Every scenario restores the plugin's settings group when it ends.
+ * - `workspaces` (launch 1 of 2): waits for the model; the project's workspace `<run>/scripts`
+ *   is listed untrusted; a script there is refused before Python starts and Sync is refused;
+ *   then binds it to a new environment `ws`, trusts it from the Workspace dock's banner, Syncs a
+ *   local wheel and runs its run configuration (with arguments) from the dock; an added folder
+ *   bound to the base runs isolated in the base; saves the project.
+ * - `workspaces-reopen` (launch 2, the saved `.oswp` opened): the workspace, its binding and
+ *   trust come back, and Python starts in `ws` because of the project.
+ * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
+ * workspace, so they trust it first.
+ * Every scenario restores the plugin's settings group when it ends. The application keeps a test
+ * run's settings in the run folder and clears them at every start, so a passing `workspaces`
+ * first saves the group it ends with to `<run>/settings-for-reopen.ini`;
+ * `workspaces-reopen`, loaded before the plugin, puts it back before the plugin reads it, as a
+ * restart with the user's own settings would.
  * Only the installed SDK and Qt are used.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
@@ -49,8 +62,13 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QAbstractButton>
 #include <QAbstractItemView>
+#include <QComboBox>
 #include <QDialog>
+#include <QFileSystemModel>
+#include <QLabel>
+#include <QTreeView>
 #include <QMdiArea>
 #include <QMessageBox>
 #include <QNetworkProxy>
@@ -123,13 +141,22 @@ public:
         mReport["imagesAtDriverLoad"] = images();
         const auto scenario = qEnvironmentVariable("AUTOMATION_TEST_SCENARIO", "first-use");
         mReport["scenario"] = scenario;
-        // The host's settings are the user's: put the plugin's group back when the test ends.
+        // Put the plugin's group back when the test ends.
         QSettings settings;
         settings.beginGroup("extensions/" + pluginId);
         for (const auto &key : settings.allKeys())
             mSettingsBefore.insert(key, settings.value(key));
+        if (scenario == "workspaces-reopen") {
+            // The plugin's settings as launch 1 ended, before the plugin loads and reads them.
+            QSettings saved(settingsFile(), QSettings::IniFormat);
+            mSettingsCarried = saved.value("saved").toBool() && !findAction();
+            saved.beginGroup("settings");
+            for (const auto &key : saved.allKeys())
+                settings.setValue(key, saved.value(key));
+        }
         if (scenario == "section4" || scenario == "modes" || scenario == "console" ||
-            scenario == "environments") {
+            scenario == "environments" || scenario == "workspaces" ||
+            scenario == "workspaces-reopen") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -252,6 +279,18 @@ private:
             if (!mSettingsBefore.contains(key))
                 left[key] = QJsonValue::fromVariant(settings.value(key));
         mReport["settingsLeftByTest"] = left;
+        if (ok && mReport["scenario"] == "workspaces") {
+            // What the next start of the application would find; workspaces-reopen reads it.
+            QSettings saved(settingsFile(), QSettings::IniFormat);
+            saved.clear();
+            saved.setValue("saved", true);
+            saved.beginGroup("settings");
+            for (const auto &key : settings.allKeys())
+                saved.setValue(key, settings.value(key));
+            saved.endGroup();
+            saved.sync();
+            mReport["settingsForReopen"] = settingsFile();
+        }
         settings.remove("");
         for (auto it = mSettingsBefore.cbegin(); it != mSettingsBefore.cend(); ++it)
             settings.setValue(it.key(), it.value());
@@ -287,6 +326,10 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveConsole);
             else if (mReport["scenario"] == "environments")
                 QTimer::singleShot(500, this, &AutomationDriver::driveEnvironments);
+            else if (mReport["scenario"] == "workspaces")
+                QTimer::singleShot(500, this, &AutomationDriver::driveWorkspaces);
+            else if (mReport["scenario"] == "workspaces-reopen")
+                QTimer::singleShot(500, this, &AutomationDriver::driveWorkspacesReopen);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -520,6 +563,7 @@ private:
     }
     void driveModes()
     {
+        trustProjectScripts();
         QJsonObject checks;
         auto *instance = mHost->activeInstance();
         auto *action = findAction();
@@ -702,6 +746,7 @@ private:
     }
     void driveConsole()
     {
+        trustProjectScripts();
         QJsonObject checks;
         auto *action = findAction();
         auto *root = action ? action->parent() : nullptr;
@@ -841,6 +886,7 @@ private:
     }
     void driveEnvironments()
     {
+        trustProjectScripts();
         QJsonObject checks;
         QJsonArray commands;
         auto *action = findAction();
@@ -1097,12 +1143,342 @@ private:
         finish(ok);
     }
 
+    /** @brief Where a passing `workspaces` saves the plugin's settings for the reopen. */
+    static QString settingsFile()
+    {
+        return QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT"))
+            .dir()
+            .filePath("settings-for-reopen.ini");
+    }
+    /** @brief Trust the project's workspace `<run>/scripts`, where the scenario puts scripts: its
+     * scripts run only once trusted. */
+    void trustProjectScripts()
+    {
+        const auto folder =
+            QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir().filePath("scripts");
+        auto *workspaces = pluginObject("workspaces");
+        if (workspaces)
+            QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, folder);
+        mReport["projectScriptsTrusted"] = invoke<bool>(workspaces, "isTrusted", folder);
+    }
+    /** @brief The plugin's object named ext.<id>.<suffix>. */
+    QObject *pluginObject(const QString &suffix) const
+    {
+        auto *action = findAction();
+        auto *root = action ? action->parent() : nullptr;
+        return root ? root->findChild<QObject *>("ext." + pluginId + "." + suffix) : nullptr;
+    }
+    /** @brief The plugin's widget named ext.<id>.<suffix>, of type T. */
+    template <typename T> static T *pluginWidget(const QString &suffix)
+    {
+        for (auto *widget : QApplication::allWidgets())
+            if (widget->objectName() == "ext." + pluginId + "." + suffix)
+                if (auto *typed = qobject_cast<T *>(widget))
+                    return typed;
+        return nullptr;
+    }
+    /** @brief Call a plugin method by name; R{} when there is no such method. */
+    template <typename R, typename... Arguments>
+    static R invoke(QObject *object, const char *method, const Arguments &...arguments)
+    {
+        R value{};
+        if (object)
+            QMetaObject::invokeMethod(object, method, Qt::DirectConnection, qReturnArg(value),
+                                      arguments...);
+        return value;
+    }
+    static QString canonical(const QString &path) { return QFileInfo(path).canonicalFilePath(); }
+    static void writeText(const QString &path, const QByteArray &text)
+    {
+        QFile file(path);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            file.write(text);
+    }
+    /** @brief The plugin's data in a saved project: sessions[*].extensions[<plugin id>]. */
+    static QJsonObject projectData(const QString &path)
+    {
+        for (const auto &session : readJson(path)["sessions"].toArray()) {
+            const auto data = session.toObject()["extensions"].toObject()[pluginId];
+            if (data.isObject())
+                return data.toObject();
+        }
+        return {};
+    }
+
+    void driveWorkspaces()
+    {
+        QJsonObject checks;
+        QJsonArray commands;
+        auto *runs = pluginObject("runs");
+        auto *session = findSession(findAction());
+        auto *environments = pluginObject("environments");
+        auto *controller = pluginObject("environments.controller");
+        auto *workspaces = pluginObject("workspaces");
+        checks["workspacesFound"] = runs && session && environments && controller && workspaces;
+        if (!checks["workspacesFound"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto scripts = QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS"));
+        const auto folder = run.filePath("scripts");
+        const auto probe = folder + "/probe.py";
+        const auto sitePackages = run.filePath("envs/ws/lib/python3.13/site-packages");
+        const auto idleController = [controller] { return !controller->property("busy").toBool(); };
+        const auto status = [environments](const QString &name) {
+            return invoke<QString>(environments, "status", name);
+        };
+
+        // The project's workspace is listed before its folder exists, and it is not trusted.
+        QJsonObject listed;
+        const auto folders = invoke<QStringList>(workspaces, "folders");
+        listed["folders"] = QJsonArray::fromStringList(folders);
+        listed["projectListed"] = folders.contains(folder);
+        listed["kindProject"] = invoke<QString>(workspaces, "kind", folder) == "project";
+        listed["notTrusted"] = !invoke<bool>(workspaces, "isTrusted", folder);
+        bool userTrusted = false;
+        for (const auto &listedFolder : folders)
+            if (invoke<QString>(workspaces, "kind", listedFolder) == "user")
+                userTrusted = invoke<bool>(workspaces, "isTrusted", listedFolder);
+        listed["userWorkspaceTrusted"] = userTrusted;
+        mReport["listed"] = listed;
+        checks["projectWorkspaceListedUntrusted"] = allTrue(listed);
+
+        // The workspace's files: a probe and a run configuration with arguments.
+        QDir().mkpath(folder);
+        QFile::copy(scripts.filePath("workspace_probe.py"), probe);
+        writeText(folder + "/swmmvis-workspace.json",
+                  QJsonDocument(
+                      QJsonObject{{"name", "Weir scripts"},
+                                  {"runs", QJsonArray{QJsonObject{
+                                               {"name", "Probe with arguments"},
+                                               {"script", "probe.py"},
+                                               {"mode", "job"},
+                                               {"arguments", QJsonArray{"--flag", "two words"}}}}}})
+                      .toJson());
+        QMetaObject::invokeMethod(workspaces, "refresh", Qt::DirectConnection);
+
+        // Untrusted: the script is refused before Python starts, and nothing is written.
+        QJsonObject refused;
+        refused["returnedNoFolder"] = startRun(runs, probe, "job").isEmpty();
+        refused["outputSaysWhy"] =
+            output().contains("probe.py did not run") && output().contains("not trusted");
+        refused["pythonNotStarted"] = session->property("state").toString() == "not-started";
+        refused["noRunFolder"] = !QFileInfo::exists(folder + "/.swmmvis");
+        mReport["untrustedRun"] = refused;
+        checks["untrustedScriptRefusedBeforePythonStarts"] = allTrue(refused);
+
+        // The environment the project will name: ws, in the run folder; a local wheel for Sync.
+        QJsonObject binding;
+        binding["created"] =
+            invoke<bool>(controller, "create", QString("ws"), run.filePath("envs/ws"));
+        binding["ready"] =
+            waitFor([&] { return idleController() && status("ws") == "Ready"; }, 120000);
+        const auto wheels = run.filePath("wheels");
+        runProgram(
+            run.filePath("envs/ws/bin/python3"),
+            {"-I", "-B", scripts.filePath("../python/dummy_wheels.py"), wheels, "demo_pkg", "1.0"},
+            &commands);
+        writeText(folder + "/requirements.txt",
+                  ("--no-index\n--find-links " + wheels + "\ndemo_pkg==1.0\n").toUtf8());
+        binding["set"] = invoke<bool>(workspaces, "setEnvironment", folder, QString("ws"));
+        binding["stored"] = invoke<QString>(workspaces, "environment", folder) == "ws";
+        binding["effective"] = invoke<QString>(workspaces, "effectiveEnvironment", folder) == "ws";
+        binding["defaultIsNotWs"] = environments->property("defaultEnvironment").toString() != "ws";
+        mReport["binding"] = binding;
+        checks["projectBoundToWs"] = allTrue(binding);
+
+        // Sync is refused while the workspace is untrusted: pip would run its requirements.
+        QJsonObject sync;
+        sync["refused"] = !invoke<bool>(controller, "syncWorkspace", folder);
+        sync["outputSaysWhy"] = output().contains("requirements were not installed");
+        sync["noJob"] = idleController();
+        sync["notInstalled"] = !QFileInfo::exists(sitePackages + "/demo_pkg");
+        mReport["untrustedSync"] = sync;
+        checks["syncRefusedWhileUntrusted"] = allTrue(sync);
+
+        // The dock, on the project's workspace: tree, run configuration, environment, banner.
+        auto *choice = pluginWidget<QComboBox>("workspace.choice");
+        auto *banner = pluginWidget<QWidget>("workspace.trust");
+        auto *trust = pluginWidget<QAbstractButton>("workspace.trust.button");
+        auto *tree = pluginWidget<QTreeView>("workspace.files");
+        auto *configurations = pluginWidget<QAbstractItemView>("workspace.runs");
+        auto *runButton = pluginWidget<QAbstractButton>("workspace.runs.run");
+        auto *environmentStatus = pluginWidget<QLabel>("workspace.environment.status");
+        QJsonObject dock;
+        dock["found"] =
+            choice && banner && trust && tree && configurations && runButton && environmentStatus;
+        if (choice)
+            choice->setCurrentIndex(choice->findData(folder));
+        auto *files = tree ? qobject_cast<QFileSystemModel *>(tree->model()) : nullptr;
+        dock["treeRoot"] = files ? files->filePath(tree->rootIndex()) : QString();
+        dock["treeRootedAtWorkspace"] = files && files->filePath(tree->rootIndex()) == folder;
+        dock["treeListsProbe"] =
+            files &&
+            waitFor([&] { return files->index(probe).parent() == tree->rootIndex(); }, 5000);
+        dock["listsRunConfiguration"] =
+            configurations && configurations->model()->rowCount() == 1 &&
+            configurations->model()->index(0, 0).data().toString() == "Probe with arguments";
+        dock["environmentText"] = environmentStatus ? environmentStatus->text() : QString();
+        dock["environmentShown"] = environmentStatus && environmentStatus->text().contains("ws") &&
+                                   environmentStatus->text().contains("Ready");
+        dock["bannerWhileUntrusted"] = banner && !banner->isHidden();
+        if (trust)
+            trust->click();
+        dock["trustedByTheBanner"] = invoke<bool>(workspaces, "isTrusted", folder);
+        dock["noBannerOnceTrusted"] = banner && banner->isHidden();
+        mReport["dock"] = dock;
+        checks["dockShowsTheWorkspace"] = allTrue(dock);
+
+        // Trusted: Sync installs the requirements into ws.
+        QJsonObject synced;
+        synced["started"] = invoke<bool>(controller, "syncWorkspace", folder);
+        synced["finished"] = waitFor(idleController, 120000);
+        synced["installed"] = QFileInfo::exists(sitePackages + "/demo_pkg/__init__.py");
+        synced["ready"] = status("ws") == "Ready";
+        mReport["trustedSync"] = synced;
+        checks["syncInstallsWhenTrusted"] = allTrue(synced);
+
+        // The run configuration, from the dock: Python starts in ws; the arguments arrive.
+        QJsonObject configured;
+        if (configurations && runButton) {
+            configurations->setCurrentIndex(configurations->model()->index(0, 0));
+            runButton->click();
+        }
+        configured["finished"] = waitFor([runs] { return idle(runs); }, 120000);
+        const auto runFolder = runs->property("folder").toString();
+        const auto result = readJson(runFolder + "/outputs/probe.json");
+        const auto record = readJson(runFolder + "/run.json");
+        const auto argv = result["argv"].toArray();
+        configured["probe"] = result;
+        configured["inWorkspace"] = runFolder.startsWith(folder + "/.swmmvis/runs/");
+        configured["status"] = record["status"].toString() == "succeeded";
+        configured["prefixIsWs"] =
+            canonical(result["prefix"].toString()) == canonical(run.filePath("envs/ws"));
+        configured["argumentsArrived"] =
+            argv.size() == 3 && argv[1] == "--flag" && argv[2] == "two words";
+        configured["argumentsRecorded"] =
+            record["arguments"].toArray() == QJsonArray{"--flag", "two words"};
+        configured["syncedPackageImports"] = result["demo_pkg"].toString() == "1.0";
+        configured["sessionInWs"] = session->property("environment").toString() == "ws";
+        mReport["runConfiguration"] = configured;
+        checks["runConfigurationRunsInTheBoundEnvironment"] = allTrue(configured);
+
+        // An added folder bound to the base runs isolated in the base; the session stays in ws.
+        const auto added = run.filePath("added");
+        QDir().mkpath(added);
+        QFile::copy(scripts.filePath("workspace_probe.py"), added + "/probe.py");
+        QJsonObject isolated;
+        isolated["added"] = invoke<bool>(workspaces, "addFolder", added);
+        isolated["kindAdded"] = invoke<QString>(workspaces, "kind", added) == "added";
+        isolated["bound"] = invoke<bool>(workspaces, "setEnvironment", added, QString("base"));
+        QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, added);
+        const auto isolatedFolder = startRun(runs, added + "/probe.py", "isolated");
+        isolated["finished"] =
+            !isolatedFolder.isEmpty() && waitFor([runs] { return idle(runs); }, 120000);
+        const auto isolatedResult = readJson(isolatedFolder + "/outputs/probe.json");
+        isolated["probe"] = isolatedResult;
+        isolated["prefixIsBase"] =
+            !isolatedResult.isEmpty() &&
+            canonical(isolatedResult["prefix"].toString()) ==
+                canonical(invoke<QString>(environments, "path", QString("base")));
+        isolated["recordNamesBase"] =
+            readJson(isolatedFolder + "/run.json")["environment"].toObject()["name"] == "base";
+        isolated["sessionStillWs"] = session->property("environment").toString() == "ws";
+        mReport["isolatedInAddedFolder"] = isolated;
+        checks["isolatedRunUsesTheWorkspaceEnvironment"] = allTrue(isolated);
+
+        // Save: the project file carries the binding, and not the trust.
+        QJsonObject saved;
+        auto *save = mHost->ui()->mainWindow()->findChild<QAction *>("actionSave");
+        saved["actionFound"] = save != nullptr;
+        const auto projectFile = run.filePath("weir_model.oswp");
+        if (save)
+            save->trigger();
+        saved["written"] = waitFor([&] { return QFileInfo::exists(projectFile); }, 10000);
+        const auto data = projectData(projectFile);
+        saved["data"] = data;
+        saved["binding"] = data == QJsonObject{{"folder", "scripts"}, {"environment", "ws"}};
+        mReport["saved"] = saved;
+        checks["projectSavedWithBindingNotTrust"] = allTrue(saved);
+
+        mReport["commands"] = commands;
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
+    void driveWorkspacesReopen()
+    {
+        QJsonObject checks;
+        auto *runs = pluginObject("runs");
+        auto *session = findSession(findAction());
+        auto *environments = pluginObject("environments");
+        auto *workspaces = pluginObject("workspaces");
+        checks["settingsCarriedOver"] = mSettingsCarried;
+        checks["workspacesFound"] = runs && session && environments && workspaces;
+        if (!checks["workspacesFound"].toBool()) {
+            mReport["output"] = output();
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto folder = run.filePath("scripts");
+        const auto added = run.filePath("added");
+
+        QJsonObject returned;
+        returned["folders"] =
+            QJsonArray::fromStringList(invoke<QStringList>(workspaces, "folders"));
+        returned["projectWorkspace"] = invoke<QString>(workspaces, "kind", folder) == "project";
+        returned["binding"] = invoke<QString>(workspaces, "environment", folder) == "ws";
+        returned["trust"] = invoke<bool>(workspaces, "isTrusted", folder);
+        returned["addedFolder"] = invoke<QString>(workspaces, "kind", added) == "added" &&
+                                  invoke<QString>(workspaces, "environment", added) == "base";
+        returned["pythonNotStartedAtOpen"] = session->property("state").toString() == "not-started";
+        auto *banner = pluginWidget<QWidget>("workspace.trust");
+        auto *choice = pluginWidget<QComboBox>("workspace.choice");
+        if (choice)
+            choice->setCurrentIndex(choice->findData(folder));
+        returned["noBanner"] = banner && banner->isHidden();
+        mReport["returned"] = returned;
+        checks["workspaceBindingAndTrustReturn"] = allTrue(returned);
+
+        // Python starts in ws because the project names it; the default is not ws.
+        QJsonObject started;
+        const auto runFolder = startRun(runs, folder + "/probe.py", "job");
+        started["finished"] =
+            !runFolder.isEmpty() && waitFor([runs] { return idle(runs); }, 120000);
+        const auto result = readJson(runFolder + "/outputs/probe.json");
+        started["probe"] = result;
+        started["status"] = readJson(runFolder + "/run.json")["status"].toString() == "succeeded";
+        started["prefixIsWs"] =
+            canonical(result["prefix"].toString()) == canonical(run.filePath("envs/ws"));
+        started["sessionInWs"] = session->property("environment").toString() == "ws";
+        started["defaultIsNotWs"] = environments->property("defaultEnvironment").toString() != "ws";
+        mReport["started"] = started;
+        checks["pythonStartsInTheProjectEnvironment"] = allTrue(started);
+
+        mReport["output"] = output();
+        bool ok = true;
+        for (const auto &value : checks)
+            ok = ok && value.toBool();
+        mReport["checks"] = checks;
+        finish(ok);
+    }
+
     ExtensionHost *mHost = nullptr;
     ISessionEvents *mSessions = nullptr;
     IActivityEvents *mActivity = nullptr;
     QElapsedTimer mWait;
     QJsonObject mReport;
     QVariantMap mSettingsBefore; ///< The plugin's settings group when the driver loaded.
+    bool mSettingsCarried = false; ///< `workspaces-reopen` put launch 1's settings back first.
 };
 
 #include "driver.moc"

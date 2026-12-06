@@ -22,7 +22,7 @@ def main(folder):
     if engine:
         ctypes.CDLL(engine, mode=ctypes.RTLD_GLOBAL)
     script = record["script"]["path"]
-    sys.argv = [script]
+    sys.argv = [script, *record.get("arguments", [])]
     _run.begin(_run.RunContext(folder, "isolated", record.get("snapshot")))
     try:
         runpy.run_path(script, run_name="__main__")

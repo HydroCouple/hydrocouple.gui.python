@@ -33,7 +33,7 @@ class EnvironmentModel final : public QAbstractTableModel
     Q_PROPERTY(QString defaultEnvironment READ defaultEnvironment NOTIFY changed)
     /** @brief The environment Python runs in; empty before Python starts. */
     Q_PROPERTY(QString activeEnvironment READ activeEnvironment NOTIFY changed)
-    /** @brief True when the default differs from the environment Python already runs in. */
+    /** @brief True when the default changed after Python started. */
     Q_PROPERTY(bool restartRequired READ restartRequired NOTIFY changed)
     /** @brief Why a restart is required; empty otherwise. */
     Q_PROPERTY(QString restartReason READ restartReason NOTIFY changed)
@@ -117,6 +117,7 @@ private:
     QList<Entry> mEntries; ///< Row order; row 0 is the base.
     QString mDefault;
     QString mActive;
+    QString mDefaultAtStart; ///< The default when Python started; a project may name another.
     QString mRestartReason;
 };
 }

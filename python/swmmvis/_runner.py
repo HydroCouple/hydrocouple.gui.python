@@ -10,8 +10,8 @@ from ._console import Channel, bound, format_error, location
 from ._host import call
 
 
-def run_file(path, folder, mode):
-    """Run path as ``__main__`` for the run recorded in folder.
+def run_file(path, folder, mode, arguments=()):
+    """Run path as ``__main__`` with ``sys.argv[1:]`` = arguments, for the run recorded in folder.
 
     Printed text goes to the run's Python Console channel, named after the folder, and to
     ``<folder>/stdout.log``. A traceback also goes to Output, located at the script line it came
@@ -22,7 +22,7 @@ def run_file(path, folder, mode):
         channel = Channel(folder.name, log)
         _run.begin(_run.RunContext(folder, mode))
         argv = sys.argv
-        sys.argv = [path]
+        sys.argv = [path, *arguments]
         try:
             with bound(channel, run=True):
                 try:

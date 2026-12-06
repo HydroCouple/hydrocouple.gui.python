@@ -258,6 +258,8 @@ void EnvironmentModel::setActiveEnvironment(const QString &name)
 {
     if (name == mActive)
         return;
+    if (mActive.isEmpty())
+        mDefaultAtStart = mDefault;
     mActive = name;
     emit dataChanged(index(0, Name), index(rowCount() - 1, Name));
     emit changed();
@@ -286,7 +288,7 @@ void EnvironmentModel::updateRestart(bool announce)
         return name == base() ? tr("SWMMVis's own Python") : tr("the environment %1").arg(name);
     };
     const auto reason =
-        !mActive.isEmpty() && mDefault != mActive
+        !mActive.isEmpty() && mDefault != mDefaultAtStart
             ? tr("SWMMVis must restart to start Python in %1: Python already runs in %2, and it "
                  "starts once per session.")
                   .arg(describe(mDefault), describe(mActive))

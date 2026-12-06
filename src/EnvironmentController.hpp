@@ -12,7 +12,8 @@
  * (`HTTP(S)_PROXY`, or `ALL_PROXY` for SOCKS5); an older host leaves the proxy variables SWMMVis
  * started with. Each operation's first line says which. pip reads the environment's own
  * configuration, which pins the protected packages: `PIP_CONFIG_FILE` is not passed on. A failed
- * operation is reported in Output.
+ * operation is reported in Output. Sync installs a workspace's `requirements.txt` into its
+ * environment, only when the workspace is trusted: pip can run code its requirements name.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -34,6 +35,7 @@ namespace SwmmvisAutomation
 {
 class ConsoleModel;
 class EnvironmentModel;
+class WorkspaceModel;
 
 /** @brief Runs environment operations; GUI thread. */
 class EnvironmentController final : public QObject
@@ -47,6 +49,8 @@ public:
     EnvironmentController(OpenSWMM::Sdk::ExtensionHost *host, EnvironmentModel *model,
                           ConsoleModel *console, QObject *parent = nullptr);
     bool busy() const { return mBusy; }
+    /** @brief Workspaces for syncWorkspace(). @param[in] workspaces Borrowed; outlives this. */
+    void setWorkspaces(WorkspaceModel *workspaces) { mWorkspaces = workspaces; }
     /** @brief `<application data>/python/envs/<name>`. */
     static QString defaultFolder(const QString &name);
     /** @brief Make a new environment from the base and register it.
@@ -63,8 +67,12 @@ public:
     Q_INVOKABLE bool uninstall(const QString &name, const QString &package);
     /** @brief List the environment's own packages in its console channel. */
     Q_INVOKABLE bool listPackages(const QString &name);
-    /** @brief Check an environment's status. */
-    Q_INVOKABLE bool refresh(const QString &name);
+    /** @brief Check an environment's status.
+     * @param[in] requirements A `requirements.txt` it must satisfy, else "Needs sync"; optional. */
+    Q_INVOKABLE bool refresh(const QString &name, const QString &requirements = {});
+    /** @brief Install a workspace's `requirements.txt` into the workspace's environment. Refused
+     * when the workspace is not trusted, has no `requirements.txt` or uses SWMMVis's own Python. */
+    Q_INVOKABLE bool syncWorkspace(const QString &folder);
     /** @brief Make an environment use this base again and pin the protected packages again. */
     Q_INVOKABLE bool repair(const QString &name);
     /** @brief Delete a registered environment's folder and forget it. Refused for the
@@ -84,13 +92,14 @@ private:
      * @return The network an operation uses, for its first line. */
     QString applyNetwork(QProcessEnvironment *environment) const;
     bool launch(const QString &name, const QString &folder, const QString &operation,
-                const QStringList &arguments);
+                const QStringList &arguments, const QString &requirements = {});
     void refuse(const QString &text) const;
     void checkNext();
 
     OpenSWMM::Sdk::ExtensionHost *mHost = nullptr;
     EnvironmentModel *mModel = nullptr;
     ConsoleModel *mConsole = nullptr;
+    WorkspaceModel *mWorkspaces = nullptr;
     bool mBusy = false;
     QStringList mChecks; ///< Environments refreshUnchecked() has still to check.
 };
