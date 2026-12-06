@@ -95,6 +95,10 @@
  *   with the ValueError; New Coupling Run makes "Template inflow" from
  *   participant_inflow.py, which (its node set to J1) logs 720.000 m3 in its run's record;
  *   attached again, closing the model ends it; Attach with no model shows the refusal in the dock.
+ * - `pyside` (2d.1): an interactive script imports the base runtime's PySide6, which runs on
+ *   SWMMVis's own Qt 6.9.3 (one QtCore, all Qt frameworks the app's); QApplication.instance() is
+ *   SWMMVis's; `import PyQt6` is refused; a Python dock and label are found from C++, and a C++
+ *   triggered action runs the Python slot.
  * `modes`, `console` and `environments` put scripts in `<run>/scripts`, the opened project's
  * workspace, so they trust it first.
  * Every scenario restores the plugin's settings group when it ends. The application keeps a test
@@ -135,6 +139,7 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDateTimeEdit>
+#include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QSpinBox>
 #include <QTableWidget>
@@ -242,7 +247,7 @@ public:
             scenario == "tools-run" || scenario == "tools-compose" ||
             scenario == "tools-compose-reopen" || scenario == "coupling" ||
             scenario == "coupling-templates" || scenario == "close-guard" ||
-            scenario == "participant" || scenario == "participant-dock") {
+            scenario == "participant" || scenario == "participant-dock" || scenario == "pyside") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -441,6 +446,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveParticipant);
             else if (mReport["scenario"] == "participant-dock")
                 QTimer::singleShot(500, this, &AutomationDriver::driveParticipantDock);
+            else if (mReport["scenario"] == "pyside")
+                QTimer::singleShot(500, this, &AutomationDriver::drivePyside);
             else
                 QTimer::singleShot(500, this, &AutomationDriver::driveSection4);
             return;
@@ -3399,6 +3406,64 @@ private:
         return closed;
     }
 
+    /** @brief 2d.1: the base runtime's PySide6 inside SWMMVis, on SWMMVis's own Qt. */
+    void drivePyside()
+    {
+        trustProjectScripts();
+        QJsonObject checks;
+        auto *action = findAction();
+        auto *root = action ? action->parent() : nullptr;
+        auto *runs = root ? root->findChild<QObject *>("ext." + pluginId + ".runs") : nullptr;
+        checks["found"] = runs != nullptr;
+        if (!runs) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+        const auto probe = run.filePath("scripts/pyside_probe.py");
+        QDir().mkpath(run.filePath("scripts"));
+        QFile::copy(
+            QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS")).filePath("pyside/probe.py"),
+            probe);
+        const auto results = run.filePath("pyside-results.json");
+        QString runFolder;
+        QMetaObject::invokeMethod(runs, "start", Qt::DirectConnection,
+                                  Q_RETURN_ARG(QString, runFolder), Q_ARG(QString, probe),
+                                  Q_ARG(QString, "interactive"),
+                                  Q_ARG(QStringList, QStringList{results}));
+        const auto probed = readJson(results);
+        mReport["probe"] = probed;
+        checks["imported"] = probed["imported"].toBool();
+        checks["fromTheBase"] =
+            probed["pysideFile"].toString().contains("/swmmvis_python/python/lib/") &&
+            probed["shibokenFile"].toString().contains("/swmmvis_python/python/lib/");
+        checks["qtVersionsMatch"] =
+            probed["qtRuntime"].toString() == "6.9.3" && probed["qtCompiled"].toString() == "6.9.3";
+        bool onlyTheApp = !probed["qtFrameworks"].toArray().isEmpty();
+        int qtCore = 0;
+        for (const auto &image : probed["qtFrameworks"].toArray()) {
+            onlyTheApp = onlyTheApp && image.toString().contains("SWMMVis.app/Contents/Frameworks");
+            qtCore += image.toString().contains("QtCore.framework") ? 1 : 0;
+        }
+        checks["onlyTheAppsQt"] = onlyTheApp;
+        checks["oneQtCore"] = qtCore == 1;
+        checks["hostApplication"] = probed["application"].toString() == "QApplication";
+        checks["pyqt6Refused"] = probed["pyqt6"].toString().contains("SWMMVis runs on its own Qt");
+        auto *main = mHost->ui()->mainWindow();
+        auto *dock = main->findChild<QDockWidget *>("pyside.probe.dock");
+        auto *label = main->findChild<QLabel *>("pyside.probe.label");
+        auto *triggered = main->findChild<QAction *>("pyside.probe.action");
+        checks["dockFoundFromCpp"] = dock != nullptr;
+        checks["labelFoundFromCpp"] = label && label->text() == "Hello from PySide6";
+        if (triggered)
+            triggered->trigger();
+        QCoreApplication::processEvents();
+        checks["slotRanFromCpp"] = label && label->text() == "Triggered from C++";
+        mReport["output"] = output();
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
+    }
     /** @brief The number of History entries of toolId. */
     static int historyCount(const QString &toolId)
     {

@@ -4,7 +4,10 @@
 # the archive each time, so it never carries packages from an earlier build. The protected wheels
 # are also copied to wheels/ beside python/, the folder environments install from offline. pip runs isolated
 # (-I) with no index. The build fails when the openswmm wheel names a different engine ABI tag
-# than the SDK manifest.
+# than the SDK manifest. PySide6 and shiboken6 are installed into the base but not copied to
+# wheels/, so no environment can install the full wheel; their own Qt and every module but
+# QtCore, QtGui and QtWidgets are removed, and on macOS the build fails if what is kept links
+# another Qt framework.
 # @author Caleb Buahin <caleb.buahin@gmail.com>
 # @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -25,6 +28,8 @@ endfunction()
 _fetch("${RUNTIME_URL}" "${RUNTIME_SHA256}" _archive)
 _fetch("${NUMPY_URL}" "${NUMPY_SHA256}" _numpy)
 _fetch("${RUFF_URL}" "${RUFF_SHA256}" _ruff)
+_fetch("${PYSIDE6_URL}" "${PYSIDE6_SHA256}" _pyside6)
+_fetch("${SHIBOKEN6_URL}" "${SHIBOKEN6_SHA256}" _shiboken6)
 # LANGUAGE_SERVER_WHEELS: URL|SHA-256|URL|SHA-256|...
 string(REPLACE "|" ";" _pairs "${LANGUAGE_SERVER_WHEELS}")
 set(_language_server)
@@ -44,11 +49,48 @@ if(NOT EXISTS "${_python}")
 endif()
 execute_process(COMMAND "${_python}" -I -m pip install --no-index --no-cache-dir
         --disable-pip-version-check --no-warn-script-location "${_numpy}" "${_ruff}"
-        ${_language_server} "${OPENSWMM_WHEEL}"
+        ${_language_server} "${OPENSWMM_WHEEL}" "${_pyside6}" "${_shiboken6}"
     RESULT_VARIABLE _pip OUTPUT_FILE "${LOG_DIR}/runtime-pip.log"
     ERROR_FILE "${LOG_DIR}/runtime-pip.log")
 if(NOT _pip EQUAL 0)
     message(FATAL_ERROR "Installing the protected wheels failed; see ${LOG_DIR}/runtime-pip.log")
+endif()
+# PySide6: keep the package core and the QtCore, QtGui and QtWidgets bindings; the rest, and the
+# wheel's own Qt, go. SWMMVis's Qt is the one these run on.
+set(_pyside "${RUNTIME_DIR}/python/${SITE_RELATIVE}/PySide6")
+set(_keep __init__.py _config.py _git_pyside_version.py py.typed support __pycache__
+    QtCore.abi3.so QtCore.pyi QtGui.abi3.so QtGui.pyi QtWidgets.abi3.so QtWidgets.pyi)
+file(GLOB _entries RELATIVE "${_pyside}" "${_pyside}/*")
+foreach(_entry IN LISTS _entries)
+    if(NOT _entry IN_LIST _keep AND NOT _entry MATCHES "^libpyside6\\.abi3\\..*\\.dylib$")
+        file(REMOVE_RECURSE "${_pyside}/${_entry}")
+    endif()
+endforeach()
+if(EXISTS "${_pyside}/Qt")
+    message(FATAL_ERROR "PySide6's own Qt is still in ${_pyside}")
+endif()
+# The wheels' command launchers (pyside6-designer, pyside6-uic, ...) start the removed tools.
+file(GLOB _launchers "${RUNTIME_DIR}/python/bin/pyside6-*" "${RUNTIME_DIR}/python/bin/shiboken6*")
+if(_launchers)
+    file(REMOVE ${_launchers})
+endif()
+if(APPLE)
+    file(GLOB _bindings "${_pyside}/*.so" "${_pyside}/*.dylib"
+        "${RUNTIME_DIR}/python/${SITE_RELATIVE}/shiboken6/*.so"
+        "${RUNTIME_DIR}/python/${SITE_RELATIVE}/shiboken6/*.dylib")
+    foreach(_binding IN LISTS _bindings)
+        execute_process(COMMAND otool -L "${_binding}" OUTPUT_VARIABLE _links RESULT_VARIABLE _otool)
+        if(NOT _otool EQUAL 0)
+            message(FATAL_ERROR "otool -L ${_binding} failed")
+        endif()
+        string(REGEX MATCHALL "@rpath/Qt[A-Za-z0-9]+\\.framework" _frameworks "${_links}")
+        foreach(_framework IN LISTS _frameworks)
+            if(NOT _framework MATCHES "^@rpath/Qt(Core|Gui|Widgets)\\.framework$")
+                message(FATAL_ERROR "${_binding} links ${_framework}, which the kept PySide6 "
+                    "modules must not need")
+            endif()
+        endforeach()
+    endforeach()
 endif()
 file(REMOVE_RECURSE "${RUNTIME_DIR}/wheels")
 file(COPY "${_numpy}" "${_ruff}" ${_language_server} "${OPENSWMM_WHEEL}"
@@ -66,5 +108,5 @@ if(NOT _wheel_tag STREQUAL HOST_ABI_TAG)
         "names '${HOST_ABI_TAG}'")
 endif()
 file(WRITE "${STAMP}" "${RUNTIME_URL}\n${NUMPY_URL}\n${RUFF_URL}\n${LANGUAGE_SERVER_WHEELS}\n"
-    "${OPENSWMM_WHEEL}\n${_wheel_tag}\n")
+    "${OPENSWMM_WHEEL}\n${PYSIDE6_URL}\n${SHIBOKEN6_URL}\n${_wheel_tag}\n")
 message(STATUS "Base runtime staged in ${RUNTIME_DIR}/python (engine ABI ${_wheel_tag})")

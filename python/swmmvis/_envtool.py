@@ -151,7 +151,9 @@ def status(env, requirements=None):
     if not reasons:
         reasons += [f"{module} shadows a protected package" for module in
                     report["shadowingModules"]]
-    reasons += [f"{name} is importable: SWMMVis's Qt cannot be shared with another Qt binding"
+    reasons += [f"{name} in this environment replaces the one SWMMVis ships, which runs on "
+                f"SWMMVis's own Qt" if name in ("PySide6", "shiboken6") else
+                f"{name} is importable: SWMMVis's Qt cannot be shared with another Qt binding"
                 for name in report["foreignQt"]]
     tag = base_abi_tag()
     if report["openswmmAbiTag"] != tag:

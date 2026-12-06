@@ -94,7 +94,8 @@ class EnvironmentToolTest(unittest.TestCase):
         config = env / ("pip.ini" if os.name == "nt" else "pip.conf")
         self.assertIn(str(CONSTRAINTS), config.read_text(encoding="utf-8"))
         pins = CONSTRAINTS.read_text(encoding="utf-8")
-        for name in ("openswmm==", "swmmvis==", "numpy==", "pip=="):
+        for name in ("openswmm==", "swmmvis==", "numpy==", "pip==", "pyside6_essentials==",
+                     "shiboken6=="):
             self.assertIn(name, pins)
         probe = self.run_logged([python_of(env), "-I", "-B", "-c",
                                  "import openswmm, sys; print(openswmm.__file__); print(sys.prefix)"])
@@ -155,6 +156,16 @@ class EnvironmentToolTest(unittest.TestCase):
         status = self.status(env)
         self.assertEqual(status["status"], "Incompatible")
         self.assertTrue(any("PyQt6" in r for r in status["reasons"]), status)
+
+    def test_own_pyside6_is_incompatible(self):
+        # The base's PySide6 runs on SWMMVis's Qt; an environment's own would bring another.
+        self.assertFalse(list((CONSTRAINTS.parent / "wheels").glob("pyside6*")))
+        env = self.create()
+        make_wheel(self.wheels, "PySide6", "9.9.9")
+        self.install(env, "PySide6")
+        status = self.status(env)
+        self.assertEqual(status["status"], "Incompatible")
+        self.assertTrue(any("PySide6" in r for r in status["reasons"]), status)
 
     def test_moved_base_is_broken_and_repair_fixes_it(self):
         env = self.create()

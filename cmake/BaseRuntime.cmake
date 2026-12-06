@@ -5,8 +5,10 @@
 # pinned wheels: NumPy, ruff (the editor's formatter and linter, MIT) and jedi-language-server
 # with its dependencies (the editor's completion; pure Python; MIT, Apache-2.0, PSF-2.0 and, for
 # docstring-to-markdown, LGPL-2.1-or-later) from PyPI, and the engine's external-engine (E5)
-# openswmm wheel, which links the engine image the application loads and ships none. Every
-# download is checked against its SHA-256. Only macOS arm64 is pinned so far.
+# openswmm wheel, which links the engine image the application loads and ships none. From
+# package 2d, PySide6 (QtCore, QtGui, QtWidgets) and shiboken6 from the official 6.9.3 wheels,
+# with their own Qt removed: they run on the application's Qt, whose version they must equal.
+# Every download is checked against its SHA-256. Only macOS arm64 is pinned so far.
 # @author Caleb Buahin <caleb.buahin@gmail.com>
 # @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -24,6 +26,16 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
         "https://files.pythonhosted.org/packages/ba/d4/c31391b36c729cd9fafa65b7a52a58850b99afb2b65da6be4263a53302f2/ruff-0.17.6-py3-none-macosx_11_0_arm64.whl")
     set(SWMMVIS_RUFF_WHEEL_SHA256
         "9fbddc08577592e283c265d865e0182de6e33db185494db7b06290d989d888e5")
+    # PySide6 for Python-authored widgets (package 2d). LGPL-3.0-only; universal2 wheels.
+    set(SWMMVIS_PYSIDE6_VERSION "6.9.3")
+    set(SWMMVIS_PYSIDE6_WHEEL_URL
+        "https://files.pythonhosted.org/packages/80/a9/51549844900837c70e5c89cbd840956c2533732ef4f05c2b656e35ca8182/pyside6_essentials-6.9.3-cp39-abi3-macosx_12_0_universal2.whl")
+    set(SWMMVIS_PYSIDE6_WHEEL_SHA256
+        "ad3664ff0ced9f92ed7872e512c86328894d29f262e6c3400400232a36dda357")
+    set(SWMMVIS_SHIBOKEN6_WHEEL_URL
+        "https://files.pythonhosted.org/packages/6b/ed/eac552326349629f8c3a89b57a754a860d9665aea78c172777395905d36b/shiboken6-6.9.3-cp39-abi3-macosx_12_0_universal2.whl")
+    set(SWMMVIS_SHIBOKEN6_WHEEL_SHA256
+        "e9b240828790b8e21a50e66449a5aa8b99f9b8a538c80c1a325fa04f8364985e")
     set(SWMMVIS_PYTHON_LIBRARY_RELATIVE "lib/libpython3.13.dylib")
     set(SWMMVIS_PYTHON_INCLUDE_RELATIVE "include/python3.13")
     set(SWMMVIS_PYTHON_EXECUTABLE_RELATIVE "bin/python3")
@@ -68,6 +80,11 @@ if(NOT EXISTS "${SWMMVIS_OPENSWMM_WHEEL}")
     message(FATAL_ERROR "Set SWMMVIS_OPENSWMM_WHEEL to the external-engine openswmm wheel "
         "(openswmm.engine python/scripts/build_external_engine_wheel.py)")
 endif()
+# PySide6 runs on the application's Qt, so the two versions must be equal (owner, 2026-12-06).
+if(NOT Qt6_VERSION VERSION_EQUAL SWMMVIS_PYSIDE6_VERSION)
+    message(FATAL_ERROR "The bundled PySide6 is ${SWMMVIS_PYSIDE6_VERSION} but this build uses Qt "
+        "${Qt6_VERSION}; PySide6 runs on SWMMVis's own Qt, so the two must be equal")
+endif()
 set(SWMMVIS_PYTHON_DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/downloads" CACHE PATH
     "Folder for the pinned runtime downloads")
 
@@ -90,6 +107,11 @@ add_custom_command(OUTPUT "${_swmmvis_python_stamp}" "${SWMMVIS_PYTHON_LIBRARY}"
         "-DRUFF_SHA256=${SWMMVIS_RUFF_WHEEL_SHA256}"
         "-DLANGUAGE_SERVER_WHEELS=${_swmmvis_language_server_wheels}"
         "-DOPENSWMM_WHEEL=${SWMMVIS_OPENSWMM_WHEEL}"
+        "-DPYSIDE6_URL=${SWMMVIS_PYSIDE6_WHEEL_URL}"
+        "-DPYSIDE6_SHA256=${SWMMVIS_PYSIDE6_WHEEL_SHA256}"
+        "-DSHIBOKEN6_URL=${SWMMVIS_SHIBOKEN6_WHEEL_URL}"
+        "-DSHIBOKEN6_SHA256=${SWMMVIS_SHIBOKEN6_WHEEL_SHA256}"
+        "-DSITE_RELATIVE=${SWMMVIS_PYTHON_SITE_RELATIVE}"
         "-DHOST_ABI_TAG=${SWMMVIS_PYTHON_HOST_ABI_TAG}"
         "-DDOWNLOAD_DIR=${SWMMVIS_PYTHON_DOWNLOAD_DIR}"
         "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"

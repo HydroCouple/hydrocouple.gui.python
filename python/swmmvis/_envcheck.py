@@ -17,7 +17,9 @@ import site
 import sys
 from pathlib import Path
 
-FOREIGN_QT = ("PyQt5", "PyQt6", "PySide2", "PySide6")
+FOREIGN_QT = ("PyQt5", "PyQt6", "PySide2")
+# The base's PySide6 runs on SWMMVis's own Qt; an environment's own copy would bring another Qt.
+OWN_QT = ("PySide6", "shiboken6")
 
 
 def normalize(name):
@@ -32,6 +34,14 @@ def distributions(folders):
             name, _, version = info.name[: -len(".dist-info")].partition("-")
             found.setdefault(normalize(name), [name, version, str(folder)])
     return found
+
+
+def from_base(spec, base_sites):
+    """Whether a found module is the base's own (or absent)."""
+    if spec is None or not spec.origin:
+        return True
+    origin = Path(spec.origin).resolve()
+    return any(origin.is_relative_to(Path(folder).resolve()) for folder in base_sites)
 
 
 def main():
@@ -64,7 +74,8 @@ def main():
         "environment": environment,
         "base": distributions(base_sites),
         "shadowingModules": modules,
-        "foreignQt": [name for name in FOREIGN_QT if importlib.util.find_spec(name)],
+        "foreignQt": [name for name in FOREIGN_QT if importlib.util.find_spec(name)]
+        + [name for name in OWN_QT if not from_base(importlib.util.find_spec(name), base_sites)],
         "openswmmAbiTag": tag,
     }))
 

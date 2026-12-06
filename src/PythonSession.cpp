@@ -247,6 +247,10 @@ bool PythonSession::start()
         disable(result.message);
         return false;
     }
+    // SWMMVis runs on its own Qt: refuse other Qt bindings, and any PySide6 but the base's.
+    if (QString guardError;
+        !runSource("__import__('swmmvis._qtguard', fromlist=['install']).install()\n", &guardError))
+        write("warning", tr("Foreign Qt bindings are not guarded: %1").arg(guardError));
     mState = QStringLiteral("running");
     emit changed();
     const auto from = QDir::toNativeSeparators(mLayout.pythonHome);

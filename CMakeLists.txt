@@ -288,6 +288,25 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_coupling_templates_in_app PROPERTIES TIMEOUT 960)
+        # Package 2d: PySide6 on SWMMVis's own Qt, and the refusal of foreign Qt bindings.
+        set(_evidence_2d "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2d")
+        add_test(NAME automation_qtguard COMMAND
+            "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
+            "${PROJECT_SOURCE_DIR}/tests/python/test_qtguard.py"
+            --evidence "${_evidence_2d}/qtguard")
+        set_tests_properties(automation_qtguard PROPERTIES TIMEOUT 120)
+        add_test(NAME automation_pyside_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${_evidence_2d}/pyside-in-app"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=pyside -DTIMEOUT=180
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_pyside_in_app PROPERTIES TIMEOUT 240)
         # Package 2k mode B: Python participants in the application's own runs.
         add_test(NAME automation_participant_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
