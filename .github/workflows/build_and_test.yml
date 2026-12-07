@@ -4,7 +4,8 @@ name: Build and offline tests
 # openswmm wheel of the same engine. This workflow builds the three in that order, then the plugin,
 # then runs the tests that need no SWMMVis application: the unit tier first (ctest label `unit`),
 # then the rest (`offline`). release.yml calls it with `package` to pack the plugin for a release.
-# Only macOS arm64 is built so far; cmake/RuntimePins.cmake pins the other platforms too.
+# One leg per platform cmake/RuntimePins.cmake pins: macOS arm64 and x86_64, Linux x86_64 and
+# Windows x64.
 
 on:
   push:
@@ -56,10 +57,51 @@ env:
 
 jobs:
   offline:
-    name: Build and offline tests (macOS arm64)
-    # macos-15, not macos-latest, as openswmm.gui's CI pins it.
-    runs-on: macos-15
-    timeout-minutes: 120
+    name: Build and offline tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    # A cold vcpkg cache builds GDAL, HDF5 and NetCDF; on Windows that alone takes over an hour.
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macos-15, not macos-latest, as openswmm.gui's CI pins it.
+          - name: macOS arm64
+            os: macos-15
+            platform: macos-arm64
+            preset: Darwin
+            build_subdir: darwin
+            triplet: arm64-osx
+            qt_arch: clang_64
+            engine_image: lib/libopenswmm.engine.6.dylib
+          - name: macOS x86_64
+            os: macos-15-intel
+            platform: macos-x86_64
+            preset: Darwin
+            build_subdir: darwin
+            triplet: x64-osx
+            qt_arch: clang_64
+            engine_image: lib/libopenswmm.engine.6.dylib
+          - name: Linux x86_64
+            os: ubuntu-24.04
+            platform: linux-x86_64
+            preset: Linux
+            build_subdir: linux
+            triplet: x64-linux
+            qt_arch: linux_gcc_64
+            engine_image: lib/libopenswmm.engine.so.6
+          # Qt 6.9 ships its Windows binaries for MSVC 2022 only.
+          - name: Windows x64
+            os: windows-latest
+            platform: windows-x64
+            preset: Windows
+            build_subdir: windows
+            triplet: x64-windows
+            qt_arch: win64_msvc2022_64
+            engine_image: bin/openswmm.engine.dll
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
         with:
@@ -90,20 +132,39 @@ jobs:
           path: .ci/vcpkg
           persist-credentials: false
 
-      - name: Bootstrap vcpkg
+      - name: Bootstrap vcpkg (Windows)
+        if: runner.os == 'Windows'
+        working-directory: ${{ env.VCPKG_ROOT }}
+        shell: cmd
+        run: bootstrap-vcpkg.bat -disableMetrics
+
+      - name: Bootstrap vcpkg (Unix)
+        if: runner.os != 'Windows'
         working-directory: ${{ env.VCPKG_ROOT }}
         run: ./bootstrap-vcpkg.sh -disableMetrics
 
       # The engine's parallel loops link OpenMP, which AppleClang does not ship.
-      - name: Install build tools
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
         run: brew install ninja libomp
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      # The engine's Windows preset uses Ninja, which needs cl.exe and link.exe on PATH.
+      - name: Set up MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
       - name: Install Qt 6.9.3
         uses: jurplel/install-qt-action@v4
         with:
           # 6.9.3 exactly: the bundled PySide6 is pinned to the same Qt.
           version: '6.9.3'
-          arch: clang_64
+          arch: ${{ matrix.qt_arch }}
           cache: true
 
       - name: Restore vcpkg binary cache
@@ -111,26 +172,26 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-bin-macos-arm64-${{ hashFiles('.ci/openswmm.engine/vcpkg.json', '.ci/openswmm.engine/vcpkg-configuration.json') }}
+          key: vcpkg-bin-${{ matrix.platform }}-${{ hashFiles('.ci/openswmm.engine/vcpkg.json', '.ci/openswmm.engine/vcpkg-configuration.json') }}
           restore-keys: |
-            vcpkg-bin-macos-arm64-
+            vcpkg-bin-${{ matrix.platform }}-
 
       - name: Ensure vcpkg binary cache dir exists
         run: mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
 
-      # The application's macOS engine without the GPU plugin and Metal, which are not part of
-      # the engine ABI tag, so the tag equals the application's.
+      # The application's engine without the GPU plugin and Metal, which are not part of the
+      # engine ABI tag, so the tag equals the application's.
       - name: Build and install openswmm.engine
         working-directory: .ci/openswmm.engine
         run: |
-          cmake --preset Darwin \
+          cmake --preset ${{ matrix.preset }} \
             -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/.ci/install/engine" \
             -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON "-DVCPKG_MANIFEST_FEATURES=2d;geopackage" \
             -DOPENSWMM_BUILD_GPU_PLUGIN=OFF -DOPENSWMM_ENABLE_METAL_FACES=OFF \
             -DOPENSWMM_BUILD_TESTS=OFF -DOPENSWMM_BUILD_UNIT_TESTS=OFF \
             -DOPENSWMM_BUILD_REGRESSION_TESTS=OFF -DOPENSWMM_BUILD_BENCHMARKS=OFF
-          cmake --build build/darwin
-          cmake --install build/darwin
+          cmake --build build/${{ matrix.build_subdir }} --config Release
+          cmake --install build/${{ matrix.build_subdir }} --config Release
 
       # Saved even when a later step fails, so the next run starts warm.
       - name: Save vcpkg binary cache
@@ -138,7 +199,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-bin-macos-arm64-${{ hashFiles('.ci/openswmm.engine/vcpkg.json', '.ci/openswmm.engine/vcpkg-configuration.json') }}
+          key: vcpkg-bin-${{ matrix.platform }}-${{ hashFiles('.ci/openswmm.engine/vcpkg.json', '.ci/openswmm.engine/vcpkg-configuration.json') }}
 
       # SDK-only, with the engine: the installed SDK carries the engine's headers, link stub and
       # ABI tag, which plugins built with REQUIRES_ENGINE_ABI need.
@@ -152,6 +213,11 @@ jobs:
           cmake --install .ci/sdk-build --component GuiSdk --prefix "$GITHUB_WORKSPACE/.ci/install/sdk"
           cat .ci/install/sdk/lib/cmake/OpenSWMMVisSdk/sdk-manifest.json
 
+      # Windows finds DLLs on PATH: the engine's, for the tests that load it.
+      - name: Put the engine on PATH (Windows)
+        if: runner.os == 'Windows'
+        run: echo "$GITHUB_WORKSPACE/.ci/install/engine/bin" >> "$GITHUB_PATH"
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -160,12 +226,14 @@ jobs:
         env:
           OPENSWMM_ENGINE_INSTALL_PREFIX: ${{ github.workspace }}/.ci/install/engine
           CMAKE_ARGS: >-
-            -DVCPKG_INSTALLED_DIR=${{ github.workspace }}/.ci/openswmm.engine/build/darwin/vcpkg_installed
-            -DVCPKG_MANIFEST_INSTALL=OFF -DVCPKG_TARGET_TRIPLET=arm64-osx
+            -DVCPKG_INSTALLED_DIR=${{ github.workspace }}/.ci/openswmm.engine/build/${{ matrix.build_subdir }}/vcpkg_installed
+            -DVCPKG_MANIFEST_INSTALL=OFF -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
         run: |
           python -m venv .ci/wheel-venv
-          .ci/wheel-venv/bin/python -m pip install "scikit-build-core>=0.11" "cython>=3.0.12" "numpy==2.5.5"
-          .ci/wheel-venv/bin/python .ci/openswmm.engine/python/scripts/build_external_engine_wheel.py \
+          venv_python=.ci/wheel-venv/bin/python
+          [ -x "$venv_python" ] || venv_python=.ci/wheel-venv/Scripts/python.exe
+          "$venv_python" -m pip install "scikit-build-core>=0.11" "cython>=3.0.12" "numpy==2.5.5"
+          "$venv_python" .ci/openswmm.engine/python/scripts/build_external_engine_wheel.py \
             .ci/wheelhouse
           ls .ci/wheelhouse
 
@@ -174,7 +242,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/downloads
-          key: base-runtime-${{ hashFiles('cmake/BaseRuntime.cmake', 'cmake/RuntimePins.cmake') }}
+          key: base-runtime-${{ matrix.platform }}-${{ hashFiles('cmake/BaseRuntime.cmake', 'cmake/RuntimePins.cmake') }}
 
       - name: Configure
         run: |
@@ -183,20 +251,21 @@ jobs:
             -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.ci/install/sdk;$QT_ROOT_DIR" \
             -DSWMMVIS_OPENSWMM_WHEEL="$GITHUB_WORKSPACE/$wheel" \
             -DSWMMVIS_QT_PLATFORM_PLUGINS="$QT_ROOT_DIR/plugins/platforms" \
-            -DSWMMVIS_ENGINE_IMAGE="$GITHUB_WORKSPACE/.ci/install/engine/lib/libopenswmm.engine.6.dylib"
+            -DSWMMVIS_ENGINE_IMAGE="$GITHUB_WORKSPACE/.ci/install/engine/${{ matrix.engine_image }}"
 
       - name: Build
         run: cmake --build build
 
       # For release.yml: the folder SWMMVis loads, packed before the tests run in it and uploaded
-      # only once they pass.
+      # only once they pass. cp -R keeps the runtime's symbolic links (Linux's libpython).
       - name: Pack the plugin
         if: inputs.package
         run: |
           version=$(sed -n 's/^project(SwmmvisAutomation VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-          name="swmmvis-automation-$version-macos-arm64"
-          mkdir -p .ci/package
-          tar -C build/plugins -s "/^gui/$name/" -czf ".ci/package/$name.tar.gz" gui
+          name="swmmvis-automation-$version-${{ matrix.platform }}"
+          mkdir -p ".ci/package/$name"
+          cp -R build/plugins/gui/. ".ci/package/$name/"
+          tar -C .ci/package -czf ".ci/package/$name.tar.gz" "$name"
           echo "PACKAGE_NAME=$name" >> "$GITHUB_ENV"
 
       # The models and controllers without the application or Python: quick, and first.
@@ -205,6 +274,14 @@ jobs:
 
       - name: Offline tests
         run: ctest --test-dir build --output-on-failure -L offline
+
+      # Request 4b: whether the Linux wheel's modules carry the build machine's RUNPATH.
+      - name: Report the openswmm modules' RUNPATH (Linux)
+        if: always() && runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          find build/plugins/gui/swmmvis_python/python -path '*openswmm*' -name '*.so' -print0 |
+            xargs -0 -I{} sh -c 'echo "== {}"; readelf -d "{}" | grep -E "RPATH|RUNPATH|NEEDED"'
 
       - name: Upload the package
         if: inputs.package
@@ -220,7 +297,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: offline-test-evidence
+          name: offline-test-evidence-${{ matrix.platform }}
           path: tests/verification/
           if-no-files-found: ignore
           retention-days: 14

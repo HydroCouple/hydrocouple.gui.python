@@ -2,9 +2,9 @@ name: Release
 
 # A draft release for a version tag the maintainer pushes: v<VERSION>, VERSION being project()'s
 # in CMakeLists.txt. It builds and tests the plugin as build_and_test.yml does, packs the folder
-# SWMMVis loads, and attaches the package and its SHA-256 sum to a draft release, which the
-# maintainer reviews and publishes. The package is not signed. macOS arm64 only, until the other
-# platforms' runtimes are pinned (cmake/BaseRuntime.cmake).
+# SWMMVis loads on each platform (macOS arm64 and x86_64, Linux x86_64, Windows x64), and attaches
+# the packages and their SHA-256 sums to a draft release, which the maintainer reviews and
+# publishes. The packages are not signed.
 
 on:
   push:
@@ -59,13 +59,15 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           cat > notes.md <<EOF
-          SWMMVis Automation $version for macOS arm64.
+          SWMMVis Automation $version for macOS (arm64, x86_64), Linux x86_64 and Windows x64:
+          one archive per platform.
 
-          Unpack the archive and point SWMMVis at the unpacked folder (Plugins dialog, or
-          \`SWMMVIS_GUI_EXTENSION_PATH\`). It holds the plugin and its own Python runtime.
+          Unpack your platform's archive and point SWMMVis at the unpacked folder (Plugins dialog,
+          or \`SWMMVIS_GUI_EXTENSION_PATH\`). It holds the plugin and its own Python runtime; its
+          \`swmmvis_python/licenses\` folder holds the third-party license notices.
 
-          The package is not signed or notarized. It was built against the GUI SDK and engine refs
-          that build_and_test.yml names at this tag; SHA256SUMS lists the archive's sum.
+          The packages are not signed or notarized. They were built against the GUI SDK and engine
+          refs that build_and_test.yml names at this tag; SHA256SUMS lists each archive's sum.
           EOF
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
