@@ -108,12 +108,14 @@ add_custom_command(OUTPUT ${_swmmvis_python_outputs}
         "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
         "-DPYTHON_RELATIVE=${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}"
         "-DLOG_DIR=${CMAKE_BINARY_DIR}/logs"
+        "-DWORK_DIR=${CMAKE_BINARY_DIR}/staging"
         "-DSTAMP=${_swmmvis_python_stamp}"
         -P "${PROJECT_SOURCE_DIR}/cmake/StageRuntime.cmake"
     DEPENDS "${PROJECT_SOURCE_DIR}/cmake/StageRuntime.cmake" "${SWMMVIS_OPENSWMM_WHEEL}"
             "${PROJECT_SOURCE_DIR}/cmake/BaseRuntime.cmake"
             "${PROJECT_SOURCE_DIR}/cmake/RuntimePins.cmake"
             "${PROJECT_SOURCE_DIR}/cmake/PySide6Keep.cmake"
+            "${PROJECT_SOURCE_DIR}/cmake/strip_wheel_rpaths.py"
     COMMENT "Staging the base Python runtime beside the plugin"
     VERBATIM)
 

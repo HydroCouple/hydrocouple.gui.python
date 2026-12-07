@@ -120,6 +120,11 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_includes.cmake")
     add_test(NAME automation_runtime_pins COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_runtime_pins.cmake")
+    if(APPLE)
+        add_test(NAME automation_runtime_rpaths COMMAND "${CMAKE_COMMAND}"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}" "-DWORK_DIR=${CMAKE_BINARY_DIR}/rpath-check"
+            -P "${PROJECT_SOURCE_DIR}/tests/check_runtime_rpaths.cmake")
+    endif()
 
     # The real application with this plugin and a test driver beside it.
     openswmmvis_add_extension(automation_test_driver
