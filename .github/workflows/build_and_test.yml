@@ -159,6 +159,12 @@ jobs:
         with:
           arch: x64
 
+      # The MSVC environment points VCPKG_ROOT at Visual Studio's own vcpkg: point it back at the
+      # checkout, as on the other legs.
+      - name: Keep the vcpkg checkout (Windows)
+        if: runner.os == 'Windows'
+        run: echo "VCPKG_ROOT=$GITHUB_WORKSPACE/.ci/vcpkg" >> "$GITHUB_ENV"
+
       - name: Install Qt 6.9.3
         uses: jurplel/install-qt-action@v4
         with:
@@ -232,7 +238,10 @@ jobs:
           python -m venv .ci/wheel-venv
           venv_python=.ci/wheel-venv/bin/python
           [ -x "$venv_python" ] || venv_python=.ci/wheel-venv/Scripts/python.exe
-          "$venv_python" -m pip install "scikit-build-core>=0.11" "cython>=3.0.12" "numpy==2.5.5"
+          # The build runs without isolation, so the venv holds its requirements, and the CMake its
+          # pyproject.toml asks for (>=4.3): ubuntu-24.04's own CMake is older.
+          "$venv_python" -m pip install "scikit-build-core>=0.11" "cython>=3.0.12" "numpy==2.5.5" \
+            "cmake>=4.3"
           "$venv_python" .ci/openswmm.engine/python/scripts/build_external_engine_wheel.py \
             .ci/wheelhouse
           ls .ci/wheelhouse
