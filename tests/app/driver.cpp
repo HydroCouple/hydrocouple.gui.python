@@ -4781,6 +4781,12 @@ private:
         setup["path"] = QJsonArray::fromStringList(toolboxPath("Inflow"));
         setup["underParticipants"] =
             toolboxPath("Inflow") == QStringList{"Python tools", "Participants", "Inflow"};
+        // Reading the folder's tools again keeps its participants: they come from its
+        // configuration, which the scan does not read.
+        QMetaObject::invokeMethod(pluginObject("tools"), "rescan", Qt::DirectConnection);
+        waitFor([] { return false; }, 500); // the toolbox rebuilds on the next pass
+        setup["participantsKeptOnRescan"] =
+            !toolboxPath("Inflow").isEmpty() && !toolboxPath("Raising").isEmpty();
         choice->setCurrentIndex(choice->findData(folder));
         QCoreApplication::processEvents();
         setup["buttonReadsAttach"] = buttonText("inflow") == "Attach";

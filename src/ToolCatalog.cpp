@@ -500,9 +500,11 @@ void ToolCatalog::apply(const QString &folder, const QJsonObject &files)
     source.reported = reported;
     mErrors[folder] = errors;
 
+    // Coupling and participant tools come from the folder's configuration: updateCouplings()
+    // keeps them, not the scan.
     for (const auto &id : mTools.keys())
         if (mTools[id].folder == folder && mTools[id].tool["kind"] != "coupling" &&
-            !found.contains(id))
+            mTools[id].tool["kind"] != "participant" && !found.contains(id))
             unregisterTool(id);
     for (auto it = found.cbegin(); it != found.cend(); ++it) {
         const auto existing = mTools.find(it.key());
