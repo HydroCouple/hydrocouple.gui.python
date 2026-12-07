@@ -13,7 +13,9 @@
  *   folder and runs them through the plugin's run controller: an interactive run, a job that is
  *   refused the live engine and edits it with inst.apply, a job and an isolated run that are
  *   stopped (timed), an isolated run of the handed-over snapshot, an isolated run that crashes,
- *   and a simulated run left behind by an application crash. Each run's record is checked.
+ *   a simulated run left behind by an application crash, and AUTOMATION_TEST_SCRIPTS/argv_probe.py
+ *   in each mode with arguments that must reach it unchanged as `sys.argv[1:]`. Each run's record
+ *   is checked.
  * - `console`: waits for the model and types into the plugin's Python Console: an import of a
  *   stdlib module without bytecode (none may be written), a single line, a multi-line definition
  *   and a failing line. It then runs AUTOMATION_TEST_SCRIPTS/console_run.py
@@ -800,7 +802,7 @@ private:
             QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir().filePath("scripts"));
         QDir().mkpath(scripts.path());
         for (const auto &name : {"interactive_record.py", "job_live_handle.py", "busy.py",
-                                 "isolated_snapshot.py", "crash.py"})
+                                 "isolated_snapshot.py", "crash.py", "argv_probe.py"})
             QFile::copy(QDir(qEnvironmentVariable("AUTOMATION_TEST_SCRIPTS")).filePath(name),
                         scripts.filePath(name));
         QJsonObject runsReport;
@@ -934,6 +936,36 @@ private:
                           {"reported", output().contains(QDir::toNativeSeparators(folder))}};
             runsReport["leftBehind"] = c;
             checks["leftBehindRunMarkedAndReported"] = allTrue(c);
+        }
+        // Arguments: every mode hands the script its arguments as sys.argv[1:], unchanged.
+        {
+            const QStringList arguments{"--days", "3", "two words", "na\u00efve \"quoted\" 'x'",
+                                        ""};
+            const auto script = scripts.filePath("argv_probe.py");
+            QJsonObject c;
+            for (const QString mode : {"interactive", "job", "isolated"}) {
+                QString folder;
+                if (runs)
+                    QMetaObject::invokeMethod(runs, "start", Qt::DirectConnection,
+                                              Q_RETURN_ARG(QString, folder), Q_ARG(QString, script),
+                                              Q_ARG(QString, mode), Q_ARG(QStringList, arguments));
+                const bool finished =
+                    !folder.isEmpty() && waitFor([runs] { return idle(runs); }, 60000);
+                const auto argv = readJson(folder + "/outputs/argv.json")["argv"].toArray();
+                c[mode + ".argv"] = argv;
+                c[mode + ".finished"] = finished;
+                c[mode + ".scriptFirst"] =
+                    !argv.isEmpty() && QFileInfo(argv[0].toString()) == QFileInfo(script);
+                QStringList received;
+                for (qsizetype i = 1; i < argv.size(); ++i)
+                    received << argv[i].toString();
+                c[mode + ".arguments"] =
+                    argv.size() == arguments.size() + 1 && received == arguments;
+                c[mode + ".recorded"] = readJson(folder + "/run.json")["arguments"].toArray() ==
+                                        QJsonArray::fromStringList(arguments);
+            }
+            runsReport["arguments"] = c;
+            checks["argumentsReachSysArgvInEveryMode"] = allTrue(c);
         }
         mReport["runs"] = runsReport;
         mReport["output"] = output();
