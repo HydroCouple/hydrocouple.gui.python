@@ -104,6 +104,9 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
     swmmvis_unit_test(console_model SOURCES src/ConsoleModel.cpp)
     swmmvis_unit_test(workspace_model SOURCES src/WorkspaceModel.cpp src/EnvironmentModel.cpp
         ${_fakes} LIBRARIES OpenSWMMVis::Sdk)
+    swmmvis_unit_test(tool_catalog
+        SOURCES src/ToolCatalog.cpp src/WorkspaceModel.cpp src/EnvironmentModel.cpp ${_fakes}
+        LIBRARIES OpenSWMMVis::Sdk Qt6::Widgets)
     swmmvis_unit_test(python_status SOURCES src/PythonStatusText.cpp)
 
     add_test(NAME automation_includes COMMAND "${CMAKE_COMMAND}"

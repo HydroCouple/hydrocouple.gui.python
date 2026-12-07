@@ -121,9 +121,10 @@ QList<Package> readPackages(const QStringList &sites)
 
 ToolCatalog::ToolCatalog(ExtensionHost *host, WorkspaceModel *workspaces,
                          EnvironmentModel *environments, std::function<QString()> environmentFolder,
-                         QObject *parent)
+                         QObject *parent, Scanner scanner)
     : QObject(parent), mHost(host), mWorkspaces(workspaces), mEnvironments(environments),
-      mWatcher(new QFileSystemWatcher(this)), mEnvironmentFolder(std::move(environmentFolder))
+      mWatcher(new QFileSystemWatcher(this)), mEnvironmentFolder(std::move(environmentFolder)),
+      mScanner(std::move(scanner))
 {
     connect(mWatcher, &QFileSystemWatcher::directoryChanged, this, &ToolCatalog::pathChanged);
     connect(mWatcher, &QFileSystemWatcher::fileChanged, this, &ToolCatalog::pathChanged);
@@ -311,7 +312,8 @@ void ToolCatalog::updateCouplings()
     }
     bool any = false;
     for (const auto &id : mTools.keys())
-        if ((mTools[id].tool["kind"] == "coupling" || mTools[id].tool["kind"] == "participant") &&
+        if ((mTools[id].tool.value("kind") == "coupling" ||
+             mTools[id].tool.value("kind") == "participant") &&
             (!wanted.contains(id) || mTools[id].tool != wanted[id])) {
             unregisterTool(id);
             any = true;
@@ -385,6 +387,10 @@ void ToolCatalog::scan(const QString &folder)
     const auto files = it->package ? it->files : pythonFiles(toolsFolder(folder));
     if (files.isEmpty()) {
         apply(folder, {});
+        return;
+    }
+    if (mScanner) {
+        apply(folder, mScanner(files)["files"].toObject());
         return;
     }
     auto *process = new QProcess(this);
@@ -501,10 +507,11 @@ void ToolCatalog::apply(const QString &folder, const QJsonObject &files)
     mErrors[folder] = errors;
 
     // Coupling and participant tools come from the folder's configuration: updateCouplings()
-    // keeps them, not the scan.
+    // keeps them, not the scan. value(), not [], so no empty kind is added to a scanned tool,
+    // which would then never equal its next reading.
     for (const auto &id : mTools.keys())
-        if (mTools[id].folder == folder && mTools[id].tool["kind"] != "coupling" &&
-            mTools[id].tool["kind"] != "participant" && !found.contains(id))
+        if (mTools[id].folder == folder && mTools[id].tool.value("kind") != "coupling" &&
+            mTools[id].tool.value("kind") != "participant" && !found.contains(id))
             unregisterTool(id);
     for (auto it = found.cbegin(); it != found.cend(); ++it) {
         const auto existing = mTools.find(it.key());
