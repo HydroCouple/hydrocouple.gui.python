@@ -76,8 +76,8 @@ public:
     Q_INVOKABLE QString environment(const QString &folder) const;
     /** @brief The environment the workspace uses: its binding, its json's, or the default. */
     Q_INVOKABLE QString effectiveEnvironment(const QString &folder) const;
-    /** @brief Bind a workspace to `base`, a registered environment, or (empty) none.
-     * @return False for an unknown workspace or environment. */
+    /** @brief Bind a workspace to a registered environment, `default` before it is made, or
+     * (empty) none; never the base. @return False for an unknown workspace or environment. */
     Q_INVOKABLE bool setEnvironment(const QString &folder, const QString &name);
     Q_INVOKABLE bool isTrusted(const QString &folder) const;
     /** @brief Trust a listed workspace: its scripts may run and its requirements be installed. */

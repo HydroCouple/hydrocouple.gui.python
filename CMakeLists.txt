@@ -45,7 +45,8 @@ openswmmvis_add_extension(swmmvis_python
             src/LanguageClient.cpp src/LanguageClient.hpp
             src/ToolCatalog.cpp src/ToolCatalog.hpp
             src/ToolPanel.cpp src/ToolPanel.hpp
-            src/PythonStatusItem.cpp src/PythonStatusItem.hpp
+            src/PythonStatusItem.cpp src/PythonStatusItem.hpp src/PythonStatusText.cpp
+            src/PythonStatusText.hpp
             src/AutomationIcons.cpp src/AutomationIcons.hpp
             resources/swmmvis_automation_icons.qrc
             src/bridge/swmmvis_bridge.h)
@@ -78,27 +79,32 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
     add_test(NAME automation_preflight COMMAND test_preflight)
 
     # Unit tier: the plugin's models and controllers without the application (label `unit`).
-    add_executable(test_environment_model tests/unit/test_environment_model.cpp
-        src/EnvironmentModel.cpp src/EnvironmentModel.hpp tests/unit/fakes/FakeSettings.hpp)
-    set_target_properties(test_environment_model PROPERTIES AUTOMOC ON)
-    target_compile_features(test_environment_model PRIVATE cxx_std_20)
-    target_include_directories(test_environment_model PRIVATE src tests/unit)
-    target_link_libraries(test_environment_model PRIVATE Qt6::Test OpenSWMMVis::Sdk)
-    target_compile_definitions(test_environment_model PRIVATE
-        SWMMVIS_TEST_VERIFICATION_DIRECTORY="${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/unit/environment_model")
-    add_test(NAME automation_unit_environment_model COMMAND test_environment_model)
-    set_tests_properties(automation_unit_environment_model PROPERTIES LABELS unit TIMEOUT 60)
-    add_executable(test_automation_icons tests/unit/test_automation_icons.cpp
-        src/AutomationIcons.cpp src/AutomationIcons.hpp resources/swmmvis_automation_icons.qrc)
-    set_target_properties(test_automation_icons PROPERTIES AUTOMOC ON AUTORCC ON)
-    target_compile_features(test_automation_icons PRIVATE cxx_std_20)
-    target_include_directories(test_automation_icons PRIVATE src)
-    target_link_libraries(test_automation_icons PRIVATE Qt6::Widgets Qt6::Svg Qt6::Test)
-    target_compile_definitions(test_automation_icons PRIVATE
-        SWMMVIS_TEST_VERIFICATION_DIRECTORY="${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/unit/automation_icons")
-    add_test(NAME automation_unit_automation_icons COMMAND test_automation_icons)
-    set_tests_properties(automation_unit_automation_icons PROPERTIES LABELS unit TIMEOUT 60
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # tests/unit/test_<name>.cpp; evidence in tests/verification/automation_2026-12/unit/<name>.
+    function(swmmvis_unit_test name)
+        cmake_parse_arguments(PARSE_ARGV 1 _unit "" "" "SOURCES;LIBRARIES")
+        add_executable(test_${name} tests/unit/test_${name}.cpp ${_unit_SOURCES})
+        set_target_properties(test_${name} PROPERTIES AUTOMOC ON AUTORCC ON)
+        target_compile_features(test_${name} PRIVATE cxx_std_20)
+        target_include_directories(test_${name} PRIVATE src tests/unit)
+        target_link_libraries(test_${name} PRIVATE Qt6::Test ${_unit_LIBRARIES})
+        target_compile_definitions(test_${name} PRIVATE
+            SWMMVIS_SITE_RELATIVE="${SWMMVIS_PYTHON_SITE_RELATIVE}"
+            SWMMVIS_TEST_VERIFICATION_DIRECTORY="${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/unit/${name}")
+        add_test(NAME automation_unit_${name} COMMAND test_${name})
+        set_tests_properties(automation_unit_${name} PROPERTIES LABELS unit TIMEOUT 60
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endfunction()
+    set(_fakes tests/unit/fakes/FakeHost.hpp tests/unit/fakes/FakeProject.hpp
+        tests/unit/fakes/FakeSettings.hpp)
+    swmmvis_unit_test(environment_model SOURCES src/EnvironmentModel.cpp ${_fakes}
+        LIBRARIES OpenSWMMVis::Sdk)
+    swmmvis_unit_test(automation_icons
+        SOURCES src/AutomationIcons.cpp resources/swmmvis_automation_icons.qrc
+        LIBRARIES Qt6::Widgets Qt6::Svg)
+    swmmvis_unit_test(console_model SOURCES src/ConsoleModel.cpp)
+    swmmvis_unit_test(workspace_model SOURCES src/WorkspaceModel.cpp src/EnvironmentModel.cpp
+        ${_fakes} LIBRARIES OpenSWMMVis::Sdk)
+    swmmvis_unit_test(python_status SOURCES src/PythonStatusText.cpp)
 
     add_test(NAME automation_includes COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_includes.cmake")
@@ -428,4 +434,5 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_participant_dock_in_app PROPERTIES TIMEOUT 360)
     endif()
+
 endif()

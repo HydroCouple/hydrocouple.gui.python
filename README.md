@@ -521,6 +521,11 @@ Without `SWMMVIS_APP`, ctest runs only the tests that need no application, as CI
 | Test | What it checks |
 |---|---|
 | `automation_preflight` | The preflight's marker, tag and image-count rules, image-name matching, the runtime layout. |
+| `automation_unit_environment_model` | The default environment is never the base and is `default`, made on first use, when nothing else can be used; the base cannot be chosen or started in. |
+| `automation_unit_automation_icons` | Every ribbon and tab glyph draws, in the palette's text and accent, Disabled and Selected as SWMMVis's own icons; a palette change needs no refresh. |
+| `automation_unit_console_model` | The REPL channel, channels per run with their titles and lines, the prompt; a worker's lines arrive on the GUI thread in order, and nothing changes before. |
+| `automation_unit_workspace_model` | Projects' workspaces, then the user's, then added folders, following projects opening and closing; bindings kept by the project (`.oswp`) or the settings, never the base; trust kept by the user only; run configurations (script, coupling, participant) and their tool ids; new, renamed and trashed files stay inside a workspace. |
+| `automation_unit_python_status` | The status bar's Python item: the base's version, the environment Python will start in (the project's, else the default) or runs in, the restart reason while it runs, why it cannot start. |
 | `automation_includes` | Code includes only the SDK, Qt, CPython, engine public C headers, the standard library, loader headers and this repository's headers. |
 | `automation_first_use_in_app` | The real SWMMVis (`SWMMVIS_APP`) with this plugin and a test driver: no Python before first use; first use starts it, reads the marker, passes the preflight and prints the tag to Output; one engine image, counted the same way by the preflight and by the conformance test's rule; a second use does not restart Python; the run leaves the bundled runtime unchanged. |
 | `automation_read_guard` | The read guard on a real borrowed solver (`SWMMVIS_ENGINE_IMAGE`, or the application's engine image; `tests/data/weir_model.inp`): reads, catalog read methods and container reads pass; property sets, write, structural and file methods, uncatalogued and private members, and item assignment are refused; views go stale when the borrow ends. |

@@ -42,9 +42,6 @@ public:
     PythonStatusItem(OpenSWMM::Sdk::IStatusBarItems *items, PythonSession *session,
                      EnvironmentModel *environments, WorkspaceModel *workspaces,
                      QObject *parent = nullptr);
-    /** @brief The base runtime's version, such as 3.13, read from its pinned site-packages path
-     * (`lib/python3.13/site-packages`). Environments are made from the base, so share it. */
-    static QString pythonVersion();
 
 private:
     void update();
