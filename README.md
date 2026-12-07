@@ -501,8 +501,9 @@ on macOS, and on Linux `RUNPATH` entries that do not start with `$ORIGIN`, which
 The base and `wheels/` get that copy: inside SWMMVis the engine image and its libomp are loaded
 before any module needs them. On Linux the runtime's own Tcl/Tk libraries lose
 python-build-standalone's `/tools/deps/lib` the same way.
-`automation_runtime_pins` checks that every platform's table is complete. Only macOS arm64 is
-built and tested so far.
+`automation_runtime_pins` checks that every platform's table is complete. CI builds and tests
+macOS arm64 and x86_64 and Linux x86_64. On Windows x64 the external-engine wheel does not build
+yet: openswmm.engine's `build_external_engine_wheel.py` needs a fix for Windows line endings.
 
 The runtime's `licenses/` folder holds the license texts of everything in it
 (`cmake/write_notices.py`):
@@ -591,18 +592,21 @@ Test output stays in `tests/verification/automation_2026-12/`, one folder per ru
 
 ## Continuous integration
 
-`.github/workflows/`; the two that build run on macOS arm64 (`macos-15`):
-- `build_and_test.yml` (pushes, pull requests, on demand): builds openswmm.engine, the GUI SDK
-  against it (`SWMMVIS_SDK_ONLY=ON` with `OPENSWMMENGINE_INSTALL_DIR`), the external-engine
-  `openswmm` wheel and the plugin, then runs the `unit` tier, then the `offline` tier. On demand,
-  the inputs `gui_sdk_ref` and `engine_ref` choose the GUI and engine refs.
+`.github/workflows/`:
+- `build_and_test.yml` (pushes, pull requests, on demand), on four legs: macOS arm64
+  (`macos-15`), macOS x86_64 (`macos-15-intel`), Linux x86_64 (`ubuntu-24.04`) and Windows x64
+  (`windows-latest`). Each builds openswmm.engine, the GUI SDK against it (`SWMMVIS_SDK_ONLY=ON`
+  with `OPENSWMMENGINE_INSTALL_DIR`), the external-engine `openswmm` wheel and the plugin, then
+  runs the `unit` tier, then the `offline` tier. On demand, the inputs `gui_sdk_ref` and
+  `engine_ref` choose the GUI and engine refs.
 - `release.yml` (a pushed tag `v<VERSION>`, VERSION as in `CMakeLists.txt`'s `project()`): checks
-  that the tag names the project version, builds and tests through `build_and_test.yml`, packs the
-  plugin folder as `swmmvis-automation-<VERSION>-macos-arm64.tar.gz` (one folder to point SWMMVis
-  at) and attaches it with `SHA256SUMS` to a draft release for the maintainer to review and
-  publish. The package is not signed.
-- `in_app.yml` (nightly, on demand): builds SWMMVis from the GUI ref with the GUI's own
-  configuration and runs every test, in the application too.
+  that the tag names the project version, builds and tests through `build_and_test.yml`, packs
+  each leg's plugin folder as `swmmvis-automation-<VERSION>-<platform>.tar.gz` (`macos-arm64`,
+  `macos-x86_64`, `linux-x86_64`, `windows-x64`; one folder to point SWMMVis at) and attaches them
+  with `SHA256SUMS` to a draft release for the maintainer to review and publish. The packages are
+  not signed.
+- `in_app.yml` (nightly, on demand), on macOS arm64 (`macos-15`): builds SWMMVis from the GUI
+  ref with the GUI's own configuration and runs every test, in the application too.
 - `lint.yml`: clang-format 19 on the changed C++ lines, `ruff check` with the runtime's ruff
   (0.17.6), and no workplans in incoming commits.
 - `codeql.yml` (C++ and Python) and `scorecard.yml`.
