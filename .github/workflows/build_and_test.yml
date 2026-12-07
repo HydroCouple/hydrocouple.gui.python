@@ -150,7 +150,7 @@ jobs:
 
       - name: Install build tools (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+        run: sudo apt-get update && sudo apt-get install -y ninja-build patchelf
 
       # The engine's Windows preset uses Ninja, which needs cl.exe and link.exe on PATH.
       - name: Set up MSVC (Windows)

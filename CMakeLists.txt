@@ -142,10 +142,16 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
     add_test(NAME automation_runtime_notices COMMAND "${CMAKE_COMMAND}"
         "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}" "-DSITE_RELATIVE=${SWMMVIS_PYTHON_SITE_RELATIVE}"
         -P "${PROJECT_SOURCE_DIR}/tests/check_runtime_notices.cmake")
-    if(APPLE)
+    if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Mach-O files are read with otool, ELF files with readelf.
+        set(_swmmvis_readelf)
+        if(NOT APPLE)
+            find_program(SWMMVIS_READELF readelf REQUIRED)
+            set(_swmmvis_readelf "-DREADELF=${SWMMVIS_READELF}")
+        endif()
         add_test(NAME automation_runtime_rpaths COMMAND "${CMAKE_COMMAND}"
             "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}" "-DWORK_DIR=${CMAKE_BINARY_DIR}/rpath-check"
-            -P "${PROJECT_SOURCE_DIR}/tests/check_runtime_rpaths.cmake")
+            ${_swmmvis_readelf} -P "${PROJECT_SOURCE_DIR}/tests/check_runtime_rpaths.cmake")
     endif()
 
     # The real application with this plugin and a test driver beside it.

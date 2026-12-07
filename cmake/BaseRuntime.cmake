@@ -75,6 +75,12 @@ if(NOT Qt6_VERSION VERSION_EQUAL SWMMVIS_PYSIDE6_VERSION)
 endif()
 set(SWMMVIS_PYTHON_DOWNLOAD_DIR "${PROJECT_BINARY_DIR}/downloads" CACHE PATH
     "Folder for the pinned runtime downloads")
+# On Linux, patchelf removes the build machine's RUNPATH entries (strip_wheel_rpaths.py).
+set(_swmmvis_patchelf)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_program(SWMMVIS_PATCHELF patchelf REQUIRED)
+    set(_swmmvis_patchelf "${SWMMVIS_PATCHELF}")
+endif()
 
 file(READ "${OpenSWMMVisSdk_MANIFEST}" _swmmvis_python_manifest)
 string(JSON SWMMVIS_PYTHON_HOST_ABI_TAG GET "${_swmmvis_python_manifest}" engineAbiTag)
@@ -113,6 +119,7 @@ add_custom_command(OUTPUT ${_swmmvis_python_outputs}
         "-DLOG_DIR=${PROJECT_BINARY_DIR}/logs"
         "-DWORK_DIR=${PROJECT_BINARY_DIR}/staging"
         "-DSTAMP=${_swmmvis_python_stamp}"
+        "-DPATCHELF=${_swmmvis_patchelf}"
         -P "${PROJECT_SOURCE_DIR}/cmake/StageRuntime.cmake"
     DEPENDS "${PROJECT_SOURCE_DIR}/cmake/StageRuntime.cmake" "${SWMMVIS_OPENSWMM_WHEEL}"
             "${PROJECT_SOURCE_DIR}/cmake/BaseRuntime.cmake"

@@ -7,8 +7,9 @@
 # than the SDK manifest. PySide6 and shiboken6 are installed into the base but not copied to
 # wheels/, so no environment can install the full wheel; their own Qt and every module but
 # QtCore, QtGui and QtWidgets are removed, and on macOS the build fails if what is kept links
-# another Qt framework. On macOS the openswmm wheel is first copied without the build machine's
-# LC_RPATHs (strip_wheel_rpaths.py, in WORK_DIR); the base and wheels/ get that copy. Last,
+# another Qt framework. On macOS and Linux the openswmm wheel is first copied without the build
+# machine's library paths (strip_wheel_rpaths.py, in WORK_DIR; on Linux with PATCHELF); the base
+# and wheels/ get that copy. On Linux the runtime's own ELF files lose theirs first. Last,
 # write_notices.py writes licenses/ beside python/: the license texts of the runtime and of every
 # package in it, with THIRD_PARTY_NOTICES.txt. CPython's texts come from the same build's full
 # archive, of which only python/PYTHON.json and python/licenses are unpacked.
@@ -52,17 +53,28 @@ set(_python "${RUNTIME_DIR}/python/${PYTHON_RELATIVE}")
 if(NOT EXISTS "${_python}")
     message(FATAL_ERROR "The runtime archive has no ${PYTHON_RELATIVE}")
 endif()
-# On macOS the openswmm wheel's modules lose the build machine's LC_RPATHs (the engine install's
-# lib/, Homebrew's libomp) before the wheel is installed or copied to wheels/.
-set(_openswmm "${OPENSWMM_WHEEL}")
-if(APPLE)
+# On Linux python-build-standalone's Tcl/Tk libraries lose its build's /tools/deps/lib RUNPATH.
+if(PATCHELF)
     execute_process(COMMAND "${_python}" -I "${CMAKE_CURRENT_LIST_DIR}/strip_wheel_rpaths.py"
-            "${OPENSWMM_WHEEL}" "${WORK_DIR}/wheel" "${WORK_DIR}/rpaths"
+            --folder "${RUNTIME_DIR}/python" "${PATCHELF}"
+        RESULT_VARIABLE _strip OUTPUT_FILE "${LOG_DIR}/strip-runtime-rpaths.log"
+        ERROR_FILE "${LOG_DIR}/strip-runtime-rpaths.log")
+    if(NOT _strip EQUAL 0)
+        message(FATAL_ERROR "Removing the runtime's build-machine RUNPATHs failed; see "
+            "${LOG_DIR}/strip-runtime-rpaths.log")
+    endif()
+endif()
+# On macOS and Linux the openswmm wheel's modules lose the build machine's library paths (the
+# engine install's lib/, Homebrew's libomp) before the wheel is installed or copied to wheels/.
+set(_openswmm "${OPENSWMM_WHEEL}")
+if(APPLE OR PATCHELF)
+    execute_process(COMMAND "${_python}" -I "${CMAKE_CURRENT_LIST_DIR}/strip_wheel_rpaths.py"
+            "${OPENSWMM_WHEEL}" "${WORK_DIR}/wheel" "${WORK_DIR}/rpaths" ${PATCHELF}
         RESULT_VARIABLE _strip OUTPUT_FILE "${LOG_DIR}/strip-wheel-rpaths.log"
         ERROR_FILE "${LOG_DIR}/strip-wheel-rpaths.log")
     if(NOT _strip EQUAL 0)
-        message(FATAL_ERROR "Removing the openswmm wheel's LC_RPATHs failed; see "
-            "${LOG_DIR}/strip-wheel-rpaths.log")
+        message(FATAL_ERROR "Removing the openswmm wheel's build-machine library paths failed; "
+            "see ${LOG_DIR}/strip-wheel-rpaths.log")
     endif()
     get_filename_component(_name "${OPENSWMM_WHEEL}" NAME)
     set(_openswmm "${WORK_DIR}/wheel/${_name}")

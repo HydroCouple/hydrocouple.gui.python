@@ -495,9 +495,12 @@ the interpreter and `site-packages`; `cmake/BaseRuntime.cmake` takes the build's
   in openswmm.engine).
 
 The build installs the wheels offline into the runtime and fails if the `openswmm` wheel names a
-different engine ABI than the SDK. On macOS it first copies the `openswmm` wheel without the build
-machine's `LC_RPATH`s (`cmake/strip_wheel_rpaths.py`). The base and `wheels/` get that copy:
-inside SWMMVis the engine image and its libomp are loaded before any module needs them.
+different engine ABI than the SDK. On macOS and Linux it first copies the `openswmm` wheel
+without the build machine's library paths (`cmake/strip_wheel_rpaths.py`): absolute `LC_RPATH`s
+on macOS, and on Linux `RUNPATH` entries that do not start with `$ORIGIN`, which needs `patchelf`.
+The base and `wheels/` get that copy: inside SWMMVis the engine image and its libomp are loaded
+before any module needs them. On Linux the runtime's own Tcl/Tk libraries lose
+python-build-standalone's `/tools/deps/lib` the same way.
 `automation_runtime_pins` checks that every platform's table is complete. Only macOS arm64 is
 built and tested so far.
 
@@ -538,7 +541,7 @@ Each test has one ctest label, its tier:
   `ctest -L unit`.
 - `offline`: Python on the base runtime and checks of the sources, without the application:
   `automation_includes`, `automation_runtime_pins`, `automation_runtime_notices`,
-  `automation_runtime_rpaths` (macOS),
+  `automation_runtime_rpaths` (macOS and Linux),
   `automation_environments`, `automation_toolscan`,
   `automation_coupling_templates`, `automation_qtguard`, `automation_imports`, and
   `automation_read_guard` when `-DSWMMVIS_ENGINE_IMAGE=<engine library>` names the engine image
@@ -562,7 +565,7 @@ Without `SWMMVIS_APP`, ctest runs the `unit` and `offline` tiers, as CI does.
 | `automation_includes` | Code includes only the SDK, Qt, CPython, engine public C headers, the standard library, loader headers and this repository's headers. |
 | `automation_runtime_pins` | Every platform's table in `cmake/RuntimePins.cmake` has every key, https URLs, SHA-256 sums, and a runtime and wheels built for that platform and the pinned Python and PySide6 versions; the PySide6 trim (`cmake/PySide6Keep.cmake`) keeps the same modules and the library they link from each platform's wheel (`tests/data/pyside6-6.9.3`), never the wheel's own Qt. |
 | `automation_runtime_notices` | The runtime's `licenses/` holds `LICENSE`, `NOTICE`, the LGPL-3.0 text and `THIRD_PARTY_NOTICES.txt`. There, every installed package but `swmmvis` and CPython has an entry, CPython's and OpenSSL's texts are named, and every entry names license files that exist. |
-| `automation_runtime_rpaths` | macOS: no Mach-O file of the staged runtime, or of the `openswmm` wheel in `wheels/` that environments install, has an absolute `LC_RPATH` (a build machine's folder, such as the engine install's `lib/` or Homebrew's libomp). |
+| `automation_runtime_rpaths` | macOS and Linux: no Mach-O or ELF file of the staged runtime, or of the `openswmm` wheel in `wheels/` that environments install, names a build machine's folder, such as the engine install's `lib/` or Homebrew's libomp: no absolute `LC_RPATH`, and no `RUNPATH` or `RPATH` entry that does not start with `$ORIGIN` (read with `readelf`). |
 | `automation_first_use_in_app` | The real SWMMVis (`SWMMVIS_APP`) with this plugin and a test driver: no Python before first use; first use starts it, reads the marker, passes the preflight and prints the tag to Output; one engine image, counted the same way by the preflight and by the conformance test's rule; a second use does not restart Python; the run leaves the bundled runtime unchanged. |
 | `automation_read_guard` | The read guard on a real borrowed solver (`SWMMVIS_ENGINE_IMAGE`, or the application's engine image; `tests/data/weir_model.inp`): reads, catalog read methods and container reads pass; property sets, write, structural and file methods, uncatalogued and private members, and item assignment are refused; views go stale when the borrow ends. |
 | `automation_section4_in_app` | The real SWMMVis opens `tests/data/weir_model.inp`; the driver selects W1 and runs `tests/scripts/section4_example.py` as an interactive run. Checks the script's record (read, edit, snapshot run, run in Simulation Status, results, plot), the model's attributes and revisions after the edit, that the edit is one undo step and that undoing it restores the crest. |
