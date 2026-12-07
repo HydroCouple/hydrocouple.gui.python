@@ -9,7 +9,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from . import _imports, _repl, _run, _tools
+from . import _debug, _imports, _repl, _run, _tools
 from ._console import Channel, bound, format_error, location
 from ._errors import ToolInputError
 from ._host import call
@@ -46,11 +46,17 @@ def _recorded(folder, mode, path, body, context=None):
             _run.end()
 
 
-def run_file(path, folder, mode, arguments=()):
-    """Run path as ``__main__`` with ``sys.argv[1:]`` = arguments, for the run recorded in folder."""
+def run_file(path, folder, mode, arguments=(), debug=0):
+    """Run path as ``__main__`` with ``sys.argv[1:]`` = arguments, for the run recorded in folder.
+
+    debug is the port of the plugin's debug adapter: a job's worker first connects this
+    interpreter to it and waits for the breakpoints (``_debug.connect``).
+    """
     workspace = _imports.recorded_workspace(folder)
 
     def body():
+        if debug:
+            _debug.connect(debug, "Job")
         argv = sys.argv
         sys.argv = [path, *arguments]
         try:

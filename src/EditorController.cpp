@@ -503,7 +503,7 @@ void EditorController::run(EditorView *view, const QString &mode, bool debug)
         if (choice == Choice::Isolated)
             chosen = "isolated";
     }
-    mRuns->start(document->path(), chosen, {}, debug && chosen == "isolated");
+    mRuns->start(document->path(), chosen, {}, debug);
 }
 
 void EditorController::runCode(EditorView *view, bool selection)

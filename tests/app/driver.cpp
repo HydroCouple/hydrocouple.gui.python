@@ -153,6 +153,11 @@
  *   then shows the stack (compute, main, <module>), Locals with the paused function's values,
  *   a dict's children fetched once on expansion, evaluations (a sum, a lookup, a NameError),
  *   another frame's line in the editor and its scopes; it hides again when the run ends.
+ * - `debug-job` (debugger D4): a debug run of tests/scripts/debug_job_probe.py as a job pauses
+ *   on its worker (thread "Job") while a GUI-thread timer keeps ticking, Locals are read and
+ *   Continue finishes it with `debug` in its record; a plain job runs through the
+ *   breakpoint; a second debug job attaches again and Stop while paused ends it within 1 s; a
+ *   callback sent to the GUI thread with a breakpoint inside runs unpaused and is reported.
  * - `hold`: restores `<run>/settings-for-reopen.ini` before the plugin loads and does nothing
  *   else, so a person can try the application with the settings a scenario left (demos).
  * Only the installed SDK and Qt are used.
@@ -318,7 +323,8 @@ public:
             scenario == "workspace-files" || scenario == "extensions" ||
             scenario == "extensions-reopen" || scenario == "extensions-reopen2" ||
             scenario == "ui-capture" || scenario == "imports" || scenario == "ui-layout" ||
-            scenario == "debug-spike" || scenario == "debug-isolated" || scenario == "debug-dock") {
+            scenario == "debug-spike" || scenario == "debug-isolated" || scenario == "debug-dock" ||
+            scenario == "debug-job") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -517,6 +523,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveDebugIsolated);
             else if (mReport["scenario"] == "debug-dock")
                 QTimer::singleShot(500, this, &AutomationDriver::driveDebugDock);
+            else if (mReport["scenario"] == "debug-job")
+                QTimer::singleShot(500, this, &AutomationDriver::driveDebugJob);
             else if (mReport["scenario"] == "console")
                 QTimer::singleShot(500, this, &AutomationDriver::driveConsole);
             else if (mReport["scenario"] == "environments")
@@ -751,15 +759,16 @@ private:
                                       Q_ARG(QString, mode));
         return folder;
     }
-    /** @brief Start an isolated run under the debugger. @return Its run folder. */
-    QString startDebugRun(QObject *runs, const QString &script)
+    /** @brief Start a run under the debugger. @return Its run folder. */
+    QString startDebugRun(QObject *runs, const QString &script, const QString &mode = "isolated",
+                          const QStringList &arguments = {})
     {
         QString folder;
         if (runs)
             QMetaObject::invokeMethod(runs, "start", Qt::DirectConnection,
                                       Q_RETURN_ARG(QString, folder), Q_ARG(QString, script),
-                                      Q_ARG(QString, QString("isolated")),
-                                      Q_ARG(QStringList, QStringList()), Q_ARG(bool, true));
+                                      Q_ARG(QString, mode), Q_ARG(QStringList, arguments),
+                                      Q_ARG(bool, true));
         return folder;
     }
     static bool idle(QObject *runs) { return runs && runs->property("state") == "idle"; }
@@ -1071,6 +1080,174 @@ private:
         c["tickedWhilePaused"] = ticks > 20;
         mReport["run"] = c;
         checks["jobDebuggedAndGuiFree"] = allTrue(c);
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
+    }
+    /** @brief Debugger D4: a job under the debugger pauses at a breakpoint on its worker (the
+     * session names the thread Job) while a GUI-thread timer keeps ticking; Locals are read;
+     * Continue finishes the run with `debug` in its record. A plain job afterwards runs
+     * through the breakpoint. A second debug job attaches again and Stop while paused ends it
+     * within a second. A callback the script sends to the GUI thread with a breakpoint inside
+     * runs without pausing, and the run says so. */
+    void driveDebugJob()
+    {
+        trustProjectScripts();
+        QJsonObject checks;
+        auto *runs = pluginObject("runs");
+        auto *debug = pluginObject("debug");
+        auto *breakpoints = pluginObject("breakpoints");
+        auto *variables = pluginWidget<QTreeView>("debugger.variables");
+        auto *console = pluginObject("console.model");
+        checks["debuggerFound"] = runs && debug && breakpoints && variables && console;
+        if (!checks["debuggerFound"].toBool()) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto scripts = QDir(
+            QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir().filePath("scripts"));
+        QDir().mkpath(scripts.path());
+        const auto script = scripts.filePath("debug_job_probe.py");
+        QFile::copy(qEnvironmentVariable("AUTOMATION_TEST_SCRIPT"), script);
+        const int line = 13;     // `items = {...}` in compute(): a, b and total exist
+        const int editLine = 19; // inside edit(), the callback apply() runs on the GUI thread
+        const auto toggle = [breakpoints, script](int at) {
+            bool set = false;
+            QMetaObject::invokeMethod(breakpoints, "toggle", Qt::DirectConnection,
+                                      Q_RETURN_ARG(bool, set), Q_ARG(QString, script),
+                                      Q_ARG(int, at));
+            return set;
+        };
+        checks["breakpointSet"] = toggle(line);
+        const auto pausedAt = [debug, script](int at) {
+            return debug->property("state") == "paused" &&
+                   debug->property("pausedPath").toString() == script &&
+                   debug->property("pausedLine").toInt() == at;
+        };
+        const auto debuggerIdle = [debug] { return debug->property("state") == "idle"; };
+        auto *model = variables->model();
+        const auto valueOf = [model](const QModelIndex &parent, const QString &name) {
+            for (int row = 0; row < model->rowCount(parent); ++row)
+                if (model->index(row, 0, parent).data().toString() == name)
+                    return model->index(row, 1, parent).data().toString();
+            return QString();
+        };
+        const auto merge = [](QJsonObject &into, const QJsonObject &from) {
+            for (auto it = from.begin(); it != from.end(); ++it)
+                into[it.key()] = it.value();
+        };
+        const auto debuggerLog = [console]() {
+            QStringList result;
+            QMetaObject::invokeMethod(console, "lines", Qt::DirectConnection,
+                                      Q_RETURN_ARG(QStringList, result),
+                                      Q_ARG(QString, QString("debugger")));
+            return QJsonArray::fromStringList(result);
+        };
+        // A GUI-thread timer: its ticks while the job is paused show the window stays free.
+        int ticks = 0;
+        QTimer ticker;
+        connect(&ticker, &QTimer::timeout, this, [&ticks] { ++ticks; });
+        ticker.start(50);
+        // 1. Pause on the worker, read Locals, continue to the end.
+        {
+            const auto folder = startDebugRun(runs, script, "job");
+            QJsonObject c{{"started", !folder.isEmpty()}};
+            c["pausedAtBreakpoint"] = waitFor([&] { return pausedAt(line); }, 90000);
+            c["framesAtPause"] = QJsonArray::fromVariantList(debug->property("frames").toList());
+            c["threadNamedJob"] = waitFor(
+                [debug] { return debug->property("threadName").toString() == "Job"; }, 10000);
+            c["threadName"] = debug->property("threadName").toString();
+            const int before = ticks;
+            waitFor([] { return false; }, 1000);
+            c["stateAfterHold"] = debug->property("state").toString();
+            c["logAfterHold"] = debuggerLog();
+            c["ticksWhilePaused"] = ticks - before;
+            c["guiFreeWhilePaused"] = ticks - before >= 10;
+            c["twoScopes"] = waitFor([model] { return model->rowCount() >= 2; }, 10000);
+            c["frameId"] = debug->property("frameId").toInt();
+            c["frames"] = QJsonArray::fromVariantList(debug->property("frames").toList());
+            c["rootRows"] = model->rowCount();
+            const auto locals = model->index(0, 0);
+            c["localsFirst"] = locals.data().toString() == "Locals";
+            c["localsFetched"] =
+                waitFor([model, locals] { return model->rowCount(locals) >= 3; }, 10000);
+            c["locals"] = QJsonObject{{"a", valueOf(locals, "a")},
+                                      {"b", valueOf(locals, "b")},
+                                      {"total", valueOf(locals, "total")}};
+            c["localValues"] = valueOf(locals, "a") == "3" && valueOf(locals, "b") == "4" &&
+                               valueOf(locals, "total") == "7";
+            QMetaObject::invokeMethod(debug, "continueRun", Qt::DirectConnection);
+            c["finished"] = waitFor([runs] { return idle(runs); }, 60000);
+            merge(c, record(folder, "job", "succeeded", script));
+            const auto recorded = c["run"].toObject()["debug"].toObject();
+            c["debugRecorded"] =
+                recorded["transport"].toString() == "adapter" && recorded["port"].toInt() > 0;
+            c["printed"] =
+                readText(folder + "/stdout.log").contains("result 14 items ['a', 'b', 'names']");
+            c["debuggerIdle"] = waitFor(debuggerIdle, 10000);
+            c["debuggerLog"] = debuggerLog();
+            mReport["debugJob"] = c;
+            checks["pausesOnTheWorkerAndFinishes"] = allTrue(c);
+        }
+        // 2. A plain job afterwards runs through the breakpoint: the session's end cleared it.
+        {
+            bool paused = false;
+            const auto folder = startRun(runs, script, "job");
+            QJsonObject c{{"started", !folder.isEmpty()}};
+            c["finished"] = waitFor(
+                [&] {
+                    paused = paused || debug->property("state") == "paused";
+                    return idle(runs);
+                },
+                60000);
+            c["neverPaused"] = !paused;
+            merge(c, record(folder, "job", "succeeded", script));
+            mReport["plainJobAfterwards"] = c;
+            checks["plainJobRunsThrough"] = allTrue(c);
+        }
+        // 3. A second debug job attaches again; Stop while paused ends it within a second (the
+        // script would otherwise sleep 5 s).
+        {
+            const auto folder = startDebugRun(runs, script, "job", {"sleep", "5"});
+            QJsonObject c{{"started", !folder.isEmpty()}};
+            c["pausedAtBreakpoint"] = waitFor([&] { return pausedAt(line); }, 90000);
+            QElapsedTimer timer;
+            timer.start();
+            QMetaObject::invokeMethod(runs, "stop", Qt::DirectConnection);
+            c["ended"] = waitFor([runs] { return idle(runs); }, 10000);
+            const auto elapsed = timer.elapsed();
+            c["stopToEndMilliseconds"] = double(elapsed);
+            c["withinASecond"] = elapsed <= 1000;
+            merge(c, record(folder, "job", "stopped", script));
+            c["debuggerIdle"] = waitFor(debuggerIdle, 10000);
+            mReport["stopWhilePaused"] = c;
+            checks["reattachesAndStopEndsThePausedJob"] = allTrue(c);
+        }
+        // 4. A callback sent to the GUI thread with a breakpoint inside runs unpaused (a pause
+        // there would hold the window with nothing left to resume it), and the run says so.
+        {
+            checks["editBreakpointSet"] = toggle(editLine);
+            bool pausedInEdit = false;
+            const auto folder = startDebugRun(runs, script, "job", {"apply"});
+            QJsonObject c{{"started", !folder.isEmpty()}};
+            c["pausedAtBreakpoint"] = waitFor([&] { return pausedAt(line); }, 90000);
+            QMetaObject::invokeMethod(debug, "continueRun", Qt::DirectConnection);
+            c["finished"] = waitFor(
+                [&] {
+                    pausedInEdit = pausedInEdit || pausedAt(editLine);
+                    return idle(runs);
+                },
+                60000);
+            c["neverPausedOnTheGuiThread"] = !pausedInEdit;
+            merge(c, record(folder, "job", "succeeded", script));
+            const auto printed = readText(folder + "/stdout.log");
+            c["applied"] = printed.contains("applied True");
+            c["said"] = printed.contains("do not pause") &&
+                        printed.contains(QStringLiteral("line %1").arg(editLine));
+            mReport["guiCallback"] = c;
+            checks["guiCallbackRunsUnpausedAndIsReported"] = allTrue(c);
+        }
+        ticker.stop();
         mReport["checks"] = checks;
         finish(allTrue(checks));
     }

@@ -5,8 +5,10 @@
  * Python) as a child whose standard streams carry the Debug Adapter Protocol (DebugAdapter), sends
  * `initialize` and then `attach` with `listen` on a free port of 127.0.0.1, and returns the port.
  * The debuggee connects to it: an isolated run started with `-m debugpy --connect 127.0.0.1:<port>
- * --wait-for-client` (RunController). When it has, the adapter's `initialized` event arrives: every
- * file's breakpoints (BreakpointModel) are sent, then `configurationDone`, and the debuggee runs.
+ * --wait-for-client` (RunController), or a job whose worker calls `debugpy.connect` in SWMMVis's
+ * own interpreter once listening() says the adapter is ready for it (debugpy does not retry). When
+ * the debuggee is there, the adapter's `initialized` event arrives: every file's breakpoints
+ * (BreakpointModel) are sent, then `configurationDone`, and the debuggee runs.
  * `stopped` fetches the stack (frames()) to tell which file and line is paused, the thread's
  * name, and the top frame's scopes, whose variables() are read on demand (DebugVariables);
  * selectFrame() shows another frame's scopes and announces its location (frameSelected()),
@@ -59,6 +61,8 @@ class DebugSession final : public QObject
     Q_PROPERTY(int pausedLine READ pausedLine NOTIFY changed)
     /** @brief The port the debuggee connects to; 0 when idle. */
     Q_PROPERTY(int port READ port NOTIFY changed)
+    /** @brief The adapter is listening for the debuggee: a job may connect now. */
+    Q_PROPERTY(bool listening READ listening NOTIFY changed)
     /** @brief The paused thread's name, as the adapter reports it; empty unless paused. */
     Q_PROPERTY(QString threadName READ threadName NOTIFY changed)
     /** @brief The paused thread's stack, top first: maps with `id`, `name`, `path` and
@@ -77,6 +81,7 @@ public:
     QString pausedPath() const { return mPausedPath; }
     int pausedLine() const { return mPausedLine; }
     int port() const { return mPort; }
+    bool listening() const { return mListening; }
     /** @brief The thread paused, as the adapter numbers it; 0 unless paused. */
     int threadId() const { return mThreadId; }
     QString threadName() const { return mThreadName; }
@@ -88,8 +93,8 @@ public:
     /** @brief Start the adapter, listening for the debuggee. @return The port it listens on, or
      * 0 when it did not start (Output says why). */
     int start();
-    /** @brief Drive a session over an open device that speaks DAP (a test's adapter), telling it
-     * to listen on port. */
+    /** @brief Start on an open device to the adapter, for tests. @param[in] device Borrowed;
+     * outlives the session. @param[in] port The port the adapter is asked to listen on. */
     void startOn(QIODevice *device, int port);
     /** @brief Run on to the next breakpoint. */
     Q_INVOKABLE void continueRun();
@@ -134,6 +139,7 @@ private:
     BreakpointModel *mBreakpoints = nullptr;
     QString mBasePython;
     QProcess *mProcess = nullptr; ///< The adapter started by start(); null for startOn().
+    bool mListening = false; ///< The adapter listens for the debuggee (debugpyWaitingForServer).
     DebugAdapter *mAdapter = nullptr;
     QString mState = QStringLiteral("idle");
     int mPort = 0;

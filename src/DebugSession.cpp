@@ -131,6 +131,7 @@ int DebugSession::start()
 void DebugSession::startOn(QIODevice *device, int port)
 {
     mPort = port;
+    mListening = false;
     mConfigured = false;
     clearPause();
     mAdapter = new DebugAdapter(device, this);
@@ -237,9 +238,11 @@ void DebugSession::handleEvent(const QString &name, const QJsonObject &body)
         // The whole stack: the top frame says where the debuggee is paused, and is the
         // frame whose variables are shown first.
         mAdapter->request("stackTrace", {{"threadId", thread}},
-                          [this, thread](bool ok, const QJsonObject &body, const QString &) {
+                          [this, thread](bool ok, const QJsonObject &body, const QString &message) {
                               if (mState == "idle" || mState == "ending" || mThreadId != thread)
                                   return;
+                              if (!ok)
+                                  log(tr("The stack could not be read: %1").arg(message));
                               mFrames.clear();
                               if (ok)
                                   for (const auto &value : body["stackFrames"].toArray()) {
@@ -260,7 +263,9 @@ void DebugSession::handleEvent(const QString &name, const QJsonObject &body)
                               fetchScopes();
                           });
         mAdapter->request("threads", {},
-                          [this, thread](bool ok, const QJsonObject &body, const QString &) {
+                          [this, thread](bool ok, const QJsonObject &body, const QString &message) {
+                              if (!ok)
+                                  log(tr("The threads could not be read: %1").arg(message));
                               if (!ok || mState != "paused" || mThreadId != thread)
                                   return;
                               for (const auto &value : body["threads"].toArray())
@@ -269,6 +274,17 @@ void DebugSession::handleEvent(const QString &name, const QJsonObject &body)
                                       emit changed();
                                   }
                           });
+    } else if (name == "continued") {
+        // Sent for the session's own steps too; a resume the session did not ask for ends the
+        // pause it shows.
+        if (mState == "paused") {
+            clearPause();
+            setState("running");
+        }
+    } else if (name == "debugpyWaitingForServer") {
+        // debugpy's own event: the listen address is open, so a job may connect to it now.
+        mListening = true;
+        emit changed();
     } else if (name == "terminated" || name == "exited") {
         clearPause();
         if (mState != "idle")
@@ -343,8 +359,10 @@ void DebugSession::fetchScopes()
         return;
     const int frame = mFrameId;
     mAdapter->request("scopes", {{"frameId", frame}},
-                      [this, frame](bool ok, const QJsonObject &body, const QString &) {
-                          if (ok && mState == "paused" && mFrameId == frame)
+                      [this, frame](bool ok, const QJsonObject &body, const QString &message) {
+                          if (!ok)
+                              log(tr("No variables for the frame: %1").arg(message));
+                          else if (mState == "paused" && mFrameId == frame)
                               mVariables->setScopes(body["scopes"].toArray());
                       });
 }
@@ -388,6 +406,7 @@ void DebugSession::finishSession()
     mConfigured = false;
     clearPause();
     mPort = 0;
+    mListening = false;
     setState("idle");
 }
 

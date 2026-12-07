@@ -33,11 +33,17 @@
  * Stop: a job gets KeyboardInterrupt at its next Python bytecode; an isolated run is terminated,
  * then killed after 2 s. An interactive run holds the GUI thread and cannot be stopped.
  *
- * An isolated run can be debugged (start() with debug): DebugSession starts debugpy's adapter,
- * and the child runs `-m debugpy --connect 127.0.0.1:<port> --wait-for-client` before
- * `swmmvis._isolated`, so it pauses at the editor's breakpoints. `run.json` gains `debug`
- * (`transport`, `port`); the session ends with the run, and Stop ends the child as it always does,
- * paused or not.
+ * An isolated run or a job can be debugged (start() with debug). Isolated: DebugSession starts
+ * debugpy's adapter, and the child runs `-m debugpy --connect 127.0.0.1:<port> --wait-for-client`
+ * before `swmmvis._isolated`, so it pauses at the editor's breakpoints; Stop ends the child as it
+ * always does, paused or not. Job: the same adapter, and the worker connects SWMMVis's own
+ * interpreter to it (`swmmvis._debug.connect`) once the adapter listens, then waits for the
+ * breakpoints before the script runs; the GUI thread is kept out of tracing. Stop sets the
+ * KeyboardInterrupt first and then ends the session, whose `disconnect` lets the paused thread
+ * go, so the interrupt lands at its first line. A session that ends while the job runs stops the
+ * job. `run.json` gains `debug` (`transport`, `port`); the session ends with the run, and the
+ * adapter's exit releases the interpreter for the next one. Interactive runs cannot be debugged:
+ * a pause would hold the window.
  *
  * startTool() runs a Python tool (ToolCatalog) with its parameters: a job, or an isolated run when
  * the tool asks. It is also an Analysis Toolbox run (IToolRuns): its job runs under that run, its
@@ -118,7 +124,7 @@ public:
     /** @brief Start a run of a script. An interactive run has ended when this returns.
      * @param[in] script Python file. @param[in] mode `interactive`, `job` or `isolated`.
      * @param[in] arguments The script's `sys.argv[1:]`. @param[in] debug Pause at breakpoints;
-     * isolated runs only, and only while no debug session is active.
+     * isolated runs and jobs, and only while no debug session is active.
      * @return The run folder, or empty when the run was refused (Output says why). */
     Q_INVOKABLE QString start(const QString &script, const QString &mode,
                               const QStringList &arguments = {}, bool debug = false);
@@ -170,6 +176,7 @@ private:
                           const QString &environmentFolder) const;
     QByteArray bootstrap() const;
     void startJob();
+    void submitJob();
     void startIsolated();
     void finish(const QString &status, const QJsonObject &exit);
     void writeRecord() const;

@@ -73,6 +73,8 @@ public:
      * refused. */
     void
     setCatalogSink(std::function<QJsonValue(const QString &, const QJsonObject &, QString *)> sink);
+    /** @brief Answer of `Debug.breakpoints` (file to lines) on the GUI thread. */
+    void setBreakpointsSink(std::function<QJsonObject()> sink);
     /** @brief The attached run participants, for `Participants.detach`. @param[in] participants
      * Borrowed; outlives the calls. */
     void setParticipants(Participants *participants) { mParticipants = participants; }
@@ -103,5 +105,6 @@ private:
     std::function<bool()> mCancelled;
     std::function<QString(const QJsonObject &)> mTool;
     std::function<QJsonValue(const QString &, const QJsonObject &, QString *)> mCatalog;
+    std::function<QJsonObject()> mBreakpoints;
 };
 }

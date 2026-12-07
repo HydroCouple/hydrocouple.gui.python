@@ -216,6 +216,17 @@ public:
                                        host->lifetime());
         debug->setObjectName("ext." + info().id + ".debug");
         runs->setDebugSession(debug);
+        // A debugged job asks which breakpoints sit inside a callback it sends to the GUI thread.
+        api->setBreakpointsSink([breakpoints]() {
+            QJsonObject map;
+            for (const auto &path : breakpoints->paths()) {
+                QJsonArray lines;
+                for (const int line : breakpoints->lines(path))
+                    lines.append(line);
+                map[path] = lines;
+            }
+            return map;
+        });
         const auto runCommand = [host, runs](const QString &text, const QString &tip,
                                              const QString &mode, bool debug = false) {
             auto *action = new QAction(text, host->lifetime());
@@ -241,8 +252,11 @@ public:
         auto *isolated =
             runCommand(tr("Run Isolated"),
                        tr("Run a Python file in its own process on a model snapshot"), "isolated");
+        auto *debugJob = runCommand(
+            tr("Debug"), tr("Run a Python file on a worker and pause at its breakpoints"), "job",
+            true);
         auto *debugIsolated = runCommand(
-            tr("Debug"),
+            tr("Debug Isolated"),
             tr("Run a Python file in its own process on a model snapshot and pause at breakpoints"),
             "isolated", true);
         auto *documents = new DocumentRegistry(host->lifetime());
@@ -307,12 +321,14 @@ public:
         stop->setToolTip(tr("Stop the running script"));
         stop->setEnabled(false);
         connect(stop, &QAction::triggered, runs, &RunController::stop);
-        const auto enableRuns = [runs, debug, stop, job, interactive, isolated, debugIsolated]() {
+        const auto enableRuns = [runs, debug, stop, job, interactive, isolated, debugJob,
+                                 debugIsolated]() {
             const bool idle = runs->state() == "idle";
             stop->setEnabled(runs->state() == "running" && runs->mode() != "interactive");
             for (auto *action : {job, interactive, isolated})
                 action->setEnabled(idle);
-            debugIsolated->setEnabled(idle && debug->state() == "idle");
+            for (auto *action : {debugJob, debugIsolated})
+                action->setEnabled(idle && debug->state() == "idle");
         };
         connect(runs, &RunController::changed, stop, enableRuns);
         connect(debug, &DebugSession::changed, stop, enableRuns);
@@ -362,6 +378,7 @@ public:
             !host->ui()->registerAction("run-script", job) ||
             !host->ui()->registerAction("run-interactive", interactive) ||
             !host->ui()->registerAction("run-isolated", isolated) ||
+            !host->ui()->registerAction("debug-job", debugJob) ||
             !host->ui()->registerAction("debug-isolated", debugIsolated) ||
             !host->ui()->registerAction("stop", stop) || !host->ui()->registerRibbonTab(tab)) {
             if (error)

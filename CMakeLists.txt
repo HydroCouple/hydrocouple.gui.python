@@ -229,6 +229,12 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         "${PROJECT_SOURCE_DIR}/tests/python/test_imports.py"
         --evidence "${_evidence_w1}/imports")
     set_tests_properties(automation_imports PROPERTIES TIMEOUT 120)
+    # Debugger D4: the helpers of the in-process debugger, without SWMMVis or debugpy running.
+    add_test(NAME automation_debug_module COMMAND
+        "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
+        "${PROJECT_SOURCE_DIR}/tests/python/test_debug.py"
+        --evidence "${_evidence_debug}/module")
+    set_tests_properties(automation_debug_module PROPERTIES TIMEOUT 120)
 
     if(SWMMVIS_APP)
         add_test(NAME automation_first_use_in_app COMMAND "${CMAKE_COMMAND}"
@@ -293,6 +299,21 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPT=${PROJECT_SOURCE_DIR}/tests/scripts/debug_probe.py"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_debug_dock_in_app PROPERTIES TIMEOUT 360)
+        # Debugger D4: a job pauses on its worker while the GUI thread keeps running; a plain job
+        # afterwards runs through; a second debug job attaches again and Stop ends it paused; a
+        # callback sent to the GUI thread with a breakpoint inside runs unpaused and is reported.
+        add_test(NAME automation_debug_job_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${_evidence_debug}/job-in-app"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=debug-job -DTIMEOUT=300
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPT=${PROJECT_SOURCE_DIR}/tests/scripts/debug_job_probe.py"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_debug_job_in_app PROPERTIES TIMEOUT 360)
         add_test(NAME automation_console_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
             "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"

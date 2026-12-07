@@ -15,8 +15,8 @@ reference.
 The plugin adds an **Automation** ribbon tab with three groups: **Python** (**Check Python**),
 **Scripts and tools** (**Open Script**, **New Tool**, **New Coupling Run**) and **Panels**
 (**Workspace**, **Python Console**, **Analysis Toolbox**, each showing and raising its dock). The run
-commands (**Run Script**, **Run Interactive**, **Run Isolated**, **Debug**, **Stop**) are in the
-editor's toolbar and the Workspace dock, and stay registered commands. The plugin also adds a **Python
+commands (**Run Script**, **Run Interactive**, **Run Isolated**, **Debug**, **Debug Isolated**,
+**Stop**) are in the editor's toolbar and the Workspace dock, and stay registered commands. The plugin also adds a **Python
 Console** dock (at the bottom, in the tabs of Output), a **Workspace** dock (on the left), editor
 tabs and a **Debug** dock (see [Editor](#editor)), Python tools in the Analysis Toolbox
 (see [Python tools](#python-tools)) and a **Python** page in Preferences for environments (see
@@ -48,7 +48,8 @@ the script line it came from (Stop's `KeyboardInterrupt` is not):
 | Run Interactive | `interactive` | the GUI thread, in process | cannot be stopped |
 | Run Script | `job` | a worker listed in Simulation Status, in process | `KeyboardInterrupt` at the next bytecode |
 | Run Isolated | `isolated` | the bundled `python3` in a child process, on a snapshot of the active model | terminated, killed after 2 s |
-| Debug | `isolated` | as Run Isolated, under debugpy, pausing at the editor's breakpoints | terminated, killed after 2 s |
+| Debug | `job` | as Run Script, under debugpy, pausing at the editor's breakpoints | the pause is released, then `KeyboardInterrupt` |
+| Debug Isolated | `isolated` | as Run Isolated, under debugpy, pausing at the editor's breakpoints | terminated, killed after 2 s |
 
 Every run keeps a record in `<workspace>/.swmmvis/runs/<UTC time>-<script name>/` (beside the script when no workspace holds it): `run.json`
 (script and its SHA-256, mode, start and end times, status, exit, Python and package versions,
@@ -217,8 +218,8 @@ For the chosen workspace it shows, top to bottom:
   a double-click, opens a file by its kind: a text file (`.py .txt .json .toml .cfg .ini .yaml
   .yml .md .csv`) in the editor, a model (`.inp`) or project (`.oswp`) in SWMMVis as File ›
   Open does, any other file with the system's usual application. **Run**, **Run Interactive**,
-  **Run Isolated** and **Debug** are for Python files. The context menu adds **New File…**,
-  **New Folder…**,
+  **Run Isolated** and **Debug** (as a job) are for Python files. The context menu adds **Debug
+  Isolated**, **New File…**, **New Folder…**,
   **Rename…**, **Delete…** (to the Trash, after asking; never deleted outright), **Copy Path** and
   **Reveal in Finder** (Show in Explorer, Open Containing Folder). These stay inside the
   workspace: a name cannot contain `/` or `\`;
@@ -286,7 +287,7 @@ group of Preferences ▸ Python turn them off (plugin settings `formatOnSave` an
 The editor's toolbar runs code:
 - **Run** (F5), **Run Interactive** and **Run Isolated** save the file first, then run it as the
   ribbon's commands do.
-- **Debug** runs the file isolated under the debugger (below).
+- **Debug** runs the file as a job under the debugger, **Debug Isolated** isolated (below).
 - **Run Cell** (Ctrl+Return) runs the `# %%` cell around the cursor.
 - **Run Selection** (Ctrl+Shift+Return) runs the selected lines, or the cursor's line.
 
@@ -299,17 +300,24 @@ every workspace. A file of an untrusted workspace does not run.
 **Debugging.** A click in the margin sets a breakpoint on that line (a red dot), and another
 click clears it. Breakpoints are the user's, kept in the plugin setting `breakpoints` by file,
 and every tab of a file shows them. **Debug** (in the editor's toolbar, the Workspace dock and the
-`debug-isolated` command) runs the file isolated, as Run Isolated does, with debugpy: the plugin
-starts debugpy's adapter from SWMMVis's own Python and the child connects to it before the script
-runs, so a breakpoint on the first line holds. While the run is paused, the file is opened at the
-paused line, which is marked with an arrow and highlighted, and the toolbar shows **Continue**
-(F9), **Step Over** (F8), **Step Into** (F7) and **Step Out** (Shift+F8). A breakpoint debugpy
-could not bind is drawn hollow while the session lasts. **Stop** ends a paused run as it ends any
-isolated run. The record's `run.json` gains `debug` (`transport`
-`adapter` and the `port`). The debugger's own messages go to the Python Console's `debugger`
-channel. Setting `debugJustMyCode` (default on) keeps stepping out of library code. One debug
-session runs at a time, and only isolated runs can be debugged: the job and interactive modes
-share SWMMVis's process.
+`debug-job` command) runs the file as a job, as Run Script does, with debugpy inside SWMMVis's own
+interpreter; **Debug Isolated** (the toolbar, the Workspace dock's context menu and the
+`debug-isolated` command) runs it isolated, as Run Isolated does. Either way the plugin starts
+debugpy's adapter from SWMMVis's own Python, and the job's worker or the child connects to it
+before the script runs, so a breakpoint on the first line holds. While the run is paused, the file
+is opened at the paused line, which is marked with an arrow and highlighted, and the toolbar shows
+**Continue** (F9), **Step Over** (F8), **Step Into** (F7) and **Step Out** (Shift+F8). A
+breakpoint debugpy could not bind is drawn hollow while the session lasts. **Stop** ends a paused
+run as it ends any run of its mode; a paused job is released first, then interrupted. The record's
+`run.json` gains `debug` (`transport` `adapter` and the `port`). The debugger's own messages go to
+the Python Console's `debugger` channel. Setting `debugJustMyCode` (default on) keeps stepping out
+of library code. One debug session runs at a time. A debugged job's thread is named Job in the
+dock. The GUI thread is never traced, so a breakpoint inside a callable the script sends there
+with `inst.apply` does not pause: the callable runs, and the run's console and Output say so once
+per function. Interactive runs cannot be debugged: they hold the window, which a pause would
+freeze. When a debugged job ends the plugin disconnects, debugpy is disposed in SWMMVis's
+interpreter, and the next debugged job attaches afresh; a plain job runs through, breakpoints or
+not.
 
 The **Debug** dock sits behind the Workspace on the left, hidden until a session pauses, and
 hides again when the session ends (View ▸ Debug shows it at any time). It has the state line
@@ -622,7 +630,7 @@ Without `SWMMVIS_APP`, ctest runs the `unit` and `offline` tiers, as CI does.
 | `automation_unit_workspace_model` | Projects' workspaces, then the user's, then added folders, following projects opening and closing; bindings kept by the project (`.oswp`) or the settings, never the base; trust kept by the user only; run configurations (script, coupling, participant) and their tool ids; new, renamed and trashed files stay inside a workspace. |
 | `automation_unit_tool_catalog` | With a scanner answering as `swmmvis._toolscan`: a trusted workspace's tools register as `py.<workspace>.<tool>` with their command and toolset; an untrusted one is not read; reading again renames in place, registers again on new tags and drops a removed tool; errors reach Output once at their line; coupling and participant tools survive a reading; a host without a toolbox is told once. |
 | `automation_unit_breakpoints` | `BreakpointModel`: toggle sets and clears lines, persisted in the plugin settings under clean absolute paths and removed when empty; the debugger's verification of lines is transient and separately signaled; a click in a `CodeEdit`'s margin asks for that line and nothing below the text; the breakpoint, unverified-breakpoint and paused-line properties. |
-| `automation_unit_debug_adapter` | `DebugAdapter` and `DebugSession` against a fake debugpy over a local socket: replies match requests in any order, `Content-Length` framing survives split and joined reads, errors and the device's end reach the replies; a session initializes, attaches with the listen port and `justMyCode`, sends each file's breakpoints when debugpy is `initialized`, then `configurationDone`, marks unverified lines, follows `stopped` to the paused file and line through `stackTrace`, steps (`next`, `stepIn`, `stepOut`, `continue`), re-sends a file's breakpoints when one is toggled, ends on `terminated` with `disconnect` and goes idle; at a pause the whole stack, the thread's name (`threads`) and the top frame's scopes are read, variables are fetched through the adapter when a node is expanded, `evaluate` runs in the selected frame in the `repl` context (refused at once while nothing is paused), choosing a frame announces its location and replaces the scopes, and resuming forgets all of it; a session destroyed mid-run leaves nothing dangling; an adapter that dies ends the session with the reason in the `debugger` channel. |
+| `automation_unit_debug_adapter` | `DebugAdapter` and `DebugSession` against a fake debugpy over a local socket: replies match requests in any order, `Content-Length` framing survives split and joined reads, errors and the device's end reach the replies; a session initializes, attaches with the listen port and `justMyCode`, sends each file's breakpoints when debugpy is `initialized`, then `configurationDone`, marks unverified lines, follows `stopped` to the paused file and line through `stackTrace`, steps (`next`, `stepIn`, `stepOut`, `continue`), re-sends a file's breakpoints when one is toggled, ends on `terminated` with `disconnect` and goes idle; at a pause the whole stack, the thread's name (`threads`) and the top frame's scopes are read, variables are fetched through the adapter when a node is expanded, `evaluate` runs in the selected frame in the `repl` context (refused at once while nothing is paused), choosing a frame announces its location and replaces the scopes, and resuming forgets all of it; a session destroyed mid-run leaves nothing dangling; an adapter that dies ends the session with the reason in the `debugger` channel; `listening` says when debugpy's adapter has opened its port (`debugpyWaitingForServer`), false before and after the session; a `continued` the session did not ask for ends the pause it shows. |
 | `automation_unit_debug_variables` | `DebugVariables`: scopes become the roots with Name, Value and Type columns; a node with a `variablesReference` has children, asked for once when a view expands it and inserted under it, never asked for again; a plain value has none; a failed fetch leaves an empty node; `clear` drops everything and an answer to an earlier request arriving afterwards changes nothing. |
 | `automation_unit_python_status` | The status bar's Python item: the base's version as pinned (Windows's `Lib/site-packages` names none), the environment Python will start in (the project's, else the default) or runs in, the restart reason while it runs, why it cannot start. |
 | `automation_includes` | Code includes only the SDK, Qt, CPython, engine public C headers, the standard library, loader headers and this repository's headers. |
@@ -635,6 +643,8 @@ Without `SWMMVIS_APP`, ctest runs the `unit` and `offline` tiers, as CI does.
 | `automation_modes_in_app` | The real SWMMVis runs the scripts in `tests/scripts/` through the run controller: an interactive run; a job that is refused the live engine, edits with `inst.apply` (one undo step) and reports progress; Stop of a busy job and of a busy isolated run within 1 s; an isolated run on the snapshot; an isolated run that aborts, leaving SWMMVis running and a complete run folder; a left-behind run marked crashed at start; `tests/scripts/argv_probe.py` in each mode with arguments (spaces, quotes, non-ASCII, an empty one) that reach it unchanged as `sys.argv[1:]`, after the script's path, and that `run.json` records. Every run's record is checked. |
 | `automation_debug_isolated_in_app` | The real SWMMVis with `tests/data/weir_model.inp` and `tests/scripts/debug_probe.py` in the trusted project workspace, a breakpoint on line 9. A debug run pauses there with the file open and its paused line marked; Step Over pauses at line 10 and the editor follows; Continue finishes the run with `debug.port` in `run.json`, the script's output in `stdout.log`, the debugger idle and the mark cleared. A second debug run paused at the breakpoint is stopped: the child ends within 2.5 s, the record says `stopped` and the debugger is idle. |
 | `automation_debug_dock_in_app` | The same model and script. The Debug dock is on the left, titled Debug, hidden, saying "No debug session."; at the pause it shows, behind the Workspace, saying where ("Paused in compute, line 9 of debug_probe.py (thread MainThread)"); the stack is compute 9, main 15, `<module>` 22, listed in the view; Locals is expanded with a = 3, b = 4, total = 7; after Step Over, `items` is expandable, its children (debugpy's groups, `'a'`, `'b'`, `'names'`, `len()`) are fetched once; `total + 1` evaluates to 8, `items['names']` to `['x', 'y']`, `nosuch` to one error line naming NameError; choosing the `main` frame moves the editor to line 15 while the paused mark stays at 10, and its Globals name `compute`; after Continue the run succeeds, the dock hides, the stack and variables are empty and the state line says "No debug session." again. |
+| `automation_debug_module` | `swmmvis._debug` on the base runtime, with no SWMMVis and no debugger: an excluded thread carries pydevd's own daemon-thread marks; an included daemon thread counts for pydevd's alive check (`PyDB.has_user_threads_alive`), so a job's worker keeps a session alive; `breakpoint_lines` names a function's own lines only; nothing is active before a session and the GUI-callback note stays silent. |
+| `automation_debug_job_in_app` | The real SWMMVis with `tests/data/weir_model.inp` and `tests/scripts/debug_job_probe.py`, a breakpoint on line 13. A debug job pauses there on a worker named Job while a 50 ms timer keeps ticking on the GUI thread and the pause holds for a second; Locals are a = 3, b = 4, total = 7; Continue finishes the run with `debug.transport` `adapter` and a port in `run.json` and the script's output in `stdout.log`. A plain job afterwards runs through unpaused. A second debug job paused at the breakpoint is stopped within a second, and its record says `stopped`. A run with a breakpoint inside the callable it sends to the GUI thread with `inst.apply` never pauses: the edit is applied and `stdout.log` says the breakpoint at line 19 does not pause. |
 | `automation_environments` | `swmmvis._envtool` on the base runtime, offline (`--no-index`, an unreachable proxy): a new environment is Ready and imports the base's openswmm; pip refuses another openswmm; the base's ruff is pinned, formats and lints from standard input without a cache folder, and pip refuses another ruff; debugpy is pinned, in `wheels/`, importable from the base in a new environment, and pip refuses another; numpy forced in with pip's configuration bypassed is Incompatible, as is an importable PyQt6; a moved base is Broken until repaired; clone, sync (Needs sync before), export, list, refusal to uninstall a protected package, remove only of environments; the base runtime is unchanged. |
 | `automation_environments_in_app` | The real SWMMVis with the plugin's environment model and controller: an environment made through the controller is Ready, with its output in its console channel and a `create` log; a wheel installs into it; before first use a new default asks for no restart; the first run, a job of `tests/scripts/env_probe.py`, runs in the environment (`sys.prefix`, a package only it has, a spawn pool of two workers) and `run.json` names it; a second environment with numpy forced in is Incompatible with the reason; a new default after first use shows the restart message, sets the restart flag and warns in Output, and going back clears it; the status bar item reads "Python 3.13 · environment base" before Engine before Python starts, then "… alpha" once alpha is the default and while Python runs there, its tooltip saying first that Python has not started, then where it runs, then naming beta while that choice needs a restart; with SWMMVis's own proxy set to an unreachable `127.0.0.1:9`, an install from the index goes through that proxy; with SWMMVis offline, the same install uses `--offline` and never tries the proxy, and a wheel file still installs; Preferences ▸ Python shows the three rows with their status, laid out as the design's page (columns Name, Status, Reason, Folder; the base Ready, "Shipped with SWMMVis, read-only"; "(active)" on alpha only; the heading; Create…, Clone…, Check, Repair, Remove… and Packages apart; Start Python in with "Applied by OK or Apply." and `base`; the restart note while Python runs; the Editor group with Format on save and Lint on save; the pip note); remove deletes the folder and the entry. The plugin's settings and the offline switch are put back afterwards. |
 | `automation_workspaces_in_app` | Two starts of the real SWMMVis in one run folder. First, with `tests/data/weir_model.inp`: the project's workspace `<run>/scripts` is listed and not trusted; `tests/scripts/workspace_probe.py` there is refused with the reason before Python starts and nothing is written; Sync is refused; the workspace is bound to a new environment `ws`; the dock shows the folder's files, the run configuration and `ws: Ready`, and its banner's Trust trusts it; Sync then installs a local wheel from `requirements.txt`; the run configuration runs from the dock in `ws` with its arguments, which `run.json` records; an added folder bound to the base runs isolated in the base while Python stays in `ws`; a script in a sub-folder records its run in the workspace's `.swmmvis/runs`; Save writes the binding, and not the trust, into the `.oswp`. Then the saved `.oswp` reopens with the settings the first start ended with (the application clears a test run's settings at each start, so the driver loads first and puts them back): the workspace, its binding and its trust return, and Python starts in `ws` because of the project. |

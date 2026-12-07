@@ -1,15 +1,15 @@
 /**
  * @file EditorView.hpp
  * @brief An editor tab: one ScriptDocument in a CodeEdit, with its commands and a find bar.
- * @details The toolbar has Save, Run, Run Interactive, Run Isolated, Debug, Run Selection, Run
- * Cell and Stop, and, while a debug session is active, Continue, Step Over, Step Into and Step
- * Out (enabled while it is paused). Comment, Find, Go to Line, Complete, Go to Definition, Rename
+ * @details The toolbar has Save, Run, Run Interactive, Run Isolated, Debug (a job under the
+ * debugger), Debug Isolated, Run Selection, Run Cell and Stop, and, while a debug session is
+ * active, Continue, Step Over, Step Into and Step Out (enabled while it is paused). Comment, Find, Go to Line, Complete, Go to Definition, Rename
  * and Organize Imports are commands of the view too, also in the text's context menu, as is Save
  * Script as Tool. The view sends file, run, debug and language commands to EditorController and
  * edits the text itself; a click in the text's margin toggles that line's breakpoint through the
  * controller. objectNames, under `<prefix>.editor`: `view`, `text` (the CodeEdit), the actions
- * (`save`, `run`, `run-interactive`, `run-isolated`, `debug-isolated`, `run-selection`,
- * `run-cell`, `stop`, `debug-continue`, `debug-step-over`, `debug-step-into`, `debug-step-out`,
+ * (`save`, `run`, `run-interactive`, `run-isolated`, `debug-job`, `debug-isolated`,
+ * `run-selection`, `run-cell`, `stop`, `debug-continue`, `debug-step-over`, `debug-step-into`, `debug-step-out`,
  * `comment`, `find`, `go-to-line`, `complete`, `go-to-definition`, `rename`, `organize-imports`,
  * `save-as-tool`), `completions` (the completion popup), `find.text` and `find.replace`.
  * @author Caleb Buahin <caleb.buahin@gmail.com>

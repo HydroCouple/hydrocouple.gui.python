@@ -53,14 +53,17 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
                          QKeySequence::Save);
     auto *run = command("run", tr("Run"), tr("Run the file on a worker"), Qt::Key_F5);
     auto *interactive = command("run-interactive", tr("Run Interactive"),
-                                tr("Run the file on the GUI thread. SWMMVis waits for it and Stop "
-                                   "cannot interrupt it: use Run for anything long"),
+                                tr("Run the file on the GUI thread. SWMMVis waits for it, Stop "
+                                   "cannot interrupt it and the debugger cannot pause it: use "
+                                   "Run for anything long"),
                                 Qt::SHIFT | Qt::Key_F5);
     auto *isolated = command("run-isolated", tr("Run Isolated"),
                              tr("Run the file in its own process on a model snapshot"));
-    auto *debug = command("debug-isolated", tr("Debug"),
-                          tr("Run the file in its own process on a model snapshot and pause at "
-                             "its breakpoints"));
+    auto *debug = command("debug-job", tr("Debug"),
+                          tr("Run the file on a worker and pause at its breakpoints"));
+    auto *debugIsolated = command("debug-isolated", tr("Debug Isolated"),
+                                  tr("Run the file in its own process on a model snapshot and "
+                                     "pause at its breakpoints"));
     auto *selection =
         command("run-selection", tr("Run Selection"),
                 tr("Run the selected lines, or the cursor's line, in the Python Console"),
@@ -98,7 +101,8 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
                 tr("Sort and group the imports with ruff"), Qt::ALT | Qt::SHIFT | Qt::Key_O);
     auto *asTool = command("save-as-tool", tr("Save Script as Tool"),
                            tr("Make a tool in the workspace's tools folder that runs this script"));
-    for (auto *action : {save, run, interactive, isolated, debug, selection, cell, stop})
+    for (auto *action :
+         {save, run, interactive, isolated, debug, debugIsolated, selection, cell, stop})
         bar->addAction(action);
     auto *separator = bar->addSeparator();
     for (auto *action : {resume, stepOver, stepInto, stepOut})
@@ -175,10 +179,12 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
             if (mController)
                 mController->run(this, mode);
         });
-    connect(debug, &QAction::triggered, this, [this]() {
-        if (mController)
-            mController->run(this, "isolated", true);
-    });
+    for (const auto &[action, mode] :
+         {std::pair{debug, "job"}, std::pair{debugIsolated, "isolated"}})
+        connect(action, &QAction::triggered, this, [this, mode = QString(mode)]() {
+            if (mController)
+                mController->run(this, mode, true);
+        });
     const auto session = [this]() { return mController ? mController->debugger() : nullptr; };
     connect(resume, &QAction::triggered, this, [session]() {
         if (auto *debugger = session())
@@ -266,13 +272,14 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
     auto *runs = controller->runs();
     auto *debugger = controller->debugger();
     connect(stop, &QAction::triggered, runs, &RunController::stop);
-    const auto update = [runs, debugger, run, interactive, isolated, debug, selection, cell, stop,
-                         separator, resume, stepOver, stepInto, stepOut]() {
+    const auto update = [runs, debugger, run, interactive, isolated, debug, debugIsolated,
+                         selection, cell, stop, separator, resume, stepOver, stepInto, stepOut]() {
         const bool idle = runs->state() == "idle";
         for (auto *action : {run, interactive, isolated, selection, cell})
             action->setEnabled(idle);
         const auto state = debugger ? debugger->state() : QStringLiteral("idle");
-        debug->setEnabled(idle && state == "idle");
+        for (auto *action : {debug, debugIsolated})
+            action->setEnabled(idle && state == "idle");
         stop->setEnabled(runs->state() == "running" && runs->mode() != "interactive");
         // The step commands show while a session is active and work while it is paused.
         for (auto *action : {separator, resume, stepOver, stepInto, stepOut}) {

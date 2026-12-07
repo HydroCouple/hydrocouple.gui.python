@@ -169,6 +169,11 @@ void HostApi::setCatalogSink(
     mCatalog = std::move(sink);
 }
 
+void HostApi::setBreakpointsSink(std::function<QJsonObject()> sink)
+{
+    mBreakpoints = std::move(sink);
+}
+
 void HostApi::setProgressSink(std::function<void(double, const QString &)> sink)
 {
     mProgress = std::move(sink);
@@ -219,6 +224,8 @@ QJsonValue HostApi::dispatch(const QString &method, const QJsonObject &arguments
             throw Refusal{why};
         return value;
     }
+    if (method == "Debug.breakpoints")
+        return mBreakpoints ? mBreakpoints() : QJsonObject{};
     if (method == "Ui.status") {
         if (mExtensions)
             mExtensions->setStatus(arguments["name"].toString(), arguments["state"].toString(),

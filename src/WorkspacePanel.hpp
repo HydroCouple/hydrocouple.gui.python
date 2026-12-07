@@ -7,7 +7,7 @@
  *   A banner while the workspace is not trusted, with Trust.
  * - Environment: its chooser, a status chip, Check and Sync, with the details below.
  * - FILES: the folder's files, without `__pycache__` and dot-entries, then Open, Run, Run
- *   Interactive and Run Isolated for the selected file. Open goes by kind: a text file to the
+ *   Interactive, Run Isolated and Debug (as a job) for the selected file. Open goes by kind: a text file to the
  *   editor, a model or project through IModelFiles, any other file to the system's default
  *   application. Runs are for Python files. The context menu also has New File…, New Folder…,
  *   Rename…, Delete… (to the trash), Copy Path and Reveal; WorkspaceModel does the file work.

@@ -125,6 +125,41 @@ class TestDebugAdapter : public QObject
 {
     Q_OBJECT
 
+    /** @brief A session says when the adapter listens for the debuggee (debugpy's own
+     * `debugpyWaitingForServer` event), which is when a job may connect to it; it says so no
+     * longer once the session has ended. */
+    void sessionReportsWhenTheAdapterListens()
+    {
+        FakeHost host;
+        ConsoleModel console;
+        BreakpointModel breakpoints(host.settings());
+        DebugSession session(&host, &console, &breakpoints, "python-not-run");
+        FakeDebugpy fake;
+        auto *socket = connectTo(fake, &session);
+        QVERIFY(socket);
+        session.startOn(socket, 5555);
+        QVERIFY(!session.listening());
+        QTRY_COMPARE(fake.countOf("initialize"), 1);
+        fake.respond(fake.request("initialize"), {{"supportsConfigurationDoneRequest", true}});
+        QTRY_COMPARE(fake.countOf("attach"), 1);
+        QVERIFY(!session.listening());
+        QSignalSpy changed(&session, &DebugSession::changed);
+        fake.event("debugpyWaitingForServer", {{"host", "127.0.0.1"}, {"port", 5555}});
+        QTRY_VERIFY(session.listening());
+        QVERIFY(changed.count() >= 1);
+        QCOMPARE(session.state(), QString("starting"));
+        fake.event("initialized");
+        QTRY_COMPARE(fake.countOf("configurationDone"), 1);
+        fake.respond(fake.request("configurationDone"));
+        fake.respond(fake.request("attach"));
+        QTRY_COMPARE(session.state(), QString("running"));
+        QVERIFY(session.listening());
+        session.end();
+        QTRY_COMPARE(fake.countOf("disconnect"), 1);
+        fake.respond(fake.request("disconnect"));
+        QTRY_COMPARE(session.state(), QString("idle"));
+        QVERIFY(!session.listening());
+    }
     /** @brief A client socket connected to fake, or null. */
     static QLocalSocket *connectTo(FakeDebugpy &fake, QObject *parent)
     {
@@ -337,7 +372,7 @@ private slots:
         QTRY_COMPARE(fake.countOf("next"), 1);
         QCOMPARE(fake.request("next")["arguments"].toObject()["threadId"].toInt(), 7);
         fake.respond(fake.request("next"));
-        fake.event("continued", {{"threadId", 7}}); // internal resumes say this too; ignored
+        fake.event("continued", {{"threadId", 7}}); // said for the session's own steps too
         fake.event("stopped", {{"reason", "step"}, {"threadId", 7}});
         QTRY_COMPARE(fake.countOf("stackTrace"), 2);
         fake.respond(fake.last("stackTrace"),
@@ -348,6 +383,20 @@ private slots:
                                               {"source", QJsonObject{{"path", "/w/a.py"}}}}}}});
         QTRY_COMPARE(session.pausedLine(), 9);
         QCOMPARE(session.state(), QString("paused"));
+
+        // A resume the session did not ask for ends the pause it shows.
+        fake.event("continued", {{"threadId", 7}});
+        QTRY_COMPARE(session.state(), QString("running"));
+        QCOMPARE(session.pausedLine(), 0);
+        fake.event("stopped", {{"reason", "step"}, {"threadId", 7}});
+        QTRY_COMPARE(fake.countOf("stackTrace"), 3);
+        fake.respond(fake.last("stackTrace"),
+                     {{"stackFrames",
+                       QJsonArray{QJsonObject{{"id", 2},
+                                              {"name", "compute"},
+                                              {"line", 9},
+                                              {"source", QJsonObject{{"path", "/w/a.py"}}}}}}});
+        QTRY_COMPARE(session.pausedLine(), 9);
 
         // A breakpoint changed during the session is sent again, for its file only.
         breakpoints.toggle("/w/a.py", 12);
@@ -364,7 +413,7 @@ private slots:
         QTRY_COMPARE(fake.countOf("stepIn"), 1);
         fake.respond(fake.request("stepIn"));
         fake.event("stopped", {{"reason", "step"}, {"threadId", 7}});
-        QTRY_COMPARE(fake.countOf("stackTrace"), 3);
+        QTRY_COMPARE(fake.countOf("stackTrace"), 4);
         fake.respond(
             fake.last("stackTrace"),
             {{"stackFrames",
@@ -375,7 +424,7 @@ private slots:
         QTRY_COMPARE(fake.countOf("stepOut"), 1);
         fake.respond(fake.request("stepOut"));
         fake.event("stopped", {{"reason", "step"}, {"threadId", 7}});
-        QTRY_COMPARE(fake.countOf("stackTrace"), 4);
+        QTRY_COMPARE(fake.countOf("stackTrace"), 5);
         fake.respond(
             fake.last("stackTrace"),
             {{"stackFrames",
