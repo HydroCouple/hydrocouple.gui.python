@@ -72,19 +72,19 @@ if(NOT Qt6_VERSION VERSION_EQUAL SWMMVIS_PYSIDE6_VERSION)
     message(FATAL_ERROR "The bundled PySide6 is ${SWMMVIS_PYSIDE6_VERSION} but this build uses Qt "
         "${Qt6_VERSION}; PySide6 runs on SWMMVis's own Qt, so the two must be equal")
 endif()
-set(SWMMVIS_PYTHON_DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/downloads" CACHE PATH
+set(SWMMVIS_PYTHON_DOWNLOAD_DIR "${PROJECT_BINARY_DIR}/downloads" CACHE PATH
     "Folder for the pinned runtime downloads")
 
 file(READ "${OpenSWMMVisSdk_MANIFEST}" _swmmvis_python_manifest)
 string(JSON SWMMVIS_PYTHON_HOST_ABI_TAG GET "${_swmmvis_python_manifest}" engineAbiTag)
 
-set(SWMMVIS_PYTHON_PLUGIN_DIR "${CMAKE_BINARY_DIR}/plugins/gui")
+set(SWMMVIS_PYTHON_PLUGIN_DIR "${PROJECT_BINARY_DIR}/plugins/gui")
 set(SWMMVIS_PYTHON_RUNTIME_DIR "${SWMMVIS_PYTHON_PLUGIN_DIR}/swmmvis_python")
 set(SWMMVIS_PYTHON_HOME "${SWMMVIS_PYTHON_RUNTIME_DIR}/python")
 set(SWMMVIS_PYTHON_LIBRARY "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_LIBRARY_RELATIVE}")
 set(SWMMVIS_PYTHON_LINK_LIBRARY "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_LINK_LIBRARY_RELATIVE}")
 set(SWMMVIS_PYTHON_INCLUDE_DIR "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_INCLUDE_RELATIVE}")
-set(_swmmvis_python_stamp "${CMAKE_BINARY_DIR}/swmmvis_python_runtime.stamp")
+set(_swmmvis_python_stamp "${PROJECT_BINARY_DIR}/swmmvis_python_runtime.stamp")
 set(_swmmvis_python_outputs "${_swmmvis_python_stamp}" "${SWMMVIS_PYTHON_LIBRARY}"
     "${SWMMVIS_PYTHON_LINK_LIBRARY}")
 list(REMOVE_DUPLICATES _swmmvis_python_outputs)
@@ -107,8 +107,8 @@ add_custom_command(OUTPUT ${_swmmvis_python_outputs}
         "-DDOWNLOAD_DIR=${SWMMVIS_PYTHON_DOWNLOAD_DIR}"
         "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
         "-DPYTHON_RELATIVE=${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}"
-        "-DLOG_DIR=${CMAKE_BINARY_DIR}/logs"
-        "-DWORK_DIR=${CMAKE_BINARY_DIR}/staging"
+        "-DLOG_DIR=${PROJECT_BINARY_DIR}/logs"
+        "-DWORK_DIR=${PROJECT_BINARY_DIR}/staging"
         "-DSTAMP=${_swmmvis_python_stamp}"
         -P "${PROJECT_SOURCE_DIR}/cmake/StageRuntime.cmake"
     DEPENDS "${PROJECT_SOURCE_DIR}/cmake/StageRuntime.cmake" "${SWMMVIS_OPENSWMM_WHEEL}"
@@ -122,7 +122,7 @@ add_custom_command(OUTPUT ${_swmmvis_python_outputs}
 # The pure-Python swmmvis package, staged after the runtime and again whenever it changes.
 file(GLOB_RECURSE _swmmvis_python_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/python/swmmvis/*.py"
     "${PROJECT_SOURCE_DIR}/python/swmmvis/*.json")
-set(_swmmvis_package_stamp "${CMAKE_BINARY_DIR}/swmmvis_package.stamp")
+set(_swmmvis_package_stamp "${PROJECT_BINARY_DIR}/swmmvis_package.stamp")
 add_custom_command(OUTPUT "${_swmmvis_package_stamp}"
     COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE=${PROJECT_SOURCE_DIR}/python"

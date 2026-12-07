@@ -6,7 +6,22 @@ project(SwmmvisAutomation VERSION 0.1.0 LANGUAGES C CXX)
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build configuration" FORCE)
 endif()
-find_package(OpenSWMMVisSdk 1.13 CONFIG REQUIRED)
+# In a SWMMVis source build (cmake/FetchSwmmvisAutomation.cmake there), the build's own SDK;
+# otherwise the installed package, with its compatibility checks.
+if(TARGET OpenSWMMVis::Sdk)
+    if(NOT COMMAND openswmmvis_add_extension OR NOT EXISTS "${OpenSWMMVisSdk_MANIFEST}")
+        message(FATAL_ERROR "The parent SDK must provide openswmmvis_add_extension and "
+            "OpenSWMMVisSdk_MANIFEST")
+    endif()
+    file(READ "${OpenSWMMVisSdk_MANIFEST}" _swmmvis_sdk_manifest)
+    string(JSON _swmmvis_sdk_api GET "${_swmmvis_sdk_manifest}" sdkApiVersion)
+    if(_swmmvis_sdk_api VERSION_LESS "1.13" OR NOT _swmmvis_sdk_api VERSION_LESS "2.0")
+        message(FATAL_ERROR "SWMMVis Automation needs GUI SDK 1.13 or a later 1.x API; the parent "
+            "has ${_swmmvis_sdk_api}")
+    endif()
+else()
+    find_package(OpenSWMMVisSdk 1.13 CONFIG REQUIRED)
+endif()
 find_package(Qt6 REQUIRED COMPONENTS Widgets Svg)
 include(cmake/BaseRuntime.cmake)
 
@@ -66,6 +81,10 @@ set_target_properties(swmmvis_python PROPERTIES AUTORCC ON
     LIBRARY_OUTPUT_DIRECTORY "${SWMMVIS_PYTHON_PLUGIN_DIR}"
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 add_dependencies(swmmvis_python swmmvis_python_bridge)
+# A restaged runtime or swmmvis package relinks the plugin, so an application that deploys the
+# plugin with its runtime (SWMMVis's FetchSwmmvisAutomation.cmake) deploys it again.
+set_property(TARGET swmmvis_python APPEND PROPERTY LINK_DEPENDS "${_swmmvis_python_stamp}"
+    "${_swmmvis_package_stamp}")
 
 option(SWMMVIS_PYTHON_BUILD_TESTS "Build the plugin's tests" ${PROJECT_IS_TOP_LEVEL})
 if(SWMMVIS_PYTHON_BUILD_TESTS)

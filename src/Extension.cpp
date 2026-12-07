@@ -93,9 +93,9 @@ public:
      * @return True when the commands and their ribbon tab are registered. */
     bool initialize(ExtensionHost *host, QString *error) override
     {
-        const auto layout =
-            RuntimeLayout::beside(currentLibraryPath(), QStringLiteral(SWMMVIS_LIBPYTHON_RELATIVE),
-                                  QStringLiteral(SWMMVIS_BRIDGE_FILE_NAME));
+        const auto layout = RuntimeLayout::forPlugin(currentLibraryPath(),
+                                                     QStringLiteral(SWMMVIS_LIBPYTHON_RELATIVE),
+                                                     QStringLiteral(SWMMVIS_BRIDGE_FILE_NAME));
         auto *api = new HostApi(host, host->lifetime());
         mSession = new PythonSession(layout, host->manifest().engineAbiTag, host->console(), api,
                                      host->lifetime());

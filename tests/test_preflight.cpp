@@ -134,8 +134,8 @@ private slots:
         QDir(base).removeRecursively();
         QVERIFY(QDir().mkpath(base + "/swmmvis_python/python/lib"));
         const auto layout =
-            RuntimeLayout::beside(base + "/libswmmvis_python.so", "lib/libpython3.13.dylib",
-                                  "libswmmvis_python_bridge.dylib");
+            RuntimeLayout::forPlugin(base + "/libswmmvis_python.so", "lib/libpython3.13.dylib",
+                                     "libswmmvis_python_bridge.dylib");
         QCOMPARE(layout.pythonHome, base + "/swmmvis_python/python");
         QCOMPARE(layout.missing(), QStringList({layout.libpython, layout.bridge}));
         for (const auto &path : {layout.libpython, layout.bridge}) {
@@ -143,6 +143,34 @@ private slots:
             QVERIFY(file.open(QIODevice::WriteOnly));
         }
         QVERIFY(layout.missing().isEmpty());
+    }
+    /** @brief In a macOS application bundle the runtime is in Contents/Resources, where the
+     * bundle's signing seals it, unless a runtime sits beside the plugin. */
+    void layoutInBundleResources()
+    {
+        const QString base = QStringLiteral(SWMMVIS_TEST_VERIFICATION_DIRECTORY "/bundle");
+        QDir(base).removeRecursively();
+        const QString contents = base + "/SWMMVis.app/Contents";
+        const QString plugin = contents + "/MacOS/plugins/gui/libswmmvis_python.so";
+        QVERIFY(QDir().mkpath(contents + "/MacOS/plugins/gui"));
+        QVERIFY(QDir().mkpath(contents + "/Resources/swmmvis_python/python/lib"));
+        auto layout = RuntimeLayout::forPlugin(plugin, "lib/libpython3.13.dylib",
+                                               "libswmmvis_python_bridge.dylib");
+        QCOMPARE(layout.root, contents + "/Resources/swmmvis_python");
+        QCOMPARE(layout.libpython,
+                 contents + "/Resources/swmmvis_python/python/lib/libpython3.13.dylib");
+        QCOMPARE(layout.bridge,
+                 contents + "/Resources/swmmvis_python/libswmmvis_python_bridge.dylib");
+        // A runtime beside the plugin comes first.
+        QVERIFY(QDir().mkpath(contents + "/MacOS/plugins/gui/swmmvis_python"));
+        layout = RuntimeLayout::forPlugin(plugin, "lib/libpython3.13.dylib",
+                                          "libswmmvis_python_bridge.dylib");
+        QCOMPARE(layout.root, contents + "/MacOS/plugins/gui/swmmvis_python");
+        // Outside a bundle, with no runtime at all, the missing files are named beside the plugin.
+        layout =
+            RuntimeLayout::forPlugin(base + "/plain/libswmmvis_python.so",
+                                     "lib/libpython3.13.dylib", "libswmmvis_python_bridge.dylib");
+        QCOMPARE(layout.root, base + "/plain/swmmvis_python");
     }
     void currentLibraryIsThisExecutable()
     {
