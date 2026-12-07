@@ -7,7 +7,8 @@
 # than the SDK manifest. PySide6 and shiboken6 are installed into the base but not copied to
 # wheels/, so no environment can install the full wheel; their own Qt and every module but
 # QtCore, QtGui and QtWidgets are removed, and on macOS the build fails if what is kept links
-# another Qt framework. On macOS and Linux the openswmm wheel is first copied without the build
+# another Qt framework. debugpy loses pydevd's attach-by-pid helpers and compiled modules, so its
+# install is pure Python. On macOS and Linux the openswmm wheel is first copied without the build
 # machine's library paths (strip_wheel_rpaths.py, in WORK_DIR; on Linux with PATCHELF); the base
 # and wheels/ get that copy. On Linux the runtime's own ELF files lose theirs first. Last,
 # write_notices.py writes licenses/ beside python/: the license texts of the runtime and of every
@@ -34,6 +35,7 @@ _fetch("${RUNTIME_URL}" "${RUNTIME_SHA256}" _archive)
 _fetch("${LICENSES_URL}" "${LICENSES_SHA256}" _full_archive)
 _fetch("${NUMPY_URL}" "${NUMPY_SHA256}" _numpy)
 _fetch("${RUFF_URL}" "${RUFF_SHA256}" _ruff)
+_fetch("${DEBUGPY_URL}" "${DEBUGPY_SHA256}" _debugpy)
 _fetch("${PYSIDE6_URL}" "${PYSIDE6_SHA256}" _pyside6)
 _fetch("${SHIBOKEN6_URL}" "${SHIBOKEN6_SHA256}" _shiboken6)
 # LANGUAGE_SERVER_WHEELS: URL|SHA-256|URL|SHA-256|...
@@ -81,7 +83,7 @@ if(APPLE OR PATCHELF)
 endif()
 execute_process(COMMAND "${_python}" -I -m pip install --no-index --no-cache-dir
         --disable-pip-version-check --no-warn-script-location "${_numpy}" "${_ruff}"
-        ${_language_server} "${_openswmm}" "${_pyside6}" "${_shiboken6}"
+        "${_debugpy}" ${_language_server} "${_openswmm}" "${_pyside6}" "${_shiboken6}"
     RESULT_VARIABLE _pip OUTPUT_FILE "${LOG_DIR}/runtime-pip.log"
     ERROR_FILE "${LOG_DIR}/runtime-pip.log")
 if(NOT _pip EQUAL 0)
@@ -126,8 +128,18 @@ if(APPLE)
         endforeach()
     endforeach()
 endif()
+# debugpy: the pure wheel also carries pydevd's attach-by-pid injection helpers, prebuilt for three
+# platforms (19 MB), and two cp39 Windows modules. The debuggee connects and is never attached by
+# pid, and on 3.12+ pydevd runs on sys.monitoring and loads no helper library, so they go; what
+# stays is pure Python.
+set(_debugpy_site "${RUNTIME_DIR}/python/${SITE_RELATIVE}/debugpy")
+file(REMOVE_RECURSE "${_debugpy_site}/_vendored/pydevd/pydevd_attach_to_process")
+file(GLOB_RECURSE _stale "${_debugpy_site}/*.pyd")
+if(_stale)
+    file(REMOVE ${_stale})
+endif()
 file(REMOVE_RECURSE "${RUNTIME_DIR}/wheels")
-file(COPY "${_numpy}" "${_ruff}" ${_language_server} "${_openswmm}"
+file(COPY "${_numpy}" "${_ruff}" "${_debugpy}" ${_language_server} "${_openswmm}"
     DESTINATION "${RUNTIME_DIR}/wheels")
 # Read the tag the wheel was compiled against without loading any engine library.
 execute_process(COMMAND "${_python}" -I -c
@@ -154,6 +166,6 @@ if(NOT _notices EQUAL 0)
         "${LOG_DIR}/write-notices.log")
 endif()
 file(WRITE "${STAMP}" "${RUNTIME_URL}\n${LICENSES_URL}\n${NUMPY_URL}\n${RUFF_URL}\n"
-    "${LANGUAGE_SERVER_WHEELS}\n${OPENSWMM_WHEEL}\n${PYSIDE6_URL}\n${SHIBOKEN6_URL}\n"
+    "${DEBUGPY_URL}\n${LANGUAGE_SERVER_WHEELS}\n${OPENSWMM_WHEEL}\n${PYSIDE6_URL}\n${SHIBOKEN6_URL}\n"
     "${_wheel_tag}\n")
 message(STATUS "Base runtime staged in ${RUNTIME_DIR}/python (engine ABI ${_wheel_tag})")

@@ -125,6 +125,27 @@ class EnvironmentToolTest(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("constraint", refused.stdout + refused.stderr)
 
+    def test_debugpy_is_protected_and_importable(self):
+        self.assertIn("debugpy==", CONSTRAINTS.read_text(encoding="utf-8"))
+        self.assertTrue(list((CONSTRAINTS.parent / "wheels").glob("debugpy-*.whl")))
+        env = self.create()
+        probe = self.run_logged([python_of(env), "-I", "-B", "-c",
+                                 "import debugpy; print(debugpy.__file__)"])
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertTrue(Path(probe.stdout.strip()).is_relative_to(SITE))
+        # Pure Python only: the pure wheel's attach-by-pid injection helpers (three platforms'
+        # binaries) and its stale cp39 Windows modules are removed at staging. The debuggee
+        # connects and is never attached by pid, and pydevd runs on sys.monitoring.
+        package = SITE / "debugpy"
+        self.assertFalse((package / "_vendored" / "pydevd" / "pydevd_attach_to_process").exists())
+        native = {".so", ".dylib", ".dll", ".exe", ".pyd", ".pdb"}
+        self.assertEqual([p for p in package.rglob("*") if p.suffix in native], [])
+        make_wheel(self.wheels, "debugpy", "0.0.1")
+        refused = self.tool("pip", env, "--offline", "--", "install", "--find-links", self.wheels,
+                            "debugpy==0.0.1")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("constraint", refused.stdout + refused.stderr)
+
     def test_replacing_openswmm_is_refused_by_pip(self):
         env = self.create()
         make_wheel(self.wheels, "openswmm", "9.9.9")

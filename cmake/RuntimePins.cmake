@@ -5,7 +5,8 @@
 # build's full archive, the NumPy, ruff, PySide6 and shiboken6 wheels (URL and SHA-256), and where
 # the unpacked archive puts libpython, the library the bridge links, the headers, the interpreter
 # and site-packages. Only the license texts of CPython and of the libraries linked into it are
-# read from the full archive; the install_only archive leaves them out.
+# read from the full archive; the install_only archive leaves them out. The debugpy wheel is pure
+# Python, so it is one pin for every platform.
 # BaseRuntime.cmake sets SWMMVIS_<key> from this build's platform;
 # tests/check_runtime_pins.cmake checks that every table is complete.
 # @author Caleb Buahin <caleb.buahin@gmail.com>
@@ -15,6 +16,14 @@
 set(SWMMVIS_BASE_PYTHON_VERSION "3.13")
 # PySide6 runs on SWMMVis's own Qt, whose version it must equal (owner, 2026-12-06).
 set(SWMMVIS_PYSIDE6_VERSION "6.9.3")
+# debugpy (MIT), the editor's debugger: the pure-Python wheel on every platform. Its platform
+# wheels need macOS 15 and glibc 2.34, above the runtime's floors, and pydevd runs on
+# sys.monitoring on 3.12+, so the C speedups are not needed (D0 spike, 2026-12-07).
+set(SWMMVIS_DEBUGPY_VERSION "1.8.22")
+set(SWMMVIS_DEBUGPY_WHEEL_URL
+    "https://files.pythonhosted.org/packages/56/3d/c7dc9f35bc9e22cdb53679f844bee40fd5cff871862f60595869a433400d/debugpy-1.8.22-py2.py3-none-any.whl")
+set(SWMMVIS_DEBUGPY_WHEEL_SHA256
+    "a9e9d3550e15ca479c59333e90845029190531f0cacfedab3b815a57bd913947")
 set(SWMMVIS_RUNTIME_PLATFORMS macos_arm64 macos_x86_64 linux_x86_64 windows_x64)
 set(SWMMVIS_RUNTIME_PIN_KEYS
     PYTHON_RUNTIME_URL PYTHON_RUNTIME_SHA256 PYTHON_LICENSES_URL PYTHON_LICENSES_SHA256

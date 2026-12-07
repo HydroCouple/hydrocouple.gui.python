@@ -4,8 +4,9 @@
 # -P tests/check_runtime_notices.cmake. RUNTIME_DIR/licenses must hold the plugin's LICENSE and
 # NOTICE, the LGPL-3.0 text PySide6 and shiboken6 are used under, and THIRD_PARTY_NOTICES.txt.
 # There, every installed package but the plugin's own swmmvis has an entry "== <Name> <Version>",
-# CPython has one, and every entry names at least one file ("File: <path>") that exists. Every
-# pinned runtime links OpenSSL into CPython (_ssl, _hashlib), so its text must be named too.
+# CPython and debugpy have one, and every entry names at least one file ("File: <path>") that
+# exists. Every pinned runtime links OpenSSL into CPython (_ssl, _hashlib), so its text must be
+# named too.
 # @author Caleb Buahin <caleb.buahin@gmail.com>
 # @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -51,6 +52,12 @@ set(_cpython ${_entries})
 list(FILTER _cpython INCLUDE REGEX "^CPython ")
 if(EXISTS "${_licenses}/THIRD_PARTY_NOTICES.txt" AND NOT _cpython)
     list(APPEND _errors "THIRD_PARTY_NOTICES.txt has no CPython entry")
+endif()
+# The debugger's package is in every runtime, so it must be in the notices.
+set(_debugpy ${_entries})
+list(FILTER _debugpy INCLUDE REGEX "^debugpy ")
+if(EXISTS "${_licenses}/THIRD_PARTY_NOTICES.txt" AND NOT _debugpy)
+    list(APPEND _errors "THIRD_PARTY_NOTICES.txt has no debugpy entry")
 endif()
 foreach(_text python/LICENSE.cpython.txt python/LICENSE.openssl-3.txt)
     if(EXISTS "${_licenses}/THIRD_PARTY_NOTICES.txt" AND NOT _text IN_LIST _named)

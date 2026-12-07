@@ -4,7 +4,8 @@
 # @details Script mode: cmake -DSOURCE_DIR=<repository> -P tests/check_runtime_pins.cmake. Each
 # table in cmake/RuntimePins.cmake must have every key, https URLs, SHA-256 sums, and files that
 # name its platform and the pinned Python and PySide6 versions; the license texts must come from
-# the full archive of the runtime's own build. The trim rule
+# the full archive of the runtime's own build; the debugpy pin must be the pure-Python wheel of
+# the pinned version. The trim rule
 # (cmake/PySide6Keep.cmake) is applied to the PySide6 folder of each wheel, as listed in
 # tests/data/pyside6-6.9.3; only the package core, the QtCore, QtGui and QtWidgets bindings, the
 # library they link and, on Windows, the C++ runtime may stay, never the wheel's own Qt.
@@ -78,6 +79,18 @@ foreach(_platform IN LISTS _platforms)
         endif()
     endforeach()
 endforeach()
+
+# debugpy, the editor's debugger: one pure-Python wheel, the same on every platform.
+if(NOT SWMMVIS_DEBUGPY_WHEEL_URL MATCHES
+        "^https://.*/debugpy-${SWMMVIS_DEBUGPY_VERSION}-(py2\\.py3|py3)-none-any\\.whl$")
+    list(APPEND _errors "the debugpy wheel is not the pure-Python ${SWMMVIS_DEBUGPY_VERSION} "
+        "wheel: ${SWMMVIS_DEBUGPY_WHEEL_URL}")
+endif()
+string(LENGTH "${SWMMVIS_DEBUGPY_WHEEL_SHA256}" _length)
+if(NOT SWMMVIS_DEBUGPY_WHEEL_SHA256 MATCHES "^[0-9a-f]+$" OR NOT _length EQUAL 64)
+    list(APPEND _errors "the debugpy wheel's SHA-256 is not 64 hex digits: "
+        "${SWMMVIS_DEBUGPY_WHEEL_SHA256}")
+endif()
 
 # The trim rule on each wheel's PySide6 folder.
 set(_core QtCore.pyi QtGui.pyi QtWidgets.pyi __init__.py _config.py _git_pyside_version.py
