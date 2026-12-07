@@ -10,6 +10,9 @@
 # @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+# Script mode sets no policies: without this, CMake before 4.0 reads IN_LIST as a plain word.
+cmake_minimum_required(VERSION 3.21)
+
 set(_licenses "${RUNTIME_DIR}/licenses")
 set(_errors)
 foreach(_file LICENSE NOTICE LICENSES/LGPL-3.0-only.txt THIRD_PARTY_NOTICES.txt)
