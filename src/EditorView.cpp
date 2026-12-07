@@ -9,6 +9,7 @@
 #include "EditorView.hpp"
 #include "AutomationIcons.hpp"
 #include "CodeEdit.hpp"
+#include "DebugSession.hpp"
 #include "EditorController.hpp"
 #include "RunController.hpp"
 #include "ScriptDocument.hpp"
@@ -57,6 +58,9 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
                                 Qt::SHIFT | Qt::Key_F5);
     auto *isolated = command("run-isolated", tr("Run Isolated"),
                              tr("Run the file in its own process on a model snapshot"));
+    auto *debug = command("debug-isolated", tr("Debug"),
+                          tr("Run the file in its own process on a model snapshot and pause at "
+                             "its breakpoints"));
     auto *selection =
         command("run-selection", tr("Run Selection"),
                 tr("Run the selected lines, or the cursor's line, in the Python Console"),
@@ -65,6 +69,14 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
                          tr("Run the # %% cell around the cursor in the Python Console"),
                          Qt::CTRL | Qt::Key_Return);
     auto *stop = command("stop", tr("Stop"), tr("Stop the running script"));
+    auto *resume =
+        command("debug-continue", tr("Continue"), tr("Run on to the next breakpoint"), Qt::Key_F9);
+    auto *stepOver =
+        command("debug-step-over", tr("Step Over"), tr("Run the current line"), Qt::Key_F8);
+    auto *stepInto = command("debug-step-into", tr("Step Into"),
+                             tr("Enter the call on the current line"), Qt::Key_F7);
+    auto *stepOut = command("debug-step-out", tr("Step Out"),
+                            tr("Run to the end of the current function"), Qt::SHIFT | Qt::Key_F8);
     auto *comment = command("comment", tr("Comment"), tr("Comment or uncomment the selected lines"),
                             Qt::CTRL | Qt::Key_Slash);
     auto *findCommand = command("find", tr("Find"), tr("Find and replace"), QKeySequence::Find);
@@ -86,7 +98,10 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
                 tr("Sort and group the imports with ruff"), Qt::ALT | Qt::SHIFT | Qt::Key_O);
     auto *asTool = command("save-as-tool", tr("Save Script as Tool"),
                            tr("Make a tool in the workspace's tools folder that runs this script"));
-    for (auto *action : {save, run, interactive, isolated, selection, cell, stop})
+    for (auto *action : {save, run, interactive, isolated, debug, selection, cell, stop})
+        bar->addAction(action);
+    auto *separator = bar->addSeparator();
+    for (auto *action : {resume, stepOver, stepInto, stepOut})
         bar->addAction(action);
     mEdit->setCommands(actions());
     mEdit->completer()->popup()->setObjectName(prefix + ".editor.completions");
@@ -160,6 +175,31 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
             if (mController)
                 mController->run(this, mode);
         });
+    connect(debug, &QAction::triggered, this, [this]() {
+        if (mController)
+            mController->run(this, "isolated", true);
+    });
+    const auto session = [this]() { return mController ? mController->debugger() : nullptr; };
+    connect(resume, &QAction::triggered, this, [session]() {
+        if (auto *debugger = session())
+            debugger->continueRun();
+    });
+    connect(stepOver, &QAction::triggered, this, [session]() {
+        if (auto *debugger = session())
+            debugger->stepOver();
+    });
+    connect(stepInto, &QAction::triggered, this, [session]() {
+        if (auto *debugger = session())
+            debugger->stepInto();
+    });
+    connect(stepOut, &QAction::triggered, this, [session]() {
+        if (auto *debugger = session())
+            debugger->stepOut();
+    });
+    connect(mEdit, &CodeEdit::breakpointToggled, this, [this](int line) {
+        if (mController)
+            mController->toggleBreakpoint(this, line);
+    });
     connect(asTool, &QAction::triggered, this, [this]() {
         if (mController && mDocument)
             mController->saveScriptAsTool(mDocument->path());
@@ -224,15 +264,31 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
             mEdit->goTo(line);
     });
     auto *runs = controller->runs();
+    auto *debugger = controller->debugger();
     connect(stop, &QAction::triggered, runs, &RunController::stop);
-    const auto update = [runs, run, interactive, isolated, selection, cell, stop]() {
+    const auto update = [runs, debugger, run, interactive, isolated, debug, selection, cell, stop,
+                         separator, resume, stepOver, stepInto, stepOut]() {
         const bool idle = runs->state() == "idle";
         for (auto *action : {run, interactive, isolated, selection, cell})
             action->setEnabled(idle);
+        const auto state = debugger ? debugger->state() : QStringLiteral("idle");
+        debug->setEnabled(idle && state == "idle");
         stop->setEnabled(runs->state() == "running" && runs->mode() != "interactive");
+        // The step commands show while a session is active and work while it is paused.
+        for (auto *action : {separator, resume, stepOver, stepInto, stepOut}) {
+            action->setVisible(state != "idle");
+            action->setEnabled(state == "paused");
+        }
     };
     connect(runs, &RunController::changed, this, update);
+    if (debugger)
+        connect(debugger, &DebugSession::changed, this, update);
     update();
+}
+
+void EditorView::showBreakpoints(const QList<int> &lines, const QList<int> &unverified)
+{
+    mEdit->setBreakpoints(lines, unverified);
 }
 
 EditorView::~EditorView()

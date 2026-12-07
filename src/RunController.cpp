@@ -8,6 +8,7 @@
  */
 #include "RunController.hpp"
 #include "ConsoleModel.hpp"
+#include "DebugSession.hpp"
 #include "EnvironmentModel.hpp"
 #include "HostApi.hpp"
 #include "PythonSession.hpp"
@@ -123,6 +124,8 @@ struct RunController::Run {
     quint64 generation = 0;
     bool warned = false;                         ///< The tool posted a warning (GUI thread).
     bool coupling = false; ///< A coupling run: its driver runs with a ToolContext.
+    bool debug = false;    ///< An isolated run under the debugger.
+    int debugPort = 0;     ///< The port the debugged child connects to.
     QJsonObject record;                          ///< GUI thread only.
     IJob *job = nullptr;                         ///< Host-owned; job and isolated runs.
     std::atomic<bool> stopRequested{false};      ///< Set by stop().
@@ -201,7 +204,7 @@ QString RunController::tool() const
 }
 
 QString RunController::start(const QString &script, const QString &mode,
-                             const QStringList &arguments)
+                             const QStringList &arguments, bool debug)
 {
     const QFileInfo file(script);
     if (mRun) {
@@ -211,6 +214,17 @@ QString RunController::start(const QString &script, const QString &mode,
     }
     if (mode != "interactive" && mode != "job" && mode != "isolated") {
         mSession->writeLine("error", tr("Unknown run mode %1.").arg(mode));
+        return {};
+    }
+    if (debug && mode != "isolated") {
+        mSession->writeLine(
+            "error",
+            tr("Only isolated runs can be debugged; %1 did not start.").arg(file.fileName()));
+        return {};
+    }
+    if (debug && (!mDebug || mDebug->state() != "idle")) {
+        mSession->writeLine(
+            "error", tr("A debug session is active; %1 did not start.").arg(file.fileName()));
         return {};
     }
     if (!file.isFile()) {
@@ -236,6 +250,7 @@ QString RunController::start(const QString &script, const QString &mode,
     run->script = file.absoluteFilePath();
     run->mode = mode;
     run->arguments = arguments;
+    run->debug = debug;
     run->python = python.isEmpty() ? mSession->pythonExecutable() : python;
     run->folder = makeFolder(run->script);
     if (run->folder.isEmpty() || !QDir(run->folder).mkpath("outputs")) {
@@ -946,10 +961,20 @@ void RunController::startIsolated()
     auto *console = mConsole;
     auto *output = mHost->console();
     const auto python = run->python;
+    if (run->debug) {
+        run->debugPort = mDebug->start();
+        if (!run->debugPort) {
+            finish("failed", {{"error", tr("the debugger did not start")}});
+            return;
+        }
+        run->record["debug"] = QJsonObject{{"transport", "adapter"}, {"port", run->debugPort}};
+        writeRecord();
+    }
+    const int debugPort = run->debugPort;
     run->job = submit(
         run->toolId.isEmpty() ? tr("Python (isolated): %1").arg(QFileInfo(run->script).fileName())
                               : tr("Python tool (isolated): %1").arg(run->toolId),
-        [this, run, console, output, python](IJobContext &context) {
+        [this, run, console, output, python, debugPort](IJobContext &context) {
             run->context = &context;
             const auto channel = QFileInfo(run->folder).fileName();
             QFile log(run->folder + "/stdout.log");
@@ -999,7 +1024,14 @@ void RunController::startIsolated()
             process.setProgram(python);
             // -u: unbuffered, so what it printed survives a crash and progress arrives at once.
             // -B: never write bytecode into the runtime.
-            process.setArguments({"-I", "-B", "-u", "-m", "swmmvis._isolated", run->folder});
+            QStringList arguments{"-I", "-B", "-u"};
+            if (debugPort)
+                // debugpy connects to the adapter (retrying while it starts) and waits for the
+                // client before the script runs; the frozen-modules switch quiets its warning.
+                arguments << "-Xfrozen_modules=off" << "-m" << "debugpy" << "--connect"
+                          << QStringLiteral("127.0.0.1:%1").arg(debugPort) << "--wait-for-client";
+            arguments << "-m" << "swmmvis._isolated" << run->folder;
+            process.setArguments(arguments);
             process.setWorkingDirectory(run->folder + "/outputs");
             process.setProcessChannelMode(QProcess::MergedChannels);
             process.start();
@@ -1072,6 +1104,8 @@ void RunController::finish(const QString &status, const QJsonObject &exit)
     auto run = mRun;
     if (!run)
         return;
+    if (run->debug && mDebug)
+        mDebug->end();         // the child is gone or going; the adapter is released
     publishPending(run.get()); // an isolated child's last results, before the run settles
     if (run->coupling && status == "succeeded")
         attachOutputs(*run);

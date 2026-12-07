@@ -13,7 +13,8 @@
  * scripts run only once the user trusts it. "Open Script" and the Workspace dock open Python files
  * in editor tabs, which save with the project and format and check with ruff on save; an editor
  * runs its file, a `# %%` cell or a selection, and completes, explains and renames names through
- * a language server for its workspace. Python tools in a trusted workspace's `tools/` folder appear
+ * a language server for its workspace. "Debug" runs a file isolated under debugpy, pausing at the
+ * breakpoints set in the editor's margin. Python tools in a trusted workspace's `tools/` folder appear
  * in the Analysis Toolbox, read from their syntax tree by a child process of the bundled Python;
  * a tool's panel runs it as a job, or isolated, and History shows its results. Installed packages
  * that advertise `swmmvis.tools` entry points add tools too, and are listed as this plugin's
@@ -27,8 +28,10 @@
  * @license GPL-3.0-or-later
  */
 #include "AutomationIcons.hpp"
+#include "BreakpointModel.hpp"
 #include "ConsoleModel.hpp"
 #include "ConsolePanel.hpp"
+#include "DebugSession.hpp"
 #include "EditorController.hpp"
 #include "EditorView.hpp"
 #include "EnvironmentController.hpp"
@@ -204,16 +207,23 @@ public:
         auto *runs = new RunController(host, mSession, api, console, host->lifetime());
         runs->setObjectName("ext." + info().id + ".runs");
         runs->setWorkspaces(workspaces);
+        // The debugger: breakpoints are the user's (plugin settings); one session at a time.
+        auto *breakpoints = new BreakpointModel(host->settings(), host->lifetime());
+        breakpoints->setObjectName("ext." + info().id + ".breakpoints");
+        auto *debug = new DebugSession(host, console, breakpoints, environments->basePython(),
+                                       host->lifetime());
+        debug->setObjectName("ext." + info().id + ".debug");
+        runs->setDebugSession(debug);
         const auto runCommand = [host, runs](const QString &text, const QString &tip,
-                                             const QString &mode) {
+                                             const QString &mode, bool debug = false) {
             auto *action = new QAction(text, host->lifetime());
             action->setToolTip(tip);
-            connect(action, &QAction::triggered, runs, [host, runs, mode]() {
+            connect(action, &QAction::triggered, runs, [host, runs, mode, debug]() {
                 const auto path =
                     QFileDialog::getOpenFileName(host->ui()->mainWindow(), tr("Run Python Script"),
                                                  {}, tr("Python files (*.py)"));
                 if (!path.isEmpty())
-                    runs->start(path, mode);
+                    runs->start(path, mode, {}, debug);
             });
             return action;
         };
@@ -229,12 +239,17 @@ public:
         auto *isolated =
             runCommand(tr("Run Isolated"),
                        tr("Run a Python file in its own process on a model snapshot"), "isolated");
+        auto *debugIsolated = runCommand(
+            tr("Debug"),
+            tr("Run a Python file in its own process on a model snapshot and pause at breakpoints"),
+            "isolated", true);
         auto *documents = new DocumentRegistry(host->lifetime());
         documents->setObjectName("ext." + info().id + ".documents");
         auto *language = new LanguageClient(workspaces, environments, console, host->lifetime());
         language->setObjectName("ext." + info().id + ".language");
         auto *editor = new EditorController(host, documents, runs, workspaces, mSession, console,
                                             language, "ext." + info().id, host->lifetime());
+        editor->setDebugger(breakpoints, debug);
         mParticipants->setServices(workspaces, mSession);
         tools->setPanelFactory([tools, runs, editor, host, participants = mParticipants.data(),
                                 prefix = "ext." + info().id](const QString &id) -> QWidget * {
@@ -290,12 +305,15 @@ public:
         stop->setToolTip(tr("Stop the running script"));
         stop->setEnabled(false);
         connect(stop, &QAction::triggered, runs, &RunController::stop);
-        connect(runs, &RunController::changed, stop, [runs, stop, job, interactive, isolated]() {
+        const auto enableRuns = [runs, debug, stop, job, interactive, isolated, debugIsolated]() {
             const bool idle = runs->state() == "idle";
             stop->setEnabled(runs->state() == "running" && runs->mode() != "interactive");
             for (auto *action : {job, interactive, isolated})
                 action->setEnabled(idle);
-        });
+            debugIsolated->setEnabled(idle && debug->state() == "idle");
+        };
+        connect(runs, &RunController::changed, stop, enableRuns);
+        connect(debug, &DebugSession::changed, stop, enableRuns);
         // Panels: show and raise a dock. The SDK shows only the plugin's own docks, so the
         // Analysis Toolbox is found by the host's object name; the button is off without it.
         const auto panel = [host](const QString &text, const QString &tip, AutomationIcon icon,
@@ -342,6 +360,7 @@ public:
             !host->ui()->registerAction("run-script", job) ||
             !host->ui()->registerAction("run-interactive", interactive) ||
             !host->ui()->registerAction("run-isolated", isolated) ||
+            !host->ui()->registerAction("debug-isolated", debugIsolated) ||
             !host->ui()->registerAction("stop", stop) || !host->ui()->registerRibbonTab(tab)) {
             if (error)
                 *error = tr("The Automation commands could not be registered.");

@@ -22,7 +22,7 @@ if(TARGET OpenSWMMVis::Sdk)
 else()
     find_package(OpenSWMMVisSdk 1.13 CONFIG REQUIRED)
 endif()
-find_package(Qt6 REQUIRED COMPONENTS Widgets Svg)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Svg Network)
 include(cmake/BaseRuntime.cmake)
 
 # The bridge is the only target that links CPython. It sits in the runtime folder and finds
@@ -62,6 +62,8 @@ openswmmvis_add_extension(swmmvis_python
             src/ScriptDocument.cpp src/ScriptDocument.hpp src/CodeEdit.cpp src/CodeEdit.hpp
             src/EditorView.cpp src/EditorView.hpp src/EditorController.cpp src/EditorController.hpp
             src/LanguageClient.cpp src/LanguageClient.hpp
+            src/BreakpointModel.cpp src/BreakpointModel.hpp src/DebugAdapter.cpp
+            src/DebugAdapter.hpp src/DebugSession.cpp src/DebugSession.hpp
             src/ToolCatalog.cpp src/ToolCatalog.hpp
             src/ToolPanel.cpp src/ToolPanel.hpp
             src/PythonStatusItem.cpp src/PythonStatusItem.hpp src/PythonStatusText.cpp
@@ -76,7 +78,7 @@ target_compile_definitions(swmmvis_python PRIVATE
     SWMMVIS_LIBPYTHON_RELATIVE="${SWMMVIS_PYTHON_LIBRARY_RELATIVE}"
     SWMMVIS_SITE_RELATIVE="${SWMMVIS_PYTHON_SITE_RELATIVE}"
     SWMMVIS_BASE_PYTHON_VERSION="${SWMMVIS_BASE_PYTHON_VERSION}")
-target_link_libraries(swmmvis_python PRIVATE Qt6::Svg ${CMAKE_DL_LIBS})
+target_link_libraries(swmmvis_python PRIVATE Qt6::Svg Qt6::Network ${CMAKE_DL_LIBS})
 set_target_properties(swmmvis_python PROPERTIES AUTORCC ON
     LIBRARY_OUTPUT_DIRECTORY "${SWMMVIS_PYTHON_PLUGIN_DIR}"
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
@@ -134,6 +136,11 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         SOURCES src/ToolCatalog.cpp src/WorkspaceModel.cpp src/EnvironmentModel.cpp ${_fakes}
         LIBRARIES OpenSWMMVis::Sdk Qt6::Widgets)
     swmmvis_unit_test(python_status SOURCES src/PythonStatusText.cpp)
+    swmmvis_unit_test(breakpoints SOURCES src/BreakpointModel.cpp src/CodeEdit.cpp
+        tests/unit/fakes/FakeSettings.hpp LIBRARIES OpenSWMMVis::Sdk Qt6::Widgets)
+    swmmvis_unit_test(debug_adapter
+        SOURCES src/DebugAdapter.cpp src/DebugSession.cpp src/BreakpointModel.cpp
+        src/ConsoleModel.cpp ${_fakes} LIBRARIES OpenSWMMVis::Sdk Qt6::Widgets Qt6::Network)
 
     add_test(NAME automation_includes COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_includes.cmake")
@@ -172,6 +179,7 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
     set(_evidence_2t "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2t")
     set(_evidence_2k "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2k")
     set(_evidence_2d "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/2d")
+    set(_evidence_debug "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/debugger")
     set(_evidence_w1 "${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/ui-alignment/w1")
     add_test(NAME automation_environments COMMAND
         "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_EXECUTABLE_RELATIVE}" -I -B
@@ -253,6 +261,20 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPTS=${PROJECT_SOURCE_DIR}/tests/scripts"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_modes_in_app PROPERTIES TIMEOUT 270)
+        # Debugger D2: an isolated run pauses at a breakpoint, steps, continues to a complete
+        # record; Stop while paused ends the child.
+        add_test(NAME automation_debug_isolated_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${_evidence_debug}/isolated-in-app"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=debug-isolated -DTIMEOUT=300
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPT=${PROJECT_SOURCE_DIR}/tests/scripts/debug_probe.py"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_debug_isolated_in_app PROPERTIES TIMEOUT 360)
         add_test(NAME automation_console_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
             "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"

@@ -310,7 +310,7 @@ public:
             scenario == "workspace-files" || scenario == "extensions" ||
             scenario == "extensions-reopen" || scenario == "extensions-reopen2" ||
             scenario == "ui-capture" || scenario == "imports" || scenario == "ui-layout" ||
-            scenario == "debug-spike") {
+            scenario == "debug-spike" || scenario == "debug-isolated") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -505,6 +505,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveModes);
             else if (mReport["scenario"] == "debug-spike")
                 QTimer::singleShot(500, this, &AutomationDriver::driveDebugSpike);
+            else if (mReport["scenario"] == "debug-isolated")
+                QTimer::singleShot(500, this, &AutomationDriver::driveDebugIsolated);
             else if (mReport["scenario"] == "console")
                 QTimer::singleShot(500, this, &AutomationDriver::driveConsole);
             else if (mReport["scenario"] == "environments")
@@ -737,6 +739,17 @@ private:
             QMetaObject::invokeMethod(runs, "start", Qt::DirectConnection,
                                       Q_RETURN_ARG(QString, folder), Q_ARG(QString, script),
                                       Q_ARG(QString, mode));
+        return folder;
+    }
+    /** @brief Start an isolated run under the debugger. @return Its run folder. */
+    QString startDebugRun(QObject *runs, const QString &script)
+    {
+        QString folder;
+        if (runs)
+            QMetaObject::invokeMethod(runs, "start", Qt::DirectConnection,
+                                      Q_RETURN_ARG(QString, folder), Q_ARG(QString, script),
+                                      Q_ARG(QString, QString("isolated")),
+                                      Q_ARG(QStringList, QStringList()), Q_ARG(bool, true));
         return folder;
     }
     static bool idle(QObject *runs) { return runs && runs->property("state") == "idle"; }
@@ -1048,6 +1061,96 @@ private:
         c["tickedWhilePaused"] = ticks > 20;
         mReport["run"] = c;
         checks["jobDebuggedAndGuiFree"] = allTrue(c);
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
+    }
+    /** @brief Debugger D2: an isolated run under the debugger pauses at a breakpoint, the editor
+     * opens the file at that line, Step Over moves one line, Continue finishes the run with a
+     * complete record; a second run is stopped while paused. */
+    void driveDebugIsolated()
+    {
+        trustProjectScripts();
+        QJsonObject checks;
+        auto *runs = pluginObject("runs");
+        auto *debug = pluginObject("debug");
+        auto *breakpoints = pluginObject("breakpoints");
+        checks["debuggerFound"] = runs && debug && breakpoints;
+        if (!checks["debuggerFound"].toBool()) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto scripts = QDir(
+            QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir().filePath("scripts"));
+        QDir().mkpath(scripts.path());
+        const auto script = scripts.filePath("debug_probe.py");
+        QFile::copy(qEnvironmentVariable("AUTOMATION_TEST_SCRIPT"), script);
+        const int line = 9; // `items = {...}` in compute()
+        bool set = false;
+        QMetaObject::invokeMethod(breakpoints, "toggle", Qt::DirectConnection,
+                                  Q_RETURN_ARG(bool, set), Q_ARG(QString, script),
+                                  Q_ARG(int, line));
+        checks["breakpointSet"] = set;
+        const auto pausedAt = [debug, script](int at) {
+            return debug->property("state") == "paused" &&
+                   debug->property("pausedPath").toString() == script &&
+                   debug->property("pausedLine").toInt() == at;
+        };
+        const auto debuggerIdle = [debug] { return debug->property("state") == "idle"; };
+        const auto editorOf = [script]() -> QWidget * {
+            for (auto *widget : QApplication::allWidgets())
+                if (widget->objectName() == "ext." + pluginId + ".editor.text" &&
+                    widget->property("path").toString() == script)
+                    return widget;
+            return nullptr;
+        };
+        const auto merge = [](QJsonObject &into, const QJsonObject &from) {
+            for (auto it = from.begin(); it != from.end(); ++it)
+                into[it.key()] = it.value();
+        };
+        // 1. Pause at the breakpoint, step over, continue to the end.
+        {
+            const auto folder = startDebugRun(runs, script);
+            QJsonObject c{{"started", !folder.isEmpty()}};
+            c["pausedAtBreakpoint"] = waitFor([&] { return pausedAt(line); }, 90000);
+            c["pausedState"] = QJsonObject{{"state", debug->property("state").toString()},
+                                           {"path", debug->property("pausedPath").toString()},
+                                           {"line", debug->property("pausedLine").toInt()}};
+            auto *text = editorOf();
+            c["editorOpenedAtPausedLine"] = text && text->property("pausedLine").toInt() == line;
+            QMetaObject::invokeMethod(debug, "stepOver", Qt::DirectConnection);
+            c["steppedOver"] = waitFor([&] { return pausedAt(line + 1); }, 30000);
+            c["editorFollowsTheStep"] =
+                text &&
+                waitFor([&] { return text->property("pausedLine").toInt() == line + 1; }, 5000);
+            QMetaObject::invokeMethod(debug, "continueRun", Qt::DirectConnection);
+            c["finished"] = waitFor([runs] { return idle(runs); }, 60000);
+            merge(c, record(folder, "isolated", "succeeded", script));
+            c["debugRecorded"] = c["run"].toObject()["debug"].toObject()["port"].toInt() > 0;
+            c["printed"] =
+                readText(folder + "/stdout.log").contains("result 17 items ['a', 'b', 'names']");
+            c["debuggerIdle"] = waitFor(debuggerIdle, 10000);
+            c["pausedMarkCleared"] = !text || text->property("pausedLine").toInt() == 0;
+            mReport["debugRun"] = c;
+            checks["pausesStepsAndFinishes"] = allTrue(c);
+        }
+        // 2. Stop while paused ends the child within 2 s (the SIGTERM path, then kill).
+        {
+            const auto folder = startDebugRun(runs, script);
+            QJsonObject c{{"started", !folder.isEmpty()}};
+            c["pausedAtBreakpoint"] = waitFor([&] { return pausedAt(line); }, 90000);
+            QElapsedTimer timer;
+            timer.start();
+            QMetaObject::invokeMethod(runs, "stop", Qt::DirectConnection);
+            c["ended"] = waitFor([runs] { return idle(runs); }, 10000);
+            const auto elapsed = timer.elapsed();
+            c["stopToEndMilliseconds"] = double(elapsed);
+            c["withinTwoSeconds"] = elapsed <= 2500;
+            merge(c, record(folder, "isolated", "stopped", script));
+            c["debuggerIdle"] = waitFor(debuggerIdle, 10000);
+            mReport["stopWhilePaused"] = c;
+            checks["stopWhilePausedEndsTheChild"] = allTrue(c);
+        }
         mReport["checks"] = checks;
         finish(allTrue(checks));
     }

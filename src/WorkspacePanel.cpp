@@ -269,6 +269,15 @@ WorkspacePanel::WorkspacePanel(ExtensionHost *host, WorkspaceModel *workspaces,
         fileRow->addWidget(button);
         mFileRuns << button;
     }
+    auto *debug = new QPushButton(text("Debug"));
+    debug->setObjectName(name + ".files.debug");
+    debug->setToolTip(text("Run the selected Python file isolated and pause at its breakpoints"));
+    connect(debug, &QPushButton::clicked, this, [this]() {
+        if (const auto path = selected(); path.endsWith(".py"))
+            mRuns->start(path, "isolated", {}, true);
+    });
+    fileRow->addWidget(debug);
+    mFileRuns << debug;
     fileRow->addStretch(1);
     layout->addLayout(fileRow);
 
@@ -376,6 +385,8 @@ WorkspacePanel::WorkspacePanel(ExtensionHost *host, WorkspaceModel *workspaces,
                                [this, path]() { mRuns->start(path, "interactive"); });
                 menu.addAction(text("Run Isolated"), this,
                                [this, path]() { mRuns->start(path, "isolated"); });
+                menu.addAction(text("Debug"), this,
+                               [this, path]() { mRuns->start(path, "isolated", {}, true); });
             }
             menu.addSeparator();
         }

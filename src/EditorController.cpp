@@ -7,8 +7,10 @@
  * @license GPL-3.0-or-later
  */
 #include "EditorController.hpp"
+#include "BreakpointModel.hpp"
 #include "CodeEdit.hpp"
 #include "ConsoleModel.hpp"
+#include "DebugSession.hpp"
 #include "EditorView.hpp"
 #include "EnvironmentModel.hpp"
 #include "LanguageClient.hpp"
@@ -391,6 +393,7 @@ EditorView *EditorController::createView()
     if (auto *document = mPending.isEmpty() ? nullptr : mDocuments->find(mPending)) {
         view->setScriptDocument(document);
         view->editor()->setReadOnly(isProtected(document->path()));
+        showBreakpoints(view);
     }
     mViews << view;
     return view;
@@ -409,8 +412,59 @@ void EditorController::restore(EditorView *view, const QJsonObject &state)
     }
     view->setScriptDocument(document);
     view->editor()->setReadOnly(isProtected(document->path()));
+    showBreakpoints(view);
     view->restoreCursor(state["line"].toInt(1), state["column"].toInt(1),
                         state["firstVisibleLine"].toInt(1));
+}
+
+void EditorController::setDebugger(BreakpointModel *breakpoints, DebugSession *debug)
+{
+    mBreakpoints = breakpoints;
+    mDebug = debug;
+    const auto refresh = [this](const QString &path) {
+        const auto key = BreakpointModel::keyOf(path);
+        for (const auto &view : mViews)
+            if (view && view->scriptDocument() &&
+                BreakpointModel::keyOf(view->scriptDocument()->path()) == key)
+                showBreakpoints(view);
+    };
+    connect(breakpoints, &BreakpointModel::changed, this, refresh);
+    connect(breakpoints, &BreakpointModel::verificationChanged, this, refresh);
+    connect(debug, &DebugSession::changed, this, &EditorController::showPaused);
+    for (const auto &view : mViews)
+        if (view)
+            showBreakpoints(view);
+}
+
+void EditorController::toggleBreakpoint(EditorView *view, int line)
+{
+    if (mBreakpoints && view->scriptDocument())
+        mBreakpoints->toggle(view->scriptDocument()->path(), line);
+}
+
+void EditorController::showBreakpoints(EditorView *view)
+{
+    auto *document = view->scriptDocument();
+    if (mBreakpoints && document)
+        view->showBreakpoints(mBreakpoints->lines(document->path()),
+                              mBreakpoints->unverifiedLines(document->path()));
+}
+
+void EditorController::showPaused()
+{
+    const bool paused = mDebug->state() == "paused" && !mDebug->pausedPath().isEmpty();
+    const auto path = mDebug->pausedPath();
+    const int line = mDebug->pausedLine();
+    if (paused)
+        open(path, line); // its tab, at the line; Output says why when it cannot be read
+    const auto key = paused ? BreakpointModel::keyOf(path) : QString();
+    for (const auto &view : mViews)
+        if (view)
+            view->editor()->setPausedLine(
+                paused && view->scriptDocument() &&
+                        BreakpointModel::keyOf(view->scriptDocument()->path()) == key
+                    ? line
+                    : 0);
 }
 
 void EditorController::closed(EditorView *view)
@@ -430,7 +484,7 @@ bool EditorController::save(EditorView *view)
     return view->scriptDocument() && saveDocument(view->scriptDocument());
 }
 
-void EditorController::run(EditorView *view, const QString &mode)
+void EditorController::run(EditorView *view, const QString &mode, bool debug)
 {
     auto *document = view->scriptDocument();
     if (!document || (document->isDirty() && !saveDocument(document)))
@@ -443,7 +497,7 @@ void EditorController::run(EditorView *view, const QString &mode)
         if (choice == Choice::Isolated)
             chosen = "isolated";
     }
-    mRuns->start(document->path(), chosen);
+    mRuns->start(document->path(), chosen, {}, debug && chosen == "isolated");
 }
 
 void EditorController::runCode(EditorView *view, bool selection)

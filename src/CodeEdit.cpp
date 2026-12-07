@@ -17,7 +17,10 @@
 #include <QStringListModel>
 #include <QHelpEvent>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPen>
+#include <QPolygonF>
 #include <QRegularExpression>
 #include <QSet>
 #include <QSyntaxHighlighter>
@@ -35,7 +38,7 @@ QColor mix(const QColor &a, const QColor &b, double t)
                             float(a.blueF() * (1 - t) + b.blueF() * t));
 }
 
-/** @brief The left margin: line numbers and problem marks. */
+/** @brief The left margin: breakpoints, the paused line, line numbers and problem marks. */
 class Margin final : public QWidget
 {
 public:
@@ -44,6 +47,15 @@ public:
 
 protected:
     void paintEvent(QPaintEvent *event) override { mEdit->paintLineNumbers(event); }
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() != Qt::LeftButton) {
+            QWidget::mousePressEvent(event);
+            return;
+        }
+        if (const int line = mEdit->lineAt(int(event->position().y())))
+            emit mEdit->breakpointToggled(line);
+    }
 
 private:
     CodeEdit *mEdit;
@@ -248,6 +260,9 @@ EditorColors EditorColors::from(OpenSWMM::Sdk::ExtensionHost *host)
     colors.warning = QColor::fromHsl(40, 220, dark ? 150 : 100);
     colors.mark = colors.warning;
     colors.bracket = mix(base, highlight, 0.35);
+    colors.breakpoint = QColor::fromHsl(0, 200, dark ? 150 : 120);
+    colors.pausedMark = QColor::fromHsl(45, 230, dark ? 150 : 95);
+    colors.paused = mix(base, colors.pausedMark, dark ? 0.35 : 0.25);
     return colors;
 }
 
@@ -326,13 +341,15 @@ int CodeEdit::lineNumberWidth() const
     int digits = 1;
     for (int count = std::max(1, blockCount()); count >= 10; count /= 10)
         ++digits;
-    return 14 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * std::max(digits, 3);
+    // 16 px for the markers, 4 px after the numbers.
+    return 20 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * std::max(digits, 3);
 }
 
 void CodeEdit::paintLineNumbers(QPaintEvent *event)
 {
     QPainter painter(mMargin);
     painter.fillRect(event->rect(), palette().color(QPalette::Base));
+    painter.setRenderHint(QPainter::Antialiasing);
     QSet<int> marked;
     for (const auto &value : mDiagnostics)
         marked.insert(value.toMap()["line"].toInt());
@@ -344,10 +361,27 @@ void CodeEdit::paintLineNumbers(QPaintEvent *event)
         const int bottom = top + qRound(blockBoundingRect(block).height());
         if (block.isVisible() && bottom >= event->rect().top()) {
             const int number = block.blockNumber() + 1;
+            const qreal middle = top + height / 2.0;
+            if (mBreakpoints.contains(number)) {
+                if (mUnverified.contains(number)) {
+                    painter.setPen(QPen(mColors.breakpoint, 1.5));
+                    painter.setBrush(Qt::NoBrush);
+                } else {
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(mColors.breakpoint);
+                }
+                painter.drawEllipse(QRectF(3.5, middle - 4.5, 9, 9));
+            }
             if (marked.contains(number)) {
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(mColors.mark);
-                painter.drawEllipse(QRectF(3, top + height / 2.0 - 3, 6, 6));
+                painter.drawEllipse(QRectF(5, middle - 3, 6, 6));
+            }
+            if (number == mPausedLine) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(mColors.pausedMark);
+                painter.drawPolygon(
+                    QPolygonF{{2.0, middle - 5.5}, {13.0, middle}, {2.0, middle + 5.5}});
             }
             painter.setPen(mColors.lineNumber);
             painter.drawText(0, top, mMargin->width() - 4, height, Qt::AlignRight,
@@ -356,6 +390,54 @@ void CodeEdit::paintLineNumbers(QPaintEvent *event)
         block = block.next();
         top = bottom;
     }
+}
+
+int CodeEdit::lineAt(int y) const
+{
+    auto block = firstVisibleBlock();
+    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+    while (block.isValid() && top <= y) {
+        const int bottom = top + qRound(blockBoundingRect(block).height());
+        if (block.isVisible() && y < bottom)
+            return block.blockNumber() + 1;
+        block = block.next();
+        top = bottom;
+    }
+    return 0;
+}
+
+void CodeEdit::setBreakpoints(const QList<int> &lines, const QList<int> &unverified)
+{
+    mBreakpoints = QSet<int>(lines.begin(), lines.end());
+    mUnverified = QSet<int>(unverified.begin(), unverified.end());
+    mMargin->update();
+}
+
+QVariantList CodeEdit::breakpointList() const
+{
+    auto lines = mBreakpoints.values();
+    std::sort(lines.begin(), lines.end());
+    QVariantList result;
+    for (const int line : lines)
+        result << line;
+    return result;
+}
+
+QVariantList CodeEdit::unverifiedList() const
+{
+    auto lines = mUnverified.values();
+    std::sort(lines.begin(), lines.end());
+    QVariantList result;
+    for (const int line : lines)
+        result << line;
+    return result;
+}
+
+void CodeEdit::setPausedLine(int line)
+{
+    mPausedLine = std::max(line, 0);
+    updateSelections();
+    mMargin->update();
 }
 
 bool CodeEdit::event(QEvent *event)
@@ -529,6 +611,15 @@ void CodeEdit::updateSelections()
     line.cursor = textCursor();
     line.cursor.clearSelection();
     selections << line;
+    // The paused line, over the current line's color when they coincide.
+    if (const auto block = document()->findBlockByNumber(mPausedLine - 1);
+        mPausedLine > 0 && block.isValid()) {
+        QTextEdit::ExtraSelection paused;
+        paused.format.setBackground(mColors.paused);
+        paused.format.setProperty(QTextFormat::FullWidthSelection, true);
+        paused.cursor = QTextCursor(block);
+        selections << paused;
+    }
 
     // The bracket at or before the cursor and its match, ignoring strings and comments.
     const auto text = document()->toPlainText();

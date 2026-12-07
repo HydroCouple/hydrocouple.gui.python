@@ -30,6 +30,11 @@
  * registers both as soon as they are written. New Coupling Run copies a coupling template that
  * SWMMVis ships into the workspace's `coupling/` folder, adds its configuration and opens it.
  *
+ * Debug runs the tab's file isolated under the debugger (RunController, DebugSession). A click in
+ * an editor's margin sets or clears that line's breakpoint (BreakpointModel), and every tab of the
+ * file shows the file's breakpoints. While the session is paused, the file paused in is opened at
+ * that line and the line is marked in its tabs.
+ *
  * Double-clicking a located line in Output opens its file at that line. Colors follow the host's
  * theme.
  *
@@ -62,7 +67,9 @@ class IModelInstance;
 
 namespace SwmmvisAutomation
 {
+class BreakpointModel;
 class ConsoleModel;
+class DebugSession;
 class DocumentRegistry;
 class EditorView;
 class LanguageClient;
@@ -115,6 +122,10 @@ public:
      * @return False when no request could be sent (Output or the status bar says why). */
     Q_INVOKABLE bool rename(const QString &path, int line, int column, const QString &name);
     RunController *runs() const { return mRuns; }
+    /** @brief Give the editor its breakpoints and debug session. Both are borrowed and outlive
+     * the controller. */
+    void setDebugger(BreakpointModel *breakpoints, DebugSession *debug);
+    DebugSession *debugger() const { return mDebug; }
 
     /** @brief Guard window's close against unsaved files; null removes the guard. */
     void installCloseGuard(QWidget *window);
@@ -126,8 +137,11 @@ public:
     void closed(EditorView *view);
     /** @brief Save the tab's file. */
     bool save(EditorView *view);
-    /** @brief Run the tab's file. @param[in] mode `job`, `interactive` or `isolated`. */
-    void run(EditorView *view, const QString &mode);
+    /** @brief Run the tab's file. @param[in] mode `job`, `interactive` or `isolated`.
+     * @param[in] debug Pause at breakpoints (isolated runs). */
+    void run(EditorView *view, const QString &mode, bool debug = false);
+    /** @brief Set the breakpoint at a one-based line of the tab's file, or clear it. */
+    void toggleBreakpoint(EditorView *view, int line);
     /** @brief Run the cell around the cursor, or the selection (the cursor's line if none). */
     void runCode(EditorView *view, bool selection);
     /** @brief Show completions at the cursor. */
@@ -164,10 +178,14 @@ private:
     Choice confirmEnvironment(const QString &path, bool offerIsolated);
     EditorView *viewOf(const ScriptDocument *document) const;
     OpenSWMM::Sdk::IModelInstance *instanceFor(const QString &path) const;
+    void showBreakpoints(EditorView *view);
+    void showPaused();
 
     OpenSWMM::Sdk::ExtensionHost *mHost = nullptr;
     DocumentRegistry *mDocuments = nullptr;
     RunController *mRuns = nullptr;
+    BreakpointModel *mBreakpoints = nullptr;
+    DebugSession *mDebug = nullptr;
     WorkspaceModel *mWorkspaces = nullptr;
     PythonSession *mSession = nullptr;
     ConsoleModel *mConsole = nullptr;
