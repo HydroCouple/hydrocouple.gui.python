@@ -8,42 +8,29 @@
 # openswmm wheel, which links the engine image the application loads and ships none. From
 # package 2d, PySide6 (QtCore, QtGui, QtWidgets) and shiboken6 from the official 6.9.3 wheels,
 # with their own Qt removed: they run on the application's Qt, whose version they must equal.
-# Every download is checked against its SHA-256. Only macOS arm64 is pinned so far.
+# Every download is checked against its SHA-256. RuntimePins.cmake pins them for macOS arm64 and
+# x86_64, Linux x86_64 and Windows x64.
 # @author Caleb Buahin <caleb.buahin@gmail.com>
 # @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+# This build's platform, and its pins and layout from RuntimePins.cmake as SWMMVIS_<key>.
+include("${CMAKE_CURRENT_LIST_DIR}/RuntimePins.cmake")
 if(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
-    set(SWMMVIS_PYTHON_RUNTIME_URL
-        "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-aarch64-apple-darwin-install_only.tar.gz")
-    set(SWMMVIS_PYTHON_RUNTIME_SHA256
-        "2b0c3a141c5af9ea19383ecfc42fd52158e9ef74cfdaf5a18050534436bf27b1")
-    set(SWMMVIS_NUMPY_WHEEL_URL
-        "https://files.pythonhosted.org/packages/03/bd/a1a721ab8da5632c811caf56b7735646a440eddbbf6e57817ae1a900c9c9/numpy-2.5.5-cp313-cp313-macosx_14_0_arm64.whl")
-    set(SWMMVIS_NUMPY_WHEEL_SHA256
-        "e0cf407a83118faf0463ade48a4533982f1737c7c58aac29e08855f7d9ad2977")
-    set(SWMMVIS_RUFF_WHEEL_URL
-        "https://files.pythonhosted.org/packages/ba/d4/c31391b36c729cd9fafa65b7a52a58850b99afb2b65da6be4263a53302f2/ruff-0.17.6-py3-none-macosx_11_0_arm64.whl")
-    set(SWMMVIS_RUFF_WHEEL_SHA256
-        "9fbddc08577592e283c265d865e0182de6e33db185494db7b06290d989d888e5")
-    # PySide6 for Python-authored widgets (package 2d). LGPL-3.0-only; universal2 wheels.
-    set(SWMMVIS_PYSIDE6_VERSION "6.9.3")
-    set(SWMMVIS_PYSIDE6_WHEEL_URL
-        "https://files.pythonhosted.org/packages/80/a9/51549844900837c70e5c89cbd840956c2533732ef4f05c2b656e35ca8182/pyside6_essentials-6.9.3-cp39-abi3-macosx_12_0_universal2.whl")
-    set(SWMMVIS_PYSIDE6_WHEEL_SHA256
-        "ad3664ff0ced9f92ed7872e512c86328894d29f262e6c3400400232a36dda357")
-    set(SWMMVIS_SHIBOKEN6_WHEEL_URL
-        "https://files.pythonhosted.org/packages/6b/ed/eac552326349629f8c3a89b57a754a860d9665aea78c172777395905d36b/shiboken6-6.9.3-cp39-abi3-macosx_12_0_universal2.whl")
-    set(SWMMVIS_SHIBOKEN6_WHEEL_SHA256
-        "e9b240828790b8e21a50e66449a5aa8b99f9b8a538c80c1a325fa04f8364985e")
-    set(SWMMVIS_PYTHON_LIBRARY_RELATIVE "lib/libpython3.13.dylib")
-    set(SWMMVIS_PYTHON_INCLUDE_RELATIVE "include/python3.13")
-    set(SWMMVIS_PYTHON_EXECUTABLE_RELATIVE "bin/python3")
-    set(SWMMVIS_PYTHON_SITE_RELATIVE "lib/python3.13/site-packages")
+    set(_swmmvis_platform macos_arm64)
+elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    set(_swmmvis_platform macos_x86_64)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    set(_swmmvis_platform linux_x86_64)
+elseif(WIN32 AND CMAKE_SYSTEM_PROCESSOR STREQUAL "AMD64")
+    set(_swmmvis_platform windows_x64)
 else()
     message(FATAL_ERROR "No base Python runtime is pinned for ${CMAKE_SYSTEM_NAME} "
-        "${CMAKE_SYSTEM_PROCESSOR} yet; only macOS arm64 is.")
+        "${CMAKE_SYSTEM_PROCESSOR}; cmake/RuntimePins.cmake lists the platforms that are.")
 endif()
+foreach(_key IN LISTS SWMMVIS_RUNTIME_PIN_KEYS)
+    set(SWMMVIS_${_key} "${SWMMVIS_PIN_${_swmmvis_platform}_${_key}}")
+endforeach()
 
 # jedi-language-server 0.47.0 and the wheels pip resolves for it: URL, SHA-256 pairs. Pure Python,
 # so the same on every platform.
@@ -95,9 +82,13 @@ set(SWMMVIS_PYTHON_PLUGIN_DIR "${CMAKE_BINARY_DIR}/plugins/gui")
 set(SWMMVIS_PYTHON_RUNTIME_DIR "${SWMMVIS_PYTHON_PLUGIN_DIR}/swmmvis_python")
 set(SWMMVIS_PYTHON_HOME "${SWMMVIS_PYTHON_RUNTIME_DIR}/python")
 set(SWMMVIS_PYTHON_LIBRARY "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_LIBRARY_RELATIVE}")
+set(SWMMVIS_PYTHON_LINK_LIBRARY "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_LINK_LIBRARY_RELATIVE}")
 set(SWMMVIS_PYTHON_INCLUDE_DIR "${SWMMVIS_PYTHON_HOME}/${SWMMVIS_PYTHON_INCLUDE_RELATIVE}")
 set(_swmmvis_python_stamp "${CMAKE_BINARY_DIR}/swmmvis_python_runtime.stamp")
-add_custom_command(OUTPUT "${_swmmvis_python_stamp}" "${SWMMVIS_PYTHON_LIBRARY}"
+set(_swmmvis_python_outputs "${_swmmvis_python_stamp}" "${SWMMVIS_PYTHON_LIBRARY}"
+    "${SWMMVIS_PYTHON_LINK_LIBRARY}")
+list(REMOVE_DUPLICATES _swmmvis_python_outputs)
+add_custom_command(OUTPUT ${_swmmvis_python_outputs}
     COMMAND "${CMAKE_COMMAND}"
         "-DRUNTIME_URL=${SWMMVIS_PYTHON_RUNTIME_URL}"
         "-DRUNTIME_SHA256=${SWMMVIS_PYTHON_RUNTIME_SHA256}"
@@ -121,6 +112,8 @@ add_custom_command(OUTPUT "${_swmmvis_python_stamp}" "${SWMMVIS_PYTHON_LIBRARY}"
         -P "${PROJECT_SOURCE_DIR}/cmake/StageRuntime.cmake"
     DEPENDS "${PROJECT_SOURCE_DIR}/cmake/StageRuntime.cmake" "${SWMMVIS_OPENSWMM_WHEEL}"
             "${PROJECT_SOURCE_DIR}/cmake/BaseRuntime.cmake"
+            "${PROJECT_SOURCE_DIR}/cmake/RuntimePins.cmake"
+            "${PROJECT_SOURCE_DIR}/cmake/PySide6Keep.cmake"
     COMMENT "Staging the base Python runtime beside the plugin"
     VERBATIM)
 

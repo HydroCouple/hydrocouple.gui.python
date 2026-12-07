@@ -55,7 +55,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      # The ruff the base runtime bundles (cmake/BaseRuntime.cmake), so CI and the editor agree.
+      # The ruff the base runtime bundles (cmake/RuntimePins.cmake), so CI and the editor agree.
       - run: python -m pip install ruff==0.17.6
       - run: ruff check --no-cache --output-format github .
 

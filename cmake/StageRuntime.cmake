@@ -56,21 +56,23 @@ if(NOT _pip EQUAL 0)
     message(FATAL_ERROR "Installing the protected wheels failed; see ${LOG_DIR}/runtime-pip.log")
 endif()
 # PySide6: keep the package core and the QtCore, QtGui and QtWidgets bindings; the rest, and the
-# wheel's own Qt, go. SWMMVis's Qt is the one these run on.
+# wheel's own Qt, go (PySide6Keep.cmake). SWMMVis's Qt is the one these run on.
+include("${CMAKE_CURRENT_LIST_DIR}/PySide6Keep.cmake")
 set(_pyside "${RUNTIME_DIR}/python/${SITE_RELATIVE}/PySide6")
-set(_keep __init__.py _config.py _git_pyside_version.py py.typed support __pycache__
-    QtCore.abi3.so QtCore.pyi QtGui.abi3.so QtGui.pyi QtWidgets.abi3.so QtWidgets.pyi)
 file(GLOB _entries RELATIVE "${_pyside}" "${_pyside}/*")
 foreach(_entry IN LISTS _entries)
-    if(NOT _entry IN_LIST _keep AND NOT _entry MATCHES "^libpyside6\\.abi3\\..*\\.dylib$")
+    if(NOT _entry MATCHES "${SWMMVIS_PYSIDE6_KEEP}")
         file(REMOVE_RECURSE "${_pyside}/${_entry}")
     endif()
 endforeach()
-if(EXISTS "${_pyside}/Qt")
-    message(FATAL_ERROR "PySide6's own Qt is still in ${_pyside}")
+file(GLOB _own_qt "${_pyside}/Qt" "${_pyside}/Qt6*")
+if(_own_qt)
+    message(FATAL_ERROR "PySide6's own Qt is still in ${_pyside}: ${_own_qt}")
 endif()
-# The wheels' command launchers (pyside6-designer, pyside6-uic, ...) start the removed tools.
-file(GLOB _launchers "${RUNTIME_DIR}/python/bin/pyside6-*" "${RUNTIME_DIR}/python/bin/shiboken6*")
+# The wheels' command launchers (pyside6-designer, pyside6-uic, ...; Scripts/ on Windows) start
+# the removed tools.
+file(GLOB _launchers "${RUNTIME_DIR}/python/bin/pyside6-*" "${RUNTIME_DIR}/python/bin/shiboken6*"
+    "${RUNTIME_DIR}/python/Scripts/pyside6-*" "${RUNTIME_DIR}/python/Scripts/shiboken6*")
 if(_launchers)
     file(REMOVE ${_launchers})
 endif()

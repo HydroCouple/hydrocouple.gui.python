@@ -173,7 +173,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/downloads
-          key: base-runtime-${{ hashFiles('cmake/BaseRuntime.cmake') }}
+          key: base-runtime-${{ hashFiles('cmake/BaseRuntime.cmake', 'cmake/RuntimePins.cmake') }}
 
       - name: Configure
         run: |

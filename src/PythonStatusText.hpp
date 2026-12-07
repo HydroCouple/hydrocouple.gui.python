@@ -35,7 +35,7 @@ PythonStatusText pythonStatusText(const QString &state, const QString &sessionEn
                                   const QString &reason, const QString &projectEnvironment,
                                   const QString &defaultEnvironment, const QString &restartReason);
 
-/** @brief The base runtime's version, such as 3.13, read from its pinned site-packages path
- * (`lib/python3.13/site-packages`). Environments are made from the base, so share it. */
+/** @brief The base runtime's version, such as 3.13, as cmake/RuntimePins.cmake pins it on every
+ * platform. Environments are made from the base, so share it. */
 QString basePythonVersion();
 }

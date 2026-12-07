@@ -24,11 +24,16 @@ class TestPythonStatus : public QObject
     }
 
 private slots:
-    void versionIsTheBasesSiteVersion()
+    /** @brief The pinned base's version, on every platform: Windows's site-packages
+     * (`Lib/site-packages`) names none. */
+    void versionIsThePinnedBaseVersion()
     {
         QVERIFY2(QRegularExpression(R"(^3\.\d+$)").match(basePythonVersion()).hasMatch(),
                  qPrintable(basePythonVersion()));
-        QVERIFY(QStringLiteral(SWMMVIS_SITE_RELATIVE).contains("python" + basePythonVersion()));
+        QCOMPARE(basePythonVersion(), QStringLiteral(SWMMVIS_BASE_PYTHON_VERSION));
+        const auto site = QStringLiteral(SWMMVIS_SITE_RELATIVE);
+        if (site.contains("python"))
+            QVERIFY(site.contains("python" + basePythonVersion()));
     }
 
     /** @brief Before Python starts: where it will start, the project's environment first. */

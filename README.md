@@ -475,12 +475,16 @@ configuration in `swmmvis-workspace.json`:
 
 ## Base runtime
 
-`cmake/BaseRuntime.cmake` pins every download by URL and SHA-256:
+`cmake/RuntimePins.cmake` pins every download by URL and SHA-256 for macOS arm64 and x86_64,
+Linux x86_64 and Windows x64, with where each platform's runtime keeps `libpython`, its headers,
+the interpreter and `site-packages`; `cmake/BaseRuntime.cmake` takes the build's platform:
 
 - CPython 3.13.18 from python-build-standalone release 20261201, `install_only` (relocatable,
   with a shared `libpython` for embedding);
-- NumPy 2.5.5, the `macosx_14_0_arm64` wheel (uses Apple's Accelerate; bundles no BLAS);
-- ruff 0.17.6 (MIT), the `macosx_11_0_arm64` wheel: the editor's formatter and linter, a static binary;
+- NumPy 2.5.5: on macOS the `macosx_14_0` wheels, which use Apple's Accelerate and bundle no
+  BLAS; on Linux (`manylinux_2_27_x86_64`) and Windows (`win_amd64`) the wheels that bundle
+  OpenBLAS (`scipy-openblas64`);
+- ruff 0.17.6 (MIT), the platform's wheel: the editor's formatter and linter, a static binary;
 - jedi-language-server 0.47.0 (MIT) and the 11 pure-Python wheels pip resolves for it: the
   editor's completion. jedi 0.20.1, parso 0.8.7, lsprotocol 2025.0.0, cattrs 26.2.1, attrs 26.1.0
   and zipp 4.1.2 are MIT; pygls 2.1.1, importlib_metadata 10.2.0 and lazy-importer 0.1.0 are
@@ -491,7 +495,8 @@ configuration in `swmmvis-workspace.json`:
   in openswmm.engine).
 
 The build installs the wheels offline into the runtime and fails if the `openswmm` wheel names a
-different engine ABI than the SDK. Only macOS arm64 is pinned so far.
+different engine ABI than the SDK. `automation_runtime_pins` checks that every platform's table
+is complete. Only macOS arm64 is built and tested so far.
 
 ## Build
 
@@ -515,7 +520,7 @@ Each test has one ctest label, its tier:
   host in `tests/unit/fakes/` (`automation_preflight` and `automation_unit_*`). Seconds;
   `ctest -L unit`.
 - `offline`: Python on the base runtime and checks of the sources, without the application:
-  `automation_includes`, `automation_environments`, `automation_toolscan`,
+  `automation_includes`, `automation_runtime_pins`, `automation_environments`, `automation_toolscan`,
   `automation_coupling_templates`, `automation_qtguard`, `automation_imports`, and
   `automation_read_guard` when `-DSWMMVIS_ENGINE_IMAGE=<engine library>` names the engine image
   (with the application, it defaults to the application's own).
@@ -534,8 +539,9 @@ Without `SWMMVIS_APP`, ctest runs the `unit` and `offline` tiers, as CI does.
 | `automation_unit_console_model` | The REPL channel, channels per run with their titles and lines, the prompt; a worker's lines arrive on the GUI thread in order, and nothing changes before. |
 | `automation_unit_workspace_model` | Projects' workspaces, then the user's, then added folders, following projects opening and closing; bindings kept by the project (`.oswp`) or the settings, never the base; trust kept by the user only; run configurations (script, coupling, participant) and their tool ids; new, renamed and trashed files stay inside a workspace. |
 | `automation_unit_tool_catalog` | With a scanner answering as `swmmvis._toolscan`: a trusted workspace's tools register as `py.<workspace>.<tool>` with their command and toolset; an untrusted one is not read; reading again renames in place, registers again on new tags and drops a removed tool; errors reach Output once at their line; coupling and participant tools survive a reading; a host without a toolbox is told once. |
-| `automation_unit_python_status` | The status bar's Python item: the base's version, the environment Python will start in (the project's, else the default) or runs in, the restart reason while it runs, why it cannot start. |
+| `automation_unit_python_status` | The status bar's Python item: the base's version as pinned (Windows's `Lib/site-packages` names none), the environment Python will start in (the project's, else the default) or runs in, the restart reason while it runs, why it cannot start. |
 | `automation_includes` | Code includes only the SDK, Qt, CPython, engine public C headers, the standard library, loader headers and this repository's headers. |
+| `automation_runtime_pins` | Every platform's table in `cmake/RuntimePins.cmake` has every key, https URLs, SHA-256 sums, and a runtime and wheels built for that platform and the pinned Python and PySide6 versions; the PySide6 trim (`cmake/PySide6Keep.cmake`) keeps the same modules and the library they link from each platform's wheel (`tests/data/pyside6-6.9.3`), never the wheel's own Qt. |
 | `automation_first_use_in_app` | The real SWMMVis (`SWMMVIS_APP`) with this plugin and a test driver: no Python before first use; first use starts it, reads the marker, passes the preflight and prints the tag to Output; one engine image, counted the same way by the preflight and by the conformance test's rule; a second use does not restart Python; the run leaves the bundled runtime unchanged. |
 | `automation_read_guard` | The read guard on a real borrowed solver (`SWMMVIS_ENGINE_IMAGE`, or the application's engine image; `tests/data/weir_model.inp`): reads, catalog read methods and container reads pass; property sets, write, structural and file methods, uncatalogued and private members, and item assignment are refused; views go stale when the borrow ends. |
 | `automation_section4_in_app` | The real SWMMVis opens `tests/data/weir_model.inp`; the driver selects W1 and runs `tests/scripts/section4_example.py` as an interactive run. Checks the script's record (read, edit, snapshot run, run in Simulation Status, results, plot), the model's attributes and revisions after the edit, that the edit is one undo step and that undoing it restores the crest. |

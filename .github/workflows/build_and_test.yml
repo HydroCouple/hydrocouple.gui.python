@@ -4,7 +4,7 @@ name: Build and offline tests
 # openswmm wheel of the same engine. This workflow builds the three in that order, then the plugin,
 # then runs the tests that need no SWMMVis application: the unit tier first (ctest label `unit`),
 # then the rest (`offline`). release.yml calls it with `package` to pack the plugin for a release.
-# Only macOS arm64 is pinned so far (cmake/BaseRuntime.cmake).
+# Only macOS arm64 is built so far; cmake/RuntimePins.cmake pins the other platforms too.
 
 on:
   push:
@@ -169,12 +169,12 @@ jobs:
             .ci/wheelhouse
           ls .ci/wheelhouse
 
-      # The pinned CPython runtime and wheels (cmake/BaseRuntime.cmake), each checked by SHA-256.
+      # The pinned CPython runtime and wheels (cmake/RuntimePins.cmake), each checked by SHA-256.
       - name: Cache the base runtime downloads
         uses: actions/cache@v4
         with:
           path: build/downloads
-          key: base-runtime-${{ hashFiles('cmake/BaseRuntime.cmake') }}
+          key: base-runtime-${{ hashFiles('cmake/BaseRuntime.cmake', 'cmake/RuntimePins.cmake') }}
 
       - name: Configure
         run: |

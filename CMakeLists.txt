@@ -15,15 +15,19 @@ include(cmake/BaseRuntime.cmake)
 add_library(swmmvis_python_bridge SHARED src/bridge/swmmvis_bridge.cpp src/bridge/swmmvis_bridge.h)
 target_compile_features(swmmvis_python_bridge PRIVATE cxx_std_20)
 target_include_directories(swmmvis_python_bridge PRIVATE "${SWMMVIS_PYTHON_INCLUDE_DIR}")
-target_link_libraries(swmmvis_python_bridge PRIVATE "${SWMMVIS_PYTHON_LIBRARY}")
+target_link_libraries(swmmvis_python_bridge PRIVATE "${SWMMVIS_PYTHON_LINK_LIBRARY}")
 set_target_properties(swmmvis_python_bridge PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${SWMMVIS_PYTHON_RUNTIME_DIR}"
     RUNTIME_OUTPUT_DIRECTORY "${SWMMVIS_PYTHON_RUNTIME_DIR}"
     C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+# Only the runtime beside the bridge, never the build machine's paths. On Windows the plugin has
+# loaded python313.dll by its full path before it loads the bridge.
 if(APPLE)
-    # Only the runtime beside the bridge, never the build machine's paths.
     set_target_properties(swmmvis_python_bridge PROPERTIES BUILD_WITH_INSTALL_RPATH YES
         INSTALL_RPATH "@loader_path/python/lib")
+elseif(UNIX)
+    set_target_properties(swmmvis_python_bridge PROPERTIES BUILD_WITH_INSTALL_RPATH YES
+        INSTALL_RPATH "$ORIGIN/python/lib")
 endif()
 add_dependencies(swmmvis_python_bridge swmmvis_python_runtime)
 
@@ -55,7 +59,8 @@ target_compile_definitions(swmmvis_python PRIVATE
     SWMMVIS_PYTHON_VERSION="${PROJECT_VERSION}"
     SWMMVIS_BRIDGE_FILE_NAME="$<TARGET_FILE_NAME:swmmvis_python_bridge>"
     SWMMVIS_LIBPYTHON_RELATIVE="${SWMMVIS_PYTHON_LIBRARY_RELATIVE}"
-    SWMMVIS_SITE_RELATIVE="${SWMMVIS_PYTHON_SITE_RELATIVE}")
+    SWMMVIS_SITE_RELATIVE="${SWMMVIS_PYTHON_SITE_RELATIVE}"
+    SWMMVIS_BASE_PYTHON_VERSION="${SWMMVIS_BASE_PYTHON_VERSION}")
 target_link_libraries(swmmvis_python PRIVATE Qt6::Svg ${CMAKE_DL_LIBS})
 set_target_properties(swmmvis_python PROPERTIES AUTORCC ON
     LIBRARY_OUTPUT_DIRECTORY "${SWMMVIS_PYTHON_PLUGIN_DIR}"
@@ -90,6 +95,7 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         target_link_libraries(test_${name} PRIVATE Qt6::Test ${_unit_LIBRARIES})
         target_compile_definitions(test_${name} PRIVATE
             SWMMVIS_SITE_RELATIVE="${SWMMVIS_PYTHON_SITE_RELATIVE}"
+            SWMMVIS_BASE_PYTHON_VERSION="${SWMMVIS_BASE_PYTHON_VERSION}"
             SWMMVIS_TEST_VERIFICATION_DIRECTORY="${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/unit/${name}")
         add_test(NAME automation_unit_${name} COMMAND test_${name})
         set_tests_properties(automation_unit_${name} PROPERTIES LABELS unit TIMEOUT 60
@@ -112,6 +118,8 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
 
     add_test(NAME automation_includes COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_includes.cmake")
+    add_test(NAME automation_runtime_pins COMMAND "${CMAKE_COMMAND}"
+        "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_runtime_pins.cmake")
 
     # The real application with this plugin and a test driver beside it.
     openswmmvis_add_extension(automation_test_driver

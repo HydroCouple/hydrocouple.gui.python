@@ -9,7 +9,6 @@
 #include "PythonStatusText.hpp"
 
 #include <QCoreApplication>
-#include <QRegularExpression>
 
 namespace SwmmvisAutomation
 {
@@ -49,9 +48,6 @@ PythonStatusText pythonStatusText(const QString &state, const QString &sessionEn
 
 QString basePythonVersion()
 {
-    static const auto version = QRegularExpression(QStringLiteral("python(\\d+\\.\\d+)"))
-                                    .match(QStringLiteral(SWMMVIS_SITE_RELATIVE))
-                                    .captured(1);
-    return version;
+    return QStringLiteral(SWMMVIS_BASE_PYTHON_VERSION);
 }
 }
