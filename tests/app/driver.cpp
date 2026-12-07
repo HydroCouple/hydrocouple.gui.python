@@ -392,6 +392,26 @@ private:
                                       session->property("starts").toInt() == 1;
         checks["preflightPassed"] = checks["startedOnFirstUse"].toBool() &&
                                     session->property("reason").toString().isEmpty();
+        // Never in the base: the first use makes the environment `default` and starts in it. The
+        // harness keeps new environments in the run folder (SWMMVIS_PYTHON_ENVIRONMENTS).
+        {
+            const auto run = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir();
+            auto *environments = pluginObject("environments");
+            QString made;
+            if (environments)
+                QMetaObject::invokeMethod(environments, "path", Qt::DirectConnection,
+                                          Q_RETURN_ARG(QString, made), Q_ARG(QString, "default"));
+            const auto expected = run.filePath("envs/default");
+            QJsonObject environment{
+                {"name", session ? session->property("environment").toString() : QString()},
+                {"folder", made},
+                {"expected", expected}};
+            mReport["environmentAtFirstUse"] = environment;
+            checks["startedInDefaultNotBase"] = environment["name"].toString() == "default";
+            checks["defaultMadeInRunFolder"] =
+                QFileInfo::exists(expected + "/pyvenv.cfg") && !made.isEmpty() &&
+                QFileInfo(made).canonicalFilePath() == QFileInfo(expected).canonicalFilePath();
+        }
         checks["pythonTagEqualsHostTag"] =
             !hostTag.isEmpty() && session &&
             session->property("pythonAbiTag").toString() == hostTag &&
@@ -1150,7 +1170,7 @@ private:
         };
         checks["statusItemBeforeEngineBeforeStart"] =
             status["beforeEngine"].toBool() &&
-            itemSays(status["beforeStart"], "base", "Python has not started");
+            itemSays(status["beforeStart"], "default", "Python has not started");
         const auto call = [](QObject *object, const char *method, const QString &a = {},
                              const QString &b = {}) {
             bool ok = false;
@@ -1458,7 +1478,8 @@ private:
         const auto baseRow = rows.isEmpty() ? QJsonArray{} : rows.first().toArray();
         layout["baseRow"] = baseRow.size() == 4 && baseRow[0].toString().startsWith("base") &&
                             baseRow[1].toString() == "Ready" &&
-                            baseRow[2].toString() == "Shipped with SWMMVis, read-only";
+                            baseRow[2].toString() ==
+                                "Shipped with SWMMVis, read-only; environments are made from it";
         layout["activeMarked"] = !active.isEmpty() && !rowText(active).isEmpty() &&
                                  rowText(active).first().toString() == active + " (active)";
         layout["onlyActiveMarked"] = [&rows] {
@@ -1474,7 +1495,7 @@ private:
             QJsonArray{"Create…", "Clone…", "Check", "Repair", "Remove…", "Packages"};
         layout["packagesApart"] = page["packagesApart"].toBool();
         layout["startLabel"] = page["startLabel"].toString() == "Start Python in";
-        layout["baseChoice"] = page["startChoices"].toArray().first().toString() == "base";
+        layout["defaultChoice"] = page["startChoices"].toArray().first().toString() == "default";
         layout["appliedNote"] = page["appliedNote"].toString() == "Applied by OK or Apply.";
         layout["restartNoteWhenStarted"] = page["restartNoteShown"].toBool() == !active.isEmpty();
         layout["editorGroup"] =
@@ -1766,26 +1787,28 @@ private:
         mReport["nestedScript"] = nested;
         checks["nestedScriptRecordsInItsWorkspace"] = allTrue(nested);
 
-        // An added folder bound to the base runs isolated in the base; the session stays in ws.
+        // The base cannot be bound. An added folder bound to `default` runs isolated there (made
+        // on that first use); the session stays in ws.
         const auto added = run.filePath("added");
         QDir().mkpath(added);
         QFile::copy(scripts.filePath("workspace_probe.py"), added + "/probe.py");
         QJsonObject isolated;
         isolated["added"] = invoke<bool>(workspaces, "addFolder", added);
         isolated["kindAdded"] = invoke<QString>(workspaces, "kind", added) == "added";
-        isolated["bound"] = invoke<bool>(workspaces, "setEnvironment", added, QString("base"));
+        isolated["baseRefused"] =
+            !invoke<bool>(workspaces, "setEnvironment", added, QString("base"));
+        isolated["bound"] = invoke<bool>(workspaces, "setEnvironment", added, QString("default"));
         QMetaObject::invokeMethod(workspaces, "trust", Qt::DirectConnection, added);
         const auto isolatedFolder = startRun(runs, added + "/probe.py", "isolated");
         isolated["finished"] =
             !isolatedFolder.isEmpty() && waitFor([runs] { return idle(runs); }, 120000);
         const auto isolatedResult = readJson(isolatedFolder + "/outputs/probe.json");
         isolated["probe"] = isolatedResult;
-        isolated["prefixIsBase"] =
-            !isolatedResult.isEmpty() &&
-            canonical(isolatedResult["prefix"].toString()) ==
-                canonical(invoke<QString>(environments, "path", QString("base")));
-        isolated["recordNamesBase"] =
-            readJson(isolatedFolder + "/run.json")["environment"].toObject()["name"] == "base";
+        isolated["prefixIsDefault"] =
+            !isolatedResult.isEmpty() && canonical(isolatedResult["prefix"].toString()) ==
+                                             canonical(run.filePath("envs/default"));
+        isolated["recordNamesDefault"] =
+            readJson(isolatedFolder + "/run.json")["environment"].toObject()["name"] == "default";
         isolated["sessionStillWs"] = session->property("environment").toString() == "ws";
         mReport["isolatedInAddedFolder"] = isolated;
         checks["isolatedRunUsesTheWorkspaceEnvironment"] = allTrue(isolated);
@@ -1839,7 +1862,7 @@ private:
         returned["binding"] = invoke<QString>(workspaces, "environment", folder) == "ws";
         returned["trust"] = invoke<bool>(workspaces, "isTrusted", folder);
         returned["addedFolder"] = invoke<QString>(workspaces, "kind", added) == "added" &&
-                                  invoke<QString>(workspaces, "environment", added) == "base";
+                                  invoke<QString>(workspaces, "environment", added) == "default";
         returned["pythonNotStartedAtOpen"] = session->property("state").toString() == "not-started";
         auto *banner = pluginWidget<QWidget>("workspace.trust");
         auto *choice = pluginWidget<QComboBox>("workspace.choice");

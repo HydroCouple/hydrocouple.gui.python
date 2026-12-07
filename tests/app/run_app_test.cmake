@@ -69,6 +69,7 @@ function(_launch prefix scenario open extensions)
         "QT_QPA_PLATFORM_PLUGIN_PATH=${QT_PLATFORM_PLUGINS}"
         "SWMMVIS_GUI_EXTENSION_PATH=${extensions}"
         "SWMMVIS_CAPTURE_MANIFEST=${_run}/settings-scope.json"
+        "SWMMVIS_PYTHON_ENVIRONMENTS=${_run}/envs"
         "SWMM_LOG_FILE=${_run}/${prefix}application.log"
         "AUTOMATION_TEST_REPORT=${_run}/${prefix}report.json"
         "AUTOMATION_TEST_SCENARIO=${scenario}"

@@ -19,7 +19,8 @@ tabs (see [Editor](#editor)), Python tools in the Analysis Toolbox
 [Environments](#environments)). Loading the plugin loads no Python. The first use of a command or of the console:
 
 1. loads the bundled `libpython` and the bridge library beside the plugin;
-2. starts the interpreter, isolated from the user's environment, in the default environment;
+2. starts the interpreter, isolated from the user's environment, in the default environment,
+   never in the base (see [Environments](#environments));
 3. reads `ENGINE_ABI_TAG` from `openswmm/_external_engine.py` without importing `openswmm`;
    only if it equals the engine ABI tag in the application's manifest does it import
    `openswmm.engine`;
@@ -132,11 +133,19 @@ clones and removes environments and runs pip in them (`list`, `pip`, `sync`, `ex
   base, or its Python does not start), with the reasons. The check runs the environment's Python
   with `-S` and reads dist-info and the openswmm marker as text: no package code runs.
 
+**Python never runs in the base.** The base is the read-only template environments are made from:
+running scripts, the console or tools in it could write into the shipped, signed runtime (a script
+that runs `pip` with `sys.executable`, for example). The base's interpreter runs only SWMMVis's own
+tooling (`_envtool`, the tool scan and the language server), always with `-I -B`, so it writes
+nothing; jedi analyzes in the environment. When nothing else is chosen, the first use makes the
+environment `default` from the base (a `venv` without pip, well under a second) and starts there.
+
 In SWMMVis, **Preferences ▸ Python** lists the base and the environments by name, status (green,
 amber or red), reason and folder; the one Python runs in is marked "(active)". It makes
 (**Create…**), clones, checks, repairs and removes environments (removing deletes the folder, after
 a question) and, under **Packages**, installs, upgrades, uninstalls or lists packages. New environments go to
-`<application data>/python/envs/<name>` unless another empty folder is chosen. Each operation is a
+`<application data>/python/envs/<name>` unless another empty folder is chosen; the environment
+variable `SWMMVIS_PYTHON_ENVIRONMENTS` moves that folder (the in-app tests use their run folder). Each operation is a
 job that runs `_envtool` in the base interpreter; its output goes to the environment's Python
 Console channel (`env:<name>`) and, when it ends, to
 `<environment>/.swmmvis/logs/<UTC time>-<operation>.log`.
@@ -147,15 +156,18 @@ keeps the proxy variables SWMMVis started with. Each operation's first line says
 the environment's own configuration: `PIP_CONFIG_FILE` is not passed on. Opening the page checks the
 environments not checked in this session.
 
-**Start Python in** on the same page (applied by OK or Apply) chooses the default environment;
+**Start Python in** on the same page (applied by OK or Apply) chooses the default environment:
+`default` (listed first, made on first use) or a registered one, never the base;
 once Python has started, a note says that a new choice takes effect after a restart.
 Python starts at first use in the environment the first open project's workspace names, else in
-the default: the embedded interpreter's executable is the environment's
+the default, else in `default`: the embedded interpreter's executable is the environment's
 `python`, so `sys.prefix`, `sys.path` (the environment's packages first, then the base's) and
 `sys.executable` are the environment's, and `multiprocessing` starts the environment's `python`.
 Isolated runs use the same `python`, except that a workspace's scripts use the workspace's
 environment; `run.json` records `environment` (name and folder). If the chosen environment's folder
-is not an environment made from this base, Python starts in the base and Output says why. Python starts once per session: choosing another default after it has started shows a
+is not an environment made from this base, Python starts in `default` and Output says why; if
+`default` cannot be made either, Python does not start (it is disabled with the reason). A
+workspace cannot be bound to the base. Python starts once per session: choosing another default after it has started shows a
 **Restart SWMMVis** message and an Output warning, and the change takes effect at the next start.
 The registry and the default are the plugin settings `environments` and `defaultEnvironment`.
 

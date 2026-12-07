@@ -2,16 +2,18 @@
  * @file EnvironmentModel.hpp
  * @brief The Python environments SWMMVis knows, their status, the default and the one in use.
  * @details One model for every view of environments (Preferences ▸ Python now, the Workspace dock
- * later). Row 0 is the base, SWMMVis's own Python, named `base`; the other rows are the
- * environments in the plugin setting `environments` (name to folder). The plugin setting
- * `defaultEnvironment` names the environment Python starts in; absent means the base. Python
- * starts once per session, so after it has started, choosing another default sets
- * restartRequired and emits restartNeeded(). Statuses come from EnvironmentController; until an
- * environment is checked its status is "Not checked".
+ * later). Row 0 is the base, SWMMVis's own Python, named `base`: the read-only template
+ * environments are made from. Python never runs in it, so that nothing writes into it. The other
+ * rows are the environments in the plugin setting `environments` (name to folder). The plugin
+ * setting `defaultEnvironment` names the environment Python starts in; absent, `base` or unknown
+ * means `default`, the environment SWMMVis makes from the base the first time Python is needed
+ * (prepare()). Python starts once per session, so after it has started, choosing another default
+ * sets restartRequired and emits restartNeeded(). Statuses come from EnvironmentController; until
+ * an environment is checked its status is "Not checked".
  *
  * The table's columns are Name, Status, Reason and Folder. Row 0's name is `base`, its status
- * Ready and its reason "Shipped with SWMMVis, read-only"; the environment Python runs in has
- * "(active)" after its name.
+ * Ready and its reason "Shipped with SWMMVis, read-only; environments are made from it"; the
+ * environment Python runs in has "(active)" after its name.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -21,6 +23,8 @@
 #include <QAbstractTableModel>
 #include <QString>
 #include <QStringList>
+
+#include <functional>
 
 namespace OpenSWMM::Sdk
 {
@@ -33,7 +37,7 @@ namespace SwmmvisAutomation
 class EnvironmentModel final : public QAbstractTableModel
 {
     Q_OBJECT
-    /** @brief The environment Python starts in: `base` or a registered name. */
+    /** @brief The environment Python starts in: a registered name or `default`; never `base`. */
     Q_PROPERTY(QString defaultEnvironment READ defaultEnvironment NOTIFY changed)
     /** @brief The environment Python runs in; empty before Python starts. */
     Q_PROPERTY(QString activeEnvironment READ activeEnvironment NOTIFY changed)
@@ -52,6 +56,9 @@ public:
                      QObject *parent = nullptr);
     /** @brief The base's reserved name. */
     static QString base() { return QStringLiteral("base"); }
+    /** @brief The environment SWMMVis makes from the base the first time Python is needed and
+     * no other environment is chosen or usable: `default`. */
+    static QString madeOnFirstUse() { return QStringLiteral("default"); }
     /** @brief The `python` inside an environment folder. */
     static QString pythonIn(const QString &folder);
     /** @brief The base's `python`. */
@@ -61,9 +68,25 @@ public:
     /** @brief Whether name can name a new environment. @param[out] why The reason if not. */
     bool isNewName(const QString &name, QString *why) const;
     /** @brief Whether Python can start in a registered environment: its folder is an environment
-     * made from this base and has a `python`. A cheap check of files; it runs nothing.
+     * made from this base and has a `python`. A cheap check of files; it runs nothing. False for
+     * the base, where Python never runs.
      * @param[out] why The reason if not. */
     bool canStartIn(const QString &name, QString *why) const;
+    /** @brief The environment Python starts in: the project's, else the default; `default` when
+     * that one cannot be used. Never the base.
+     * @param[in] project The open project's environment; empty for none.
+     * @param[out] warning Why the project's or the default environment is passed over; empty
+     * when it is not.
+     * @return A name; `default` may not be made yet (prepare() makes it). */
+    QString startEnvironment(const QString &project, QString *warning) const;
+    /** @brief How `default` is made: a function that makes it from the base and registers it
+     * (EnvironmentController sets it). @param[in] maker Returns false with the reason. */
+    void setMaker(std::function<bool(QString *why)> maker) { mMaker = std::move(maker); }
+    /** @brief Make name ready to run Python in: `default` is made first if it cannot be used;
+     * any other environment is only checked. GUI thread; making `default` blocks briefly.
+     * @param[out] why The reason when Python cannot run in it.
+     * @return True when canStartIn(name). */
+    bool prepare(const QString &name, QString *why);
 
     int rowCount(const QModelIndex &parent = {}) const override;
     int columnCount(const QModelIndex &parent = {}) const override;
@@ -79,8 +102,8 @@ public:
     Q_INVOKABLE QString status(const QString &name) const;
     /** @brief Why the status is not Ready. */
     Q_INVOKABLE QStringList reasons(const QString &name) const;
-    /** @brief Make name (`base` or registered) the environment Python starts in.
-     * @return False when name is neither. */
+    /** @brief Make name (registered, or `default` before it is made) the environment Python
+     * starts in. @return False for the base and for unknown names. */
     Q_INVOKABLE bool setDefaultEnvironment(const QString &name);
     /** @brief Names with status "Not checked". */
     QStringList unchecked() const;
@@ -94,7 +117,7 @@ public:
 
     /** @brief Register a new environment. @return False if the name is taken. */
     bool add(const QString &name, const QString &folder);
-    /** @brief Forget an environment; the default goes back to the base if it was the default. */
+    /** @brief Forget an environment; the default goes back to `default` if it was the default. */
     void remove(const QString &name);
     /** @brief Record a checked status. */
     void setStatus(const QString &name, const QString &status, const QStringList &reasons);
@@ -125,5 +148,6 @@ private:
     QString mActive;
     QString mDefaultAtStart; ///< The default when Python started; a project may name another.
     QString mRestartReason;
+    std::function<bool(QString *why)> mMaker;
 };
 }

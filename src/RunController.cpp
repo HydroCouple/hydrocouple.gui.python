@@ -576,15 +576,14 @@ bool RunController::isolatedPython(const QString &file, const QString &environme
         return true;
     auto *environments = mWorkspaces->environments();
     QString reason;
-    if (!environments->canStartIn(environment, &reason)) {
+    // An isolated run can be the first use: `default` is made here if it is not yet.
+    if (!environments->prepare(environment, &reason)) {
         *why = tr("%1 did not run: its workspace's environment %2 cannot be used: %3.")
                    .arg(QFileInfo(file).fileName(), environment, reason);
         return false;
     }
-    if (environment != EnvironmentModel::base())
-        *environmentFolder = environments->path(environment);
-    *python = environmentFolder->isEmpty() ? environments->basePython()
-                                           : EnvironmentModel::pythonIn(*environmentFolder);
+    *environmentFolder = environments->path(environment);
+    *python = EnvironmentModel::pythonIn(*environmentFolder);
     return true;
 }
 

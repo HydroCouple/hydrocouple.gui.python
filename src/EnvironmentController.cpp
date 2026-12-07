@@ -79,18 +79,77 @@ int runTool(const QString &python, const QProcessEnvironment &environment,
     }
     return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
 }
+
+/** @brief A job context for a tool run on the GUI thread, which nothing cancels. */
+class NowContext final : public IJobContext
+{
+public:
+    bool isCancelled() const override { return false; }
+    void setProgress(double, const QString &) override {}
+    void postToMainThread(std::function<void()> callback) override { callback(); }
+};
 }
 
 EnvironmentController::EnvironmentController(ExtensionHost *host, EnvironmentModel *model,
                                              ConsoleModel *console, QObject *parent)
     : QObject(parent), mHost(host), mModel(model), mConsole(console)
 {
+    mModel->setMaker(
+        [guard = QPointer(this)](QString *why) { return guard && guard->makeDefault(why); });
 }
 
 QString EnvironmentController::defaultFolder(const QString &name)
 {
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/python/envs/" +
-           name;
+    const auto root = qEnvironmentVariable("SWMMVIS_PYTHON_ENVIRONMENTS");
+    return (root.isEmpty()
+                ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/python/envs"
+                : root) +
+           "/" + name;
+}
+
+bool EnvironmentController::makeDefault(QString *why)
+{
+    const auto name = EnvironmentModel::madeOnFirstUse();
+    const auto registered = mModel->path(name);
+    const auto folder = registered.isEmpty() ? QDir::cleanPath(defaultFolder(name)) : registered;
+    const auto operation = QFileInfo::exists(folder + "/pyvenv.cfg") ? QStringLiteral("repair")
+                                                                     : QStringLiteral("create");
+    const auto channel = "env:" + name;
+    mConsole->addChannel(channel, channel);
+    QStringList lines;
+    const auto echo = [&](const QString &line) {
+        lines << line;
+        mConsole->append(channel, line);
+    };
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.remove("PIP_CONFIG_FILE");
+    const auto started = QDateTime::currentDateTimeUtc();
+    echo("$ python -m swmmvis._envtool " + operation + ' ' + folder);
+    NowContext context;
+    const int exit =
+        runTool(mModel->basePython(), environment, {operation, folder}, context, echo, nullptr);
+    if (QDir(folder).exists()) {
+        const auto logs = folder + "/.swmmvis/logs";
+        QDir().mkpath(logs);
+        QFile log(logs + "/" + started.toString("yyyyMMdd'T'HHmmss'Z'") + "-" + operation + ".log");
+        if (log.open(QIODevice::WriteOnly | QIODevice::Text))
+            log.write((lines.join('\n') + tr("\nexit %1\n").arg(exit)).toUtf8());
+    }
+    if (exit != 0) {
+        *why = tr("making it from SWMMVis's Python failed (exit %1); the Python Console channel %2 "
+                  "shows why")
+                   .arg(exit)
+                   .arg(channel);
+        return false;
+    }
+    if (registered.isEmpty() && !mModel->add(name, folder)) {
+        *why = tr("it could not be registered");
+        return false;
+    }
+    mHost->console()->append("info", tr("Made the environment %1 from SWMMVis's own Python in %2. "
+                                        "Python runs there; SWMMVis's own Python stays as shipped.")
+                                         .arg(name, QDir::toNativeSeparators(folder)));
+    return true;
 }
 
 bool EnvironmentController::create(const QString &name, const QString &folder)

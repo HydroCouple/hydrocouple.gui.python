@@ -510,19 +510,27 @@ void WorkspacePanel::showEnvironment()
         const QSignalBlocker block(mEnvironment);
         mEnvironment->clear();
         mEnvironment->addItem(text("Not set (uses %1)").arg(used), QString());
-        mEnvironment->addItem(text("SWMMVis's own Python"), EnvironmentModel::base());
+        // Never the base. `default` is offered made or not: SWMMVis makes it on first use.
+        if (!names.contains(EnvironmentModel::madeOnFirstUse()))
+            mEnvironment->addItem(EnvironmentModel::madeOnFirstUse(),
+                                  EnvironmentModel::madeOnFirstUse());
         for (const auto &name : names)
             mEnvironment->addItem(name, name);
         if (mEnvironment->findData(bound) < 0)
             mEnvironment->addItem(text("%1 (not registered here)").arg(bound), bound);
         mEnvironment->setCurrentIndex(mEnvironment->findData(bound));
     }
-    const bool base = used == EnvironmentModel::base();
     const bool registered = names.contains(used);
+    // `default` before it is made: SWMMVis makes it the first time Python needs it.
+    const bool unmade = !registered && used == EnvironmentModel::madeOnFirstUse();
     const auto state = registered ? mEnvironments->status(used) : QString();
-    mChip->setText(base ? text("Built in") : registered ? state : text("Not registered"));
-    tint(mChip, base ? Tone::Good : statusTone(state), true);
-    auto line = base         ? text("Environment: SWMMVis's own Python (built in).")
+    mChip->setText(unmade       ? text("Made on first use")
+                   : registered ? state
+                                : text("Not registered"));
+    tint(mChip, unmade ? Tone::Good : statusTone(state), true);
+    auto line = unmade ? text("Environment %1: SWMMVis makes it from its own Python the first "
+                              "time Python is needed.")
+                             .arg(used)
                 : registered ? text("Environment %1: %2.").arg(used, state)
                              : text("Environment %1: not registered here; isolated runs are "
                                     "refused.")

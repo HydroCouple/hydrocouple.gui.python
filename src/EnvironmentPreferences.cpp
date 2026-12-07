@@ -299,9 +299,16 @@ QWidget *EnvironmentPreferencesFactory::create(ISettings *settings)
     const auto fill = [model, choice](const QString &keep) {
         const QSignalBlocker block(choice);
         choice->clear();
-        choice->addItem(EnvironmentModel::base(), EnvironmentModel::base());
+        // Never the base. `default` is offered first, made or not: SWMMVis makes it on first use.
+        const auto made = EnvironmentModel::madeOnFirstUse();
+        choice->addItem(made, made);
+        choice->setItemData(0,
+                            text("SWMMVis makes it from its own Python the first time Python is "
+                                 "needed."),
+                            Qt::ToolTipRole);
         for (const auto &name : model->names())
-            choice->addItem(name, name);
+            if (name != made)
+                choice->addItem(name, name);
         const int at = choice->findData(keep);
         choice->setCurrentIndex(at < 0 ? 0 : at);
     };

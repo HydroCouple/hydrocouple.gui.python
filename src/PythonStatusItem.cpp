@@ -49,8 +49,7 @@ void PythonStatusItem::update()
         const auto project = mWorkspaces->projectEnvironment();
         name = project.isEmpty() ? mEnvironments->defaultEnvironment() : project;
     }
-    const auto where = name == EnvironmentModel::base() ? tr("SWMMVis's own Python (base)")
-                                                        : tr("the environment %1").arg(name);
+    const auto where = tr("the environment %1").arg(name);
     QString tip;
     if (state == QLatin1String("disabled"))
         tip = tr("Python cannot start: %1").arg(mSession->reason());

@@ -127,12 +127,10 @@ public:
         const auto environmentFolder = [session = mSession.data(), environments, workspaces]() {
             if (session->state() == "running")
                 return session->environmentFolder();
-            const auto project = workspaces->projectEnvironment();
-            const auto name = project.isEmpty() ? environments->defaultEnvironment() : project;
             QString why;
-            return name == EnvironmentModel::base() || !environments->canStartIn(name, &why)
-                       ? QString()
-                       : environments->path(name);
+            const auto name =
+                environments->startEnvironment(workspaces->projectEnvironment(), &why);
+            return environments->canStartIn(name, &why) ? environments->path(name) : QString();
         };
         auto *tools =
             new ToolCatalog(host, workspaces, environments, environmentFolder, host->lifetime());
@@ -165,23 +163,19 @@ public:
             *why = tr("Unknown call %1.").arg(method);
             return {};
         });
+        // Never the base: the project's environment, else the default, else `default`, which
+        // is made from the base on this first use.
         mSession->setEnvironmentResolver([environments, workspaces,
                                           host]() -> PythonSession::Environment {
-            const auto project = workspaces->projectEnvironment();
-            const auto name = project.isEmpty() ? environments->defaultEnvironment() : project;
-            QString why;
-            if (!environments->canStartIn(name, &why)) {
+            QString warning, why;
+            const auto name =
+                environments->startEnvironment(workspaces->projectEnvironment(), &warning);
+            if (!warning.isEmpty())
                 host->console()->append(
-                    "warning", (project.isEmpty() ? tr("Python starts in SWMMVis's own Python: "
-                                                       "the default environment %1 cannot be "
-                                                       "used: %2.")
-                                                  : tr("Python starts in SWMMVis's own Python: "
-                                                       "the project's environment %1 cannot be "
-                                                       "used: %2."))
-                                   .arg(name, why));
-                return {};
-            }
-            return {name, name == EnvironmentModel::base() ? QString() : environments->path(name)};
+                    "warning", tr("Python starts in the environment %1: %2.").arg(name, warning));
+            if (!environments->prepare(name, &why))
+                return {name, {}, tr("the environment %1 cannot be used: %2").arg(name, why)};
+            return {name, environments->path(name), {}};
         });
         connect(mSession, &PythonSession::changed, environments,
                 [session = mSession.data(), environments]() {

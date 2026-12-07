@@ -183,7 +183,8 @@ QString WorkspaceModel::effectiveEnvironment(const QString &folder) const
 bool WorkspaceModel::setEnvironment(const QString &folder, const QString &name)
 {
     const int row = rowOf(folder);
-    if (row < 0 || (!name.isEmpty() && name != EnvironmentModel::base() &&
+    // A registered environment, or `default` before it is made; never the base.
+    if (row < 0 || (!name.isEmpty() && name != EnvironmentModel::madeOnFirstUse() &&
                     !mEnvironments->names().contains(name)))
         return false;
     auto &entry = mEntries[row];

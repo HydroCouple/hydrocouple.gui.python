@@ -75,6 +75,18 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         SWMMVIS_TEST_VERIFICATION_DIRECTORY="${_evidence}/preflight")
     add_test(NAME automation_preflight COMMAND test_preflight)
 
+    # Unit tier: the plugin's models and controllers without the application (label `unit`).
+    add_executable(test_environment_model tests/unit/test_environment_model.cpp
+        src/EnvironmentModel.cpp src/EnvironmentModel.hpp tests/unit/fakes/FakeSettings.hpp)
+    set_target_properties(test_environment_model PROPERTIES AUTOMOC ON)
+    target_compile_features(test_environment_model PRIVATE cxx_std_20)
+    target_include_directories(test_environment_model PRIVATE src tests/unit)
+    target_link_libraries(test_environment_model PRIVATE Qt6::Test OpenSWMMVis::Sdk)
+    target_compile_definitions(test_environment_model PRIVATE
+        SWMMVIS_TEST_VERIFICATION_DIRECTORY="${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/unit/environment_model")
+    add_test(NAME automation_unit_environment_model COMMAND test_environment_model)
+    set_tests_properties(automation_unit_environment_model PROPERTIES LABELS unit TIMEOUT 60)
+
     add_test(NAME automation_includes COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_includes.cmake")
 
