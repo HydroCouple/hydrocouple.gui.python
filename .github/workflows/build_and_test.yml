@@ -3,7 +3,8 @@ name: Build and offline tests
 # The plugin needs an engine, the GUI SDK built against that engine, and the external-engine
 # openswmm wheel of the same engine. This workflow builds the three in that order, then the plugin,
 # then runs the tests that need no SWMMVis application: the unit tier first (ctest label `unit`),
-# then the rest (`offline`). Only macOS arm64 is pinned so far (cmake/BaseRuntime.cmake).
+# then the rest (`offline`). release.yml calls it with `package` to pack the plugin for a release.
+# Only macOS arm64 is pinned so far (cmake/BaseRuntime.cmake).
 
 on:
   push:
@@ -20,6 +21,20 @@ on:
         description: openswmm.engine branch or commit
         default: automation-2026-12
         type: string
+  workflow_call:
+    inputs:
+      gui_sdk_ref:
+        description: openswmm.gui branch or commit the SDK is built from (SDK 1.13 or newer)
+        default: automation-2026-12
+        type: string
+      engine_ref:
+        description: openswmm.engine branch or commit
+        default: automation-2026-12
+        type: string
+      package:
+        description: Pack the plugin folder and upload it once the tests pass
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -173,12 +188,32 @@ jobs:
       - name: Build
         run: cmake --build build
 
+      # For release.yml: the folder SWMMVis loads, packed before the tests run in it and uploaded
+      # only once they pass.
+      - name: Pack the plugin
+        if: inputs.package
+        run: |
+          version=$(sed -n 's/^project(SwmmvisAutomation VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          name="swmmvis-automation-$version-macos-arm64"
+          mkdir -p .ci/package
+          tar -C build/plugins -s "/^gui/$name/" -czf ".ci/package/$name.tar.gz" gui
+          echo "PACKAGE_NAME=$name" >> "$GITHUB_ENV"
+
       # The models and controllers without the application or Python: quick, and first.
       - name: Unit tests
         run: ctest --test-dir build --output-on-failure -L unit
 
       - name: Offline tests
         run: ctest --test-dir build --output-on-failure -L offline
+
+      - name: Upload the package
+        if: inputs.package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE_NAME }}
+          path: .ci/package/${{ env.PACKAGE_NAME }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
 
       # The tests' evidence (run folders, logs), so a failure can be reviewed without a rerun.
       - name: Upload test evidence

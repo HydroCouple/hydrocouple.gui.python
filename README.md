@@ -566,6 +566,11 @@ Test output stays in `tests/verification/automation_2026-12/`, one folder per ru
   against it (`SWMMVIS_SDK_ONLY=ON` with `OPENSWMMENGINE_INSTALL_DIR`), the external-engine
   `openswmm` wheel and the plugin, then runs the `unit` tier, then the `offline` tier. On demand,
   the inputs `gui_sdk_ref` and `engine_ref` choose the GUI and engine refs.
+- `release.yml` (a pushed tag `v<VERSION>`, VERSION as in `CMakeLists.txt`'s `project()`): checks
+  that the tag names the project version, builds and tests through `build_and_test.yml`, packs the
+  plugin folder as `swmmvis-automation-<VERSION>-macos-arm64.tar.gz` (one folder to point SWMMVis
+  at) and attaches it with `SHA256SUMS` to a draft release for the maintainer to review and
+  publish. The package is not signed.
 - `in_app.yml` (nightly, on demand): builds SWMMVis from the GUI ref with the GUI's own
   configuration and runs every test, in the application too.
 - `lint.yml`: clang-format 19 on the changed C++ lines, `ruff check` with the runtime's ruff
