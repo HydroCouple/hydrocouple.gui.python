@@ -309,7 +309,8 @@ public:
             scenario == "participant" || scenario == "participant-dock" || scenario == "pyside" ||
             scenario == "workspace-files" || scenario == "extensions" ||
             scenario == "extensions-reopen" || scenario == "extensions-reopen2" ||
-            scenario == "ui-capture" || scenario == "imports" || scenario == "ui-layout") {
+            scenario == "ui-capture" || scenario == "imports" || scenario == "ui-layout" ||
+            scenario == "debug-spike") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -502,6 +503,8 @@ private:
             // Let the window finish its own start-up work first.
             if (mReport["scenario"] == "modes")
                 QTimer::singleShot(500, this, &AutomationDriver::driveModes);
+            else if (mReport["scenario"] == "debug-spike")
+                QTimer::singleShot(500, this, &AutomationDriver::driveDebugSpike);
             else if (mReport["scenario"] == "console")
                 QTimer::singleShot(500, this, &AutomationDriver::driveConsole);
             else if (mReport["scenario"] == "environments")
@@ -993,6 +996,60 @@ private:
                     }
         }
         return located;
+    }
+    /**
+     * @brief Debugger spike (D0): a job that connects to a debug adapter an outside client
+     * holds, so the client can pause it at a breakpoint; a GUI-thread timer ticks meanwhile.
+     * @details The script is AUTOMATION_TEST_SCRIPT; AUTOMATION_DEBUG_PORT and
+     * AUTOMATION_DEBUGPY_PATH reach it through the environment. The report records the ticks
+     * and the run's record; the outside client records the DAP side.
+     */
+    void driveDebugSpike()
+    {
+        trustProjectScripts();
+        QJsonObject checks;
+        auto *runs = pluginObject("runs");
+        checks["runControllerFound"] = runs != nullptr;
+        if (!runs) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        const auto scripts = QDir(
+            QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir().filePath("scripts"));
+        QDir().mkpath(scripts.path());
+        const auto script = scripts.filePath("debug_job_probe.py");
+        QFile::copy(qEnvironmentVariable("AUTOMATION_TEST_SCRIPT"), script);
+        // Ticks of a GUI-thread timer while the job is paused show the window stays free.
+        int ticks = 0;
+        QTimer ticker;
+        connect(&ticker, &QTimer::timeout, this, [&ticks] { ++ticks; });
+        ticker.start(50);
+        QElapsedTimer clock;
+        clock.start();
+        QJsonArray samples;
+        const auto folder = startRun(runs, script, "job");
+        const bool finished = waitFor(
+            [&] {
+                if (samples.isEmpty() ||
+                    clock.elapsed() - samples.last().toObject()["ms"].toInt() >= 1000)
+                    samples.append(QJsonObject{{"ms", int(clock.elapsed())}, {"ticks", ticks}});
+                return idle(runs);
+            },
+            180000);
+        ticker.stop();
+        auto c = record(folder, "job", "succeeded", script);
+        c["finished"] = finished;
+        c["ticks"] = ticks;
+        c["elapsedMs"] = int(clock.elapsed());
+        c["samples"] = samples;
+        c["printed"] = readText(folder + "/stdout.log").contains("job result 7");
+        // The outside client holds the pause for about 3 s; 50 ms ticks keep coming meanwhile.
+        c["tickedWhilePaused"] = ticks > 20;
+        mReport["run"] = c;
+        checks["jobDebuggedAndGuiFree"] = allTrue(c);
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
     }
     void driveConsole()
     {
