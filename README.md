@@ -6,6 +6,10 @@ Python scripting for SWMMVis, as a plugin built against the installed SWMMVis GU
 - Python import name: `swmmvis`; the built-in host module is `_swmmvis`
 - License: GPL-3.0-or-later
 
+SWMMVis's installers include the plugin and its Python (see [Installed with SWMMVis](#installed-with-swmmvis)).
+The SWMMVis manual's chapter "27 — Automation (Python)" is the user guide; this README is the
+reference.
+
 ## What it does today
 
 The plugin adds an **Automation** ribbon tab with three groups: **Python** (**Check Python**),
@@ -98,6 +102,9 @@ app.plots.time_series(inst, "node", "J1", "depth")
   calls `fn(solver)` on the GUI thread inside `native_edit(label)` and returns its result.
 - An isolated run has no `swmmvis.app`; it opens `current_run().snapshot` with an ordinary
   `openswmm.engine.Solver`.
+- The bundled `openswmm` is the external-engine build: it uses SWMMVis's engine and has no legacy
+  packages. Importing `openswmm.output`, `openswmm.solver` or `openswmm.legacy` raises an
+  ImportError that names `openswmm.engine.Results` and `openswmm.engine.Solver` instead.
 
 ## Layout of a build
 
@@ -106,7 +113,8 @@ app.plots.time_series(inst, "node", "J1", "depth")
   libswmmvis_python.so              the plugin (SDK and Qt only; no Python link)
   swmmvis_python/
     libswmmvis_python_bridge.dylib  the only code that links CPython
-    python/                         the base runtime: CPython 3.13, NumPy, ruff, jedi-language-server, openswmm, swmmvis
+    python/                         the base runtime: CPython 3.13, NumPy, PySide6, ruff, jedi-language-server, openswmm, swmmvis
+    licenses/                       the license texts of everything in the runtime (see Base runtime)
     constraints.txt                 the protected packages, pinned to the base's versions
     wheels/                         the protected wheels, for environments installing offline
 ```
@@ -117,6 +125,23 @@ into the runtime.
 
 The host scans plugin folders without descending into subfolders, so it never probes the
 runtime's libraries.
+
+### Installed with SWMMVis
+
+SWMMVis's own build fetches and builds this plugin against its SDK (`SWMMVIS_BUNDLE_PYTHON_PLUGIN`
+and `cmake/FetchSwmmvisAutomation.cmake` in openswmm.gui), and its installers carry it:
+
+| Platform | Plugin | Runtime | Licenses |
+|---|---|---|---|
+| macOS | `SWMMVis.app/Contents/MacOS/plugins/gui/` | `SWMMVis.app/Contents/Resources/swmmvis_python` | `SWMMVis.app/Contents/Resources/licenses/openswmm.gui.python` |
+| Windows, Linux | `plugins/gui/` beside the executable | `plugins/gui/swmmvis_python` | `share/licenses/openswmm.gui.python` under the installation |
+
+The plugin looks for its runtime beside itself first, then, in a macOS application bundle, in
+`Contents/Resources/swmmvis_python`: in `Contents/MacOS`, `codesign --deep` takes the runtime's
+dotted folders (`python3.13`, `tk9.0`) for bundles and refuses to sign. SWMMVis signs each of the
+runtime's Mach-O files before it signs the bundle. With a real signing identity, SWMMVis and the
+runtime's executables get an entitlement that disables library validation, so that Python modules
+users install into their environments load.
 
 ## Environments
 
