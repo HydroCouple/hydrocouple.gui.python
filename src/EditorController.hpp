@@ -33,7 +33,8 @@
  * Debug runs the tab's file isolated under the debugger (RunController, DebugSession). A click in
  * an editor's margin sets or clears that line's breakpoint (BreakpointModel), and every tab of the
  * file shows the file's breakpoints. While the session is paused, the file paused in is opened at
- * that line and the line is marked in its tabs.
+ * that line and the line is marked in its tabs; a frame chosen in the Debug dock opens its own
+ * line, the mark staying where execution is.
  *
  * Double-clicking a located line in Output opens its file at that line. Colors follow the host's
  * theme.
@@ -186,6 +187,8 @@ private:
     RunController *mRuns = nullptr;
     BreakpointModel *mBreakpoints = nullptr;
     DebugSession *mDebug = nullptr;
+    QString mShownPausePath; ///< The pause last opened in its tab, so a frame choice holds.
+    int mShownPauseLine = 0;
     WorkspaceModel *mWorkspaces = nullptr;
     PythonSession *mSession = nullptr;
     ConsoleModel *mConsole = nullptr;

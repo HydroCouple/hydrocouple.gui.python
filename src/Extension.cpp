@@ -14,7 +14,8 @@
  * in editor tabs, which save with the project and format and check with ruff on save; an editor
  * runs its file, a `# %%` cell or a selection, and completes, explains and renames names through
  * a language server for its workspace. "Debug" runs a file isolated under debugpy, pausing at the
- * breakpoints set in the editor's margin. Python tools in a trusted workspace's `tools/` folder appear
+ * breakpoints set in the editor's margin; the Debug dock (behind the Workspace) then shows the
+ * stack and variables and evaluates expressions. Python tools in a trusted workspace's `tools/` folder appear
  * in the Analysis Toolbox, read from their syntax tree by a child process of the bundled Python;
  * a tool's panel runs it as a job, or isolated, and History shows its results. Installed packages
  * that advertise `swmmvis.tools` entry points add tools too, and are listed as this plugin's
@@ -31,6 +32,7 @@
 #include "BreakpointModel.hpp"
 #include "ConsoleModel.hpp"
 #include "ConsolePanel.hpp"
+#include "DebugPanel.hpp"
 #include "DebugSession.hpp"
 #include "EditorController.hpp"
 #include "EditorView.hpp"
@@ -387,6 +389,16 @@ public:
                 *error = tr("The Workspace dock could not be registered.");
             return false;
         }
+        mDebugFactory = std::make_unique<DebugPanelFactory>(debug, "ext." + info().id);
+        if (!host->ui()->registerDockPanelFactory(mDebugFactory.get())) {
+            if (error)
+                *error = tr("The Debug dock could not be registered.");
+            return false;
+        }
+        // Hidden until a session pauses; the panel shows it then and hides it at the end.
+        if (auto *window = host->ui()->mainWindow())
+            if (auto *dock = window->findChild<QDockWidget *>("ext." + info().id + ".debugger"))
+                dock->hide();
         mPreferences = std::make_unique<EnvironmentPreferencesFactory>(
             environments, environmentJobs, "ext." + info().id);
         if (!host->ui()->registerPreferencesPage(mPreferences.get())) {
@@ -466,6 +478,7 @@ private:
     std::unique_ptr<ConsolePanelFactory> mConsoleFactory; ///< Borrowed by the host.
     std::unique_ptr<EditorViewFactory> mEditorFactory;    ///< Borrowed by the host.
     std::unique_ptr<WorkspacePanelFactory> mWorkspaceFactory;    ///< Borrowed by the host.
+    std::unique_ptr<DebugPanelFactory> mDebugFactory;            ///< Borrowed by the host.
     std::unique_ptr<EnvironmentPreferencesFactory> mPreferences; ///< Borrowed by the host.
     QPointer<ToolCatalog> mTools;
 };

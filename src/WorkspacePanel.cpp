@@ -7,6 +7,7 @@
  * @license GPL-3.0-or-later
  */
 #include "WorkspacePanel.hpp"
+#include "PanelHeading.hpp"
 #include "EditorController.hpp"
 #include "EnvironmentController.hpp"
 #include "EnvironmentModel.hpp"
@@ -88,17 +89,6 @@ QToolButton *toolButton(const QString &label, const QString &tip)
     button->setText(label);
     button->setToolTip(tip);
     return button;
-}
-/** @brief A small, bold, gray section heading such as FILES. */
-QLabel *heading(const QString &label)
-{
-    auto *heading = new QLabel(label);
-    auto font = heading->font();
-    font.setBold(true);
-    font.setPointSizeF(font.pointSizeF() * 0.85);
-    heading->setFont(font);
-    heading->setForegroundRole(QPalette::PlaceholderText);
-    return heading;
 }
 /** @brief Color a state label for the theme: green, amber or red text; a chip also gets a light
  * tint of its color behind it. */

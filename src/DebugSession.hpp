@@ -7,8 +7,11 @@
  * The debuggee connects to it: an isolated run started with `-m debugpy --connect 127.0.0.1:<port>
  * --wait-for-client` (RunController). When it has, the adapter's `initialized` event arrives: every
  * file's breakpoints (BreakpointModel) are sent, then `configurationDone`, and the debuggee runs.
- * `stopped` fetches the top stack frame to tell which file and line is paused; Continue, Step
- * Over, Step Into and Step Out resume. A breakpoint changed during the session is sent again; what
+ * `stopped` fetches the stack (frames()) to tell which file and line is paused, the thread's
+ * name, and the top frame's scopes, whose variables() are read on demand (DebugVariables);
+ * selectFrame() shows another frame's scopes and announces its location (frameSelected()),
+ * and evaluate() runs an expression in the selected frame, in the REPL's context, answered by
+ * evaluated(). Continue, Step Over, Step Into and Step Out resume and forget all of that. A breakpoint changed during the session is sent again; what
  * the adapter could not bind is marked unverified in the model until the session ends. The run's
  * owner calls end() when the run is over: `disconnect` with `terminateDebuggee` false (the owner
  * ends the debuggee), and the adapter exits when its standard input closes.
@@ -27,6 +30,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
+#include <QVariantList>
 
 class QIODevice;
 class QProcess;
@@ -41,6 +45,7 @@ namespace SwmmvisAutomation
 class BreakpointModel;
 class ConsoleModel;
 class DebugAdapter;
+class DebugVariables;
 
 /** @brief The plugin's debug session; GUI thread. */
 class DebugSession final : public QObject
@@ -54,6 +59,14 @@ class DebugSession final : public QObject
     Q_PROPERTY(int pausedLine READ pausedLine NOTIFY changed)
     /** @brief The port the debuggee connects to; 0 when idle. */
     Q_PROPERTY(int port READ port NOTIFY changed)
+    /** @brief The paused thread's name, as the adapter reports it; empty unless paused. */
+    Q_PROPERTY(QString threadName READ threadName NOTIFY changed)
+    /** @brief The paused thread's stack, top first: maps with `id`, `name`, `path` and
+     * `line`; empty unless paused. */
+    Q_PROPERTY(QVariantList frames READ frames NOTIFY changed)
+    /** @brief The frame whose variables are shown and expressions evaluated in; 0 unless
+     * paused. */
+    Q_PROPERTY(int frameId READ frameId NOTIFY changed)
 public:
     /** @brief Create the session, idle. All pointers are borrowed and outlive it.
      * @param[in] basePython The base runtime's `python3`, which runs the adapter. */
@@ -66,6 +79,12 @@ public:
     int port() const { return mPort; }
     /** @brief The thread paused, as the adapter numbers it; 0 unless paused. */
     int threadId() const { return mThreadId; }
+    QString threadName() const { return mThreadName; }
+    QVariantList frames() const { return mFrames; }
+    int frameId() const { return mFrameId; }
+    /** @brief The selected frame's variables: its scopes, with children fetched on demand.
+     * Owned by the session; empty unless paused. */
+    DebugVariables *variables() const { return mVariables; }
     /** @brief Start the adapter, listening for the debuggee. @return The port it listens on, or
      * 0 when it did not start (Output says why). */
     int start();
@@ -82,15 +101,28 @@ public:
     Q_INVOKABLE void stepOut();
     /** @brief End the session, leaving the debuggee to its owner; the adapter exits. */
     Q_INVOKABLE void end();
+    /** @brief Show a frame of the paused stack: its scopes replace the variables and
+     * frameSelected() says where it is. An id not in frames() changes nothing. */
+    Q_INVOKABLE void selectFrame(int frameId);
+    /** @brief Evaluate an expression in the selected frame, in the REPL's context (it may
+     * have effects); evaluated() answers, at once when nothing is paused. */
+    Q_INVOKABLE void evaluate(const QString &expression);
 
 signals:
     /** @brief A property changed. */
     void changed();
+    /** @brief selectFrame() chose a frame at a file and one-based line. */
+    void frameSelected(const QString &path, int line);
+    /** @brief An evaluation ended: its result and type, or not ok with the reason. */
+    void evaluated(const QString &expression, bool ok, const QString &result, const QString &type);
 
 private:
     void setState(const QString &state);
     void handleEvent(const QString &name, const QJsonObject &body);
     void sendBreakpoints(const QString &path);
+    void fetchScopes();
+    /** @brief Forget where the debuggee is paused: location, stack, thread, variables. */
+    void clearPause();
     void step(const QString &command);
     void fail(const QString &message);
     void finishSession();
@@ -108,6 +140,10 @@ private:
     int mThreadId = 0;
     QString mPausedPath;
     int mPausedLine = 0;
+    QString mThreadName;
+    QVariantList mFrames;
+    int mFrameId = 0;
+    DebugVariables *mVariables = nullptr;
     bool mConfigured = false; ///< configurationDone was answered: breakpoint changes are sent.
 };
 }

@@ -10,6 +10,7 @@
 #include "BreakpointModel.hpp"
 #include "ConsoleModel.hpp"
 #include "DebugAdapter.hpp"
+#include "DebugVariables.hpp"
 
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/ISettings.hpp>
@@ -20,6 +21,7 @@
 #include <QProcess>
 #include <QTcpServer>
 #include <QTimer>
+#include <QVariantMap>
 
 #include <utility>
 
@@ -38,6 +40,19 @@ DebugSession::DebugSession(ExtensionHost *host, ConsoleModel *console, Breakpoin
     : QObject(parent), mHost(host), mConsole(console), mBreakpoints(breakpoints),
       mBasePython(std::move(basePython))
 {
+    // The variables tree asks the adapter for a node's children when a view expands it.
+    mVariables = new DebugVariables(
+        [this](int reference, const DebugVariables::Done &done) {
+            if (!mAdapter || mState != "paused") {
+                done(false, {});
+                return;
+            }
+            mAdapter->request("variables", {{"variablesReference", reference}},
+                              [done](bool ok, const QJsonObject &body, const QString &) {
+                                  done(ok, body["variables"].toArray());
+                              });
+        },
+        this);
     // A file's breakpoints changed while a session runs: the adapter gets that file again.
     connect(mBreakpoints, &BreakpointModel::changed, this, [this](const QString &path) {
         if (mConfigured && mAdapter && mState != "idle" && mState != "ending")
@@ -47,8 +62,12 @@ DebugSession::DebugSession(ExtensionHost *host, ConsoleModel *console, Breakpoin
 
 DebugSession::~DebugSession()
 {
-    if (mAdapter)
-        mAdapter->abandon();
+    // The adapter goes first, while its device (a child made before it) is still alive.
+    if (auto *adapter = std::exchange(mAdapter, nullptr)) {
+        disconnect(adapter, nullptr, this, nullptr);
+        adapter->abandon();
+        delete adapter;
+    }
     if (mProcess && mProcess->state() != QProcess::NotRunning) {
         disconnect(mProcess, nullptr, this, nullptr);
         mProcess->kill();
@@ -112,10 +131,8 @@ int DebugSession::start()
 void DebugSession::startOn(QIODevice *device, int port)
 {
     mPort = port;
-    mThreadId = 0;
     mConfigured = false;
-    mPausedPath.clear();
-    mPausedLine = 0;
+    clearPause();
     mAdapter = new DebugAdapter(device, this);
     connect(mAdapter, &DebugAdapter::event, this, &DebugSession::handleEvent);
     connect(mAdapter, &DebugAdapter::closed, this, [this]() {
@@ -172,9 +189,7 @@ void DebugSession::end()
 {
     if (mState == "idle")
         return;
-    mPausedPath.clear();
-    mPausedLine = 0;
-    mThreadId = 0;
+    clearPause();
     if (!mAdapter || !mAdapter->isOpen()) {
         finishSession();
         return;
@@ -218,23 +233,44 @@ void DebugSession::handleEvent(const QString &name, const QJsonObject &body)
             });
     } else if (name == "stopped") {
         mThreadId = body["threadId"].toInt();
-        const QJsonObject arguments{{"threadId", mThreadId}, {"startFrame", 0}, {"levels", 1}};
-        mAdapter->request("stackTrace", arguments,
-                          [this](bool ok, const QJsonObject &body, const QString &) {
-                              if (mState == "idle" || mState == "ending")
+        const int thread = mThreadId;
+        // The whole stack: the top frame says where the debuggee is paused, and is the
+        // frame whose variables are shown first.
+        mAdapter->request("stackTrace", {{"threadId", thread}},
+                          [this, thread](bool ok, const QJsonObject &body, const QString &) {
+                              if (mState == "idle" || mState == "ending" || mThreadId != thread)
                                   return;
-                              const auto frames = body["stackFrames"].toArray();
-                              if (ok && !frames.isEmpty()) {
-                                  const auto frame = frames.first().toObject();
-                                  mPausedPath = frame["source"].toObject()["path"].toString();
-                                  mPausedLine = frame["line"].toInt();
+                              mFrames.clear();
+                              if (ok)
+                                  for (const auto &value : body["stackFrames"].toArray()) {
+                                      const auto frame = value.toObject();
+                                      mFrames << QVariantMap{
+                                          {"id", frame["id"].toInt()},
+                                          {"name", frame["name"].toString()},
+                                          {"path", frame["source"].toObject()["path"].toString()},
+                                          {"line", frame["line"].toInt()}};
+                                  }
+                              if (!mFrames.isEmpty()) {
+                                  const auto top = mFrames.first().toMap();
+                                  mPausedPath = top["path"].toString();
+                                  mPausedLine = top["line"].toInt();
+                                  mFrameId = top["id"].toInt();
                               }
                               setState("paused");
+                              fetchScopes();
+                          });
+        mAdapter->request("threads", {},
+                          [this, thread](bool ok, const QJsonObject &body, const QString &) {
+                              if (!ok || mState != "paused" || mThreadId != thread)
+                                  return;
+                              for (const auto &value : body["threads"].toArray())
+                                  if (value.toObject()["id"].toInt() == thread) {
+                                      mThreadName = value.toObject()["name"].toString();
+                                      emit changed();
+                                  }
                           });
     } else if (name == "terminated" || name == "exited") {
-        mPausedPath.clear();
-        mPausedLine = 0;
-        mThreadId = 0;
+        clearPause();
         if (mState != "idle")
             setState("ending");
     } else if (name == "output") {
@@ -269,14 +305,69 @@ void DebugSession::sendBreakpoints(const QString &path)
                       });
 }
 
+void DebugSession::selectFrame(int frameId)
+{
+    if (mState != "paused" || frameId == mFrameId)
+        return;
+    for (const auto &value : std::as_const(mFrames)) {
+        const auto frame = value.toMap();
+        if (frame["id"].toInt() != frameId)
+            continue;
+        mFrameId = frameId;
+        emit frameSelected(frame["path"].toString(), frame["line"].toInt());
+        emit changed();
+        fetchScopes();
+        return;
+    }
+}
+
+void DebugSession::evaluate(const QString &expression)
+{
+    if (mState != "paused" || !mAdapter) {
+        emit evaluated(expression, false, tr("Nothing is paused."), {});
+        return;
+    }
+    const QJsonObject arguments{
+        {"expression", expression}, {"frameId", mFrameId}, {"context", "repl"}};
+    mAdapter->request("evaluate", arguments,
+                      [this, expression](bool ok, const QJsonObject &body, const QString &message) {
+                          emit evaluated(expression, ok, ok ? body["result"].toString() : message,
+                                         body["type"].toString());
+                      });
+}
+
+void DebugSession::fetchScopes()
+{
+    mVariables->clear();
+    if (!mAdapter || mState != "paused" || !mFrameId)
+        return;
+    const int frame = mFrameId;
+    mAdapter->request("scopes", {{"frameId", frame}},
+                      [this, frame](bool ok, const QJsonObject &body, const QString &) {
+                          if (ok && mState == "paused" && mFrameId == frame)
+                              mVariables->setScopes(body["scopes"].toArray());
+                      });
+}
+
+void DebugSession::clearPause()
+{
+    mPausedPath.clear();
+    mPausedLine = 0;
+    mThreadId = 0;
+    mThreadName.clear();
+    mFrames.clear();
+    mFrameId = 0;
+    mVariables->clear();
+}
+
 void DebugSession::step(const QString &command)
 {
     if (mState != "paused" || !mAdapter)
         return;
-    mPausedPath.clear();
-    mPausedLine = 0;
+    const int thread = mThreadId;
+    clearPause();
     setState("running");
-    mAdapter->request(command, {{"threadId", mThreadId}},
+    mAdapter->request(command, {{"threadId", thread}},
                       [this, command](bool ok, const QJsonObject &, const QString &message) {
                           if (!ok)
                               log(tr("%1 failed: %2").arg(command, message));
@@ -295,9 +386,7 @@ void DebugSession::finishSession()
     closeAdapter();
     mBreakpoints->clearUnverified();
     mConfigured = false;
-    mPausedPath.clear();
-    mPausedLine = 0;
-    mThreadId = 0;
+    clearPause();
     mPort = 0;
     setState("idle");
 }

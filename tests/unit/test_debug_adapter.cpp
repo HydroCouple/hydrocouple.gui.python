@@ -14,6 +14,7 @@
 #include "ConsoleModel.hpp"
 #include "DebugAdapter.hpp"
 #include "DebugSession.hpp"
+#include "DebugVariables.hpp"
 #include "fakes/FakeHost.hpp"
 
 #include <QCoreApplication>
@@ -51,6 +52,14 @@ public:
         for (const auto &message : requests)
             if (message["command"].toString() == command)
                 return message;
+        return {};
+    }
+    /** @brief The most recent request with command, or an empty object. */
+    QJsonObject last(const QString &command) const
+    {
+        for (auto it = requests.crbegin(); it != requests.crend(); ++it)
+            if ((*it)["command"].toString() == command)
+                return *it;
         return {};
     }
     int countOf(const QString &command) const
@@ -331,11 +340,7 @@ private slots:
         fake.event("continued", {{"threadId", 7}}); // internal resumes say this too; ignored
         fake.event("stopped", {{"reason", "step"}, {"threadId", 7}});
         QTRY_COMPARE(fake.countOf("stackTrace"), 2);
-        QJsonObject second;
-        for (const auto &message : fake.requests)
-            if (message["command"] == "stackTrace")
-                second = message;
-        fake.respond(second,
+        fake.respond(fake.last("stackTrace"),
                      {{"stackFrames",
                        QJsonArray{QJsonObject{{"id", 2},
                                               {"name", "compute"},
@@ -347,10 +352,10 @@ private slots:
         // A breakpoint changed during the session is sent again, for its file only.
         breakpoints.toggle("/w/a.py", 12);
         QTRY_COMPARE(fake.countOf("setBreakpoints"), 3);
-        const auto resent = fake.requests.last()["arguments"].toObject();
+        const auto resent = fake.last("setBreakpoints")["arguments"].toObject();
         QCOMPARE(resent["source"].toObject()["path"].toString(), QString("/w/a.py"));
         QCOMPARE(resent["breakpoints"].toArray().size(), 2);
-        fake.respond(fake.requests.last(),
+        fake.respond(fake.last("setBreakpoints"),
                      {{"breakpoints", QJsonArray{QJsonObject{{"verified", true}, {"line", 8}},
                                                  QJsonObject{{"verified", true}, {"line", 12}}}}});
         QTRY_VERIFY(breakpoints.isVerified("/w/a.py", 8));
@@ -361,7 +366,7 @@ private slots:
         fake.event("stopped", {{"reason", "step"}, {"threadId", 7}});
         QTRY_COMPARE(fake.countOf("stackTrace"), 3);
         fake.respond(
-            fake.requests.last(),
+            fake.last("stackTrace"),
             {{"stackFrames",
               QJsonArray{QJsonObject{
                   {"id", 3}, {"line", 20}, {"source", QJsonObject{{"path", "/w/b.py"}}}}}}});
@@ -372,7 +377,7 @@ private slots:
         fake.event("stopped", {{"reason", "step"}, {"threadId", 7}});
         QTRY_COMPARE(fake.countOf("stackTrace"), 4);
         fake.respond(
-            fake.requests.last(),
+            fake.last("stackTrace"),
             {{"stackFrames",
               QJsonArray{QJsonObject{
                   {"id", 4}, {"line", 15}, {"source", QJsonObject{{"path", "/w/a.py"}}}}}}});
@@ -395,6 +400,171 @@ private slots:
         QVERIFY(breakpoints.isVerified("/w/a.py", 8));
         QVERIFY(changed.count() >= 8);
         QVERIFY(host.output.lines.isEmpty()); // nothing went wrong, so Output heard nothing
+    }
+
+    void sessionExposesFramesVariablesAndEvaluation()
+    {
+        FakeHost host;
+        ConsoleModel console;
+        BreakpointModel breakpoints(host.settings());
+        DebugSession session(&host, &console, &breakpoints, "python-not-run");
+        auto *variables = session.variables();
+        QVERIFY(variables);
+        QCOMPARE(variables->rowCount(), 0);
+        QSignalSpy frameSelected(&session, &DebugSession::frameSelected);
+        QSignalSpy evaluated(&session, &DebugSession::evaluated);
+
+        FakeDebugpy fake;
+        auto *socket = connectTo(fake, &session);
+        QVERIFY(socket);
+        session.startOn(socket, 4322);
+        QTRY_COMPARE(fake.countOf("initialize"), 1);
+        fake.respond(fake.request("initialize"));
+        QTRY_COMPARE(fake.countOf("attach"), 1);
+        fake.event("initialized");
+        QTRY_COMPARE(fake.countOf("configurationDone"), 1);
+        fake.respond(fake.request("configurationDone"));
+        fake.respond(fake.request("attach"));
+        QTRY_COMPARE(session.state(), QString("running"));
+        // Nothing is paused: an evaluation is refused at once, without the adapter.
+        session.evaluate("1 + 1");
+        QCOMPARE(evaluated.count(), 1);
+        QVERIFY(!evaluated.last().at(1).toBool());
+        QCOMPARE(fake.countOf("evaluate"), 0);
+
+        // Paused: the whole stack, the thread's name, and the top frame's scopes.
+        fake.event("stopped", {{"reason", "breakpoint"}, {"threadId", 3}});
+        QTRY_COMPARE(fake.countOf("stackTrace"), 1);
+        const auto trace = fake.request("stackTrace")["arguments"].toObject();
+        QCOMPARE(trace["threadId"].toInt(), 3);
+        QVERIFY(!trace.contains("levels") || trace["levels"].toInt() == 0);
+        const auto source = QJsonObject{{"path", "/w/a.py"}};
+        fake.respond(
+            fake.request("stackTrace"),
+            {{"stackFrames",
+              QJsonArray{
+                  QJsonObject{{"id", 11}, {"name", "compute"}, {"line", 9}, {"source", source}},
+                  QJsonObject{{"id", 12}, {"name", "main"}, {"line", 15}, {"source", source}},
+                  QJsonObject{{"id", 13}, {"name", "<module>"}, {"line", 22}, {"source", source}}}},
+             {"totalFrames", 3}});
+        QTRY_COMPARE(session.state(), QString("paused"));
+        QCOMPARE(session.pausedLine(), 9);
+        QCOMPARE(session.frameId(), 11);
+        const auto frames = session.frames();
+        QCOMPARE(frames.size(), 3);
+        QCOMPARE(frames[0].toMap()["name"].toString(), QString("compute"));
+        QCOMPARE(frames[1].toMap()["line"].toInt(), 15);
+        QCOMPARE(frames[2].toMap()["path"].toString(), QString("/w/a.py"));
+        QCOMPARE(frames[2].toMap()["id"].toInt(), 13);
+        QTRY_COMPARE(fake.countOf("threads"), 1);
+        fake.respond(fake.request("threads"),
+                     {{"threads", QJsonArray{QJsonObject{{"id", 3}, {"name", "MainThread"}},
+                                             QJsonObject{{"id", 4}, {"name", "other"}}}}});
+        QTRY_COMPARE(session.threadName(), QString("MainThread"));
+        QTRY_COMPARE(fake.countOf("scopes"), 1);
+        QCOMPARE(fake.request("scopes")["arguments"].toObject()["frameId"].toInt(), 11);
+        fake.respond(
+            fake.request("scopes"),
+            {{"scopes", QJsonArray{QJsonObject{{"name", "Locals"}, {"variablesReference", 21}},
+                                   QJsonObject{{"name", "Globals"},
+                                               {"variablesReference", 22},
+                                               {"expensive", true}}}}});
+        QTRY_COMPARE(variables->rowCount(), 2);
+        QCOMPARE(variables->index(0, 0).data().toString(), QString("Locals"));
+        // Children come from the adapter when a node is expanded.
+        variables->fetchMore(variables->index(0, 0));
+        QTRY_COMPARE(fake.countOf("variables"), 1);
+        QCOMPARE(fake.request("variables")["arguments"].toObject()["variablesReference"].toInt(),
+                 21);
+        fake.respond(fake.request("variables"),
+                     {{"variables", QJsonArray{QJsonObject{{"name", "a"},
+                                                           {"value", "3"},
+                                                           {"type", "int"},
+                                                           {"variablesReference", 0}},
+                                               QJsonObject{{"name", "total"},
+                                                           {"value", "7"},
+                                                           {"type", "int"},
+                                                           {"variablesReference", 0}}}}});
+        QTRY_COMPARE(variables->rowCount(variables->index(0, 0)), 2);
+        QCOMPARE(variables->index(1, 1, variables->index(0, 0)).data().toString(), QString("7"));
+
+        // Evaluation happens in the selected frame, in the REPL's context.
+        session.evaluate("total + 1");
+        QTRY_COMPARE(fake.countOf("evaluate"), 1);
+        const auto evaluate = fake.request("evaluate")["arguments"].toObject();
+        QCOMPARE(evaluate["expression"].toString(), QString("total + 1"));
+        QCOMPARE(evaluate["frameId"].toInt(), 11);
+        QCOMPARE(evaluate["context"].toString(), QString("repl"));
+        fake.respond(fake.request("evaluate"),
+                     {{"result", "8"}, {"type", "int"}, {"variablesReference", 0}});
+        QTRY_COMPARE(evaluated.count(), 2);
+        QCOMPARE(evaluated.last().at(0).toString(), QString("total + 1"));
+        QVERIFY(evaluated.last().at(1).toBool());
+        QCOMPARE(evaluated.last().at(2).toString(), QString("8"));
+        QCOMPARE(evaluated.last().at(3).toString(), QString("int"));
+        session.evaluate("nosuch");
+        QTRY_COMPARE(fake.countOf("evaluate"), 2);
+        fake.respond(fake.last("evaluate"), {}, false, "NameError: name 'nosuch' is not defined");
+        QTRY_COMPARE(evaluated.count(), 3);
+        QVERIFY(!evaluated.last().at(1).toBool());
+        QVERIFY(evaluated.last().at(2).toString().contains("NameError"));
+
+        // Another frame: its location is announced (the paused line stays) and its scopes
+        // replace the variables. An unknown frame changes nothing.
+        session.selectFrame(12);
+        QCOMPARE(session.frameId(), 12);
+        QCOMPARE(frameSelected.count(), 1);
+        QCOMPARE(frameSelected.last().at(0).toString(), QString("/w/a.py"));
+        QCOMPARE(frameSelected.last().at(1).toInt(), 15);
+        QCOMPARE(session.pausedLine(), 9);
+        QTRY_COMPARE(fake.countOf("scopes"), 2);
+        QCOMPARE(fake.last("scopes")["arguments"].toObject()["frameId"].toInt(), 12);
+        fake.respond(
+            fake.last("scopes"),
+            {{"scopes", QJsonArray{QJsonObject{{"name", "Locals"}, {"variablesReference", 31}}}}});
+        QTRY_COMPARE(variables->rowCount(), 1);
+        QCOMPARE(variables->reference(variables->index(0, 0)), 31);
+        session.selectFrame(99);
+        QCOMPARE(session.frameId(), 12);
+        QCOMPARE(frameSelected.count(), 1);
+
+        // Resuming forgets the stack and the variables.
+        session.stepOver();
+        QCOMPARE(session.frames().size(), 0);
+        QCOMPARE(session.frameId(), 0);
+        QCOMPARE(session.threadName(), QString());
+        QCOMPARE(variables->rowCount(), 0);
+        QTRY_COMPARE(fake.countOf("next"), 1);
+        fake.respond(fake.request("next"));
+        fake.event("terminated");
+        session.end();
+        QTRY_COMPARE(fake.countOf("disconnect"), 1);
+        fake.respond(fake.request("disconnect"));
+        QTRY_COMPARE(session.state(), QString("idle"));
+        QCOMPARE(variables->rowCount(), 0);
+    }
+
+    void aSessionDestroyedMidRunLeavesNothingDangling()
+    {
+        // The session's children go in creation order (the socket, or the adapter process,
+        // before the adapter): the adapter must not touch its device afterwards.
+        FakeHost host;
+        ConsoleModel console;
+        BreakpointModel breakpoints(host.settings());
+        auto *session = new DebugSession(&host, &console, &breakpoints, "python-not-run");
+        FakeDebugpy fake;
+        auto *socket = connectTo(fake, session);
+        QVERIFY(socket);
+        session->startOn(socket, 4323);
+        QTRY_COMPARE(fake.countOf("initialize"), 1);
+        fake.respond(fake.request("initialize"));
+        QTRY_COMPARE(fake.countOf("attach"), 1);
+        fake.event("initialized");
+        QTRY_COMPARE(fake.countOf("configurationDone"), 1);
+        fake.event("stopped", {{"reason", "breakpoint"}, {"threadId", 1}});
+        QTRY_COMPARE(fake.countOf("stackTrace"), 1); // left unanswered: a pending reply
+        delete session;
+        QTRY_VERIFY(fake.socket->state() == QLocalSocket::UnconnectedState);
     }
 
     void anAdapterThatDiesEndsTheSession()

@@ -431,6 +431,8 @@ void EditorController::setDebugger(BreakpointModel *breakpoints, DebugSession *d
     connect(breakpoints, &BreakpointModel::changed, this, refresh);
     connect(breakpoints, &BreakpointModel::verificationChanged, this, refresh);
     connect(debug, &DebugSession::changed, this, &EditorController::showPaused);
+    connect(debug, &DebugSession::frameSelected, this,
+            [this](const QString &path, int line) { open(path, line); });
     for (const auto &view : mViews)
         if (view)
             showBreakpoints(view);
@@ -455,8 +457,12 @@ void EditorController::showPaused()
     const bool paused = mDebug->state() == "paused" && !mDebug->pausedPath().isEmpty();
     const auto path = mDebug->pausedPath();
     const int line = mDebug->pausedLine();
-    if (paused)
-        open(path, line); // its tab, at the line; Output says why when it cannot be read
+    // Its tab, at the line, once per pause (Output says why when it cannot be read); later
+    // changes of the session leave the cursor where the user, or a chosen frame, put it.
+    if (paused && (path != mShownPausePath || line != mShownPauseLine))
+        open(path, line);
+    mShownPausePath = paused ? path : QString();
+    mShownPauseLine = paused ? line : 0;
     const auto key = paused ? BreakpointModel::keyOf(path) : QString();
     for (const auto &view : mViews)
         if (view)

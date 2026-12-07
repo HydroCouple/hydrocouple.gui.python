@@ -137,7 +137,8 @@
  *   relatively and from the root; the editor completes `helper.` and `common.`.
  * - `ui-layout` (UI-1): the Automation tab's groups (Python; Scripts and tools; Panels) and
  *   buttons, the run commands still registered, the Panels buttons showing their docks, the
- *   Console at the bottom beside Output and the Workspace alone on the left, the console's
+ *   Console at the bottom beside Output and the Workspace on the left with only the hidden
+ *   Debug dock behind it, the console's
  *   channel tabs (REPL first, "Problems (1)" after a save finds one problem), the editor's
  *   status line.
  * - `ui-capture`: images of the Automation UI for design review (`<run>/ui-main.png`,
@@ -145,6 +146,13 @@
  *   run of it `<run>/ui-tool-run.png` and `<run>/ui-history.png`, the toolbox's History) with the
  *   plugin's docks shown, a script open and the Automation tab chosen; the report lists the
  *   docks, tab bars and Preferences pages it found.
+ * - `debug-isolated` (debugger D2): a debug run of tests/scripts/debug_probe.py pauses at a
+ *   breakpoint with the editor there, steps over with the editor following, continues to a
+ *   complete record with `debug.port`; a second run paused is stopped within 2.5 s.
+ * - `debug-dock` (debugger D3): the Debug dock is behind the Workspace, hidden until a pause,
+ *   then shows the stack (compute, main, <module>), Locals with the paused function's values,
+ *   a dict's children fetched once on expansion, evaluations (a sum, a lookup, a NameError),
+ *   another frame's line in the editor and its scopes; it hides again when the run ends.
  * - `hold`: restores `<run>/settings-for-reopen.ini` before the plugin loads and does nothing
  *   else, so a person can try the application with the settings a scenario left (demos).
  * Only the installed SDK and Qt are used.
@@ -310,7 +318,7 @@ public:
             scenario == "workspace-files" || scenario == "extensions" ||
             scenario == "extensions-reopen" || scenario == "extensions-reopen2" ||
             scenario == "ui-capture" || scenario == "imports" || scenario == "ui-layout" ||
-            scenario == "debug-spike" || scenario == "debug-isolated") {
+            scenario == "debug-spike" || scenario == "debug-isolated" || scenario == "debug-dock") {
             mSessions = qobject_cast<ISessionEvents *>(host->lifetime());
             mActivity = qobject_cast<IActivityEvents *>(host->lifetime());
             mWait.start();
@@ -507,6 +515,8 @@ private:
                 QTimer::singleShot(500, this, &AutomationDriver::driveDebugSpike);
             else if (mReport["scenario"] == "debug-isolated")
                 QTimer::singleShot(500, this, &AutomationDriver::driveDebugIsolated);
+            else if (mReport["scenario"] == "debug-dock")
+                QTimer::singleShot(500, this, &AutomationDriver::driveDebugDock);
             else if (mReport["scenario"] == "console")
                 QTimer::singleShot(500, this, &AutomationDriver::driveConsole);
             else if (mReport["scenario"] == "environments")
@@ -1151,6 +1161,224 @@ private:
             mReport["stopWhilePaused"] = c;
             checks["stopWhilePausedEndsTheChild"] = allTrue(c);
         }
+        mReport["checks"] = checks;
+        finish(allTrue(checks));
+    }
+    void driveDebugDock()
+    {
+        trustProjectScripts();
+        QJsonObject checks;
+        auto *runs = pluginObject("runs");
+        auto *debug = pluginObject("debug");
+        auto *breakpoints = pluginObject("breakpoints");
+        auto *main = mHost->ui()->mainWindow();
+        auto *window = qobject_cast<QMainWindow *>(main);
+        const auto prefix = "ext." + pluginId + ".";
+        auto *dock = main ? main->findChild<QDockWidget *>(prefix + "debugger") : nullptr;
+        auto *frames = pluginWidget<QTreeView>("debugger.frames");
+        auto *variables = pluginWidget<QTreeView>("debugger.variables");
+        auto *output = pluginWidget<QPlainTextEdit>("debugger.evaluate.output");
+        auto *state = pluginWidget<QLabel>("debugger.state");
+        checks["dockFound"] = runs && debug && breakpoints && window && dock && frames &&
+                              variables && output && state;
+        if (!checks["dockFound"].toBool()) {
+            mReport["checks"] = checks;
+            finish(false);
+            return;
+        }
+        // Placement: on the left, titled Debug, hidden until a pause (a dock's tab bar lists
+        // only shown docks, so "behind the Workspace" is checked once it is shown). Docks
+        // are laid out in a shown window.
+        main->show();
+        QJsonObject placement;
+        placement["area"] = int(window->dockWidgetArea(dock));
+        placement["left"] = window->dockWidgetArea(dock) == Qt::LeftDockWidgetArea;
+        placement["title"] = dock->windowTitle();
+        placement["titledDebug"] = dock->windowTitle() == "Debug";
+        placement["hiddenAtStart"] = dock->isHidden();
+        placement["stateAtStart"] = state->text();
+        placement["saysNoSession"] = state->text() == "No debug session.";
+        mReport["placement"] = placement;
+        checks["dockPlacedAndHidden"] = allTrue(placement);
+
+        const auto scripts = QDir(
+            QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT")).dir().filePath("scripts"));
+        QDir().mkpath(scripts.path());
+        const auto script = scripts.filePath("debug_probe.py");
+        QFile::copy(qEnvironmentVariable("AUTOMATION_TEST_SCRIPT"), script);
+        const int line = 9; // `items = {...}` in compute(): a, b and total exist, items not yet
+        bool set = false;
+        QMetaObject::invokeMethod(breakpoints, "toggle", Qt::DirectConnection,
+                                  Q_RETURN_ARG(bool, set), Q_ARG(QString, script),
+                                  Q_ARG(int, line));
+        checks["breakpointSet"] = set;
+        const auto pausedAt = [debug, script](int at) {
+            return debug->property("state") == "paused" &&
+                   debug->property("pausedPath").toString() == script &&
+                   debug->property("pausedLine").toInt() == at;
+        };
+        auto *model = variables->model();
+        const auto rowNamed = [model](const QModelIndex &parent, const QString &name) {
+            for (int row = 0; row < model->rowCount(parent); ++row)
+                if (model->index(row, 0, parent).data().toString() == name)
+                    return model->index(row, 0, parent);
+            return QModelIndex();
+        };
+        const auto valueOf = [model, rowNamed](const QModelIndex &parent, const QString &name) {
+            const auto index = rowNamed(parent, name);
+            return index.isValid() ? model->index(index.row(), 1, parent).data().toString()
+                                   : QString();
+        };
+        const auto names = [model](const QModelIndex &parent) {
+            QStringList list;
+            for (int row = 0; row < model->rowCount(parent); ++row)
+                list << model->index(row, 0, parent).data().toString();
+            return list;
+        };
+        // Evaluate, and answer with the output's last line once the answer has been shown.
+        const auto evaluate = [debug, output](const QString &expression) {
+            const int before = output->document()->blockCount();
+            QMetaObject::invokeMethod(debug, "evaluate", Qt::DirectConnection,
+                                      Q_ARG(QString, expression));
+            waitFor([output, before] { return output->document()->blockCount() >= before + 2; },
+                    15000);
+            const auto lines = output->toPlainText().split('\n');
+            return lines.isEmpty() ? QString() : lines.last();
+        };
+        const auto editorOf = [script]() -> QWidget * {
+            for (auto *widget : QApplication::allWidgets())
+                if (widget->objectName() == "ext." + pluginId + ".editor.text" &&
+                    widget->property("path").toString() == script)
+                    return widget;
+            return nullptr;
+        };
+        const auto merge = [](QJsonObject &into, const QJsonObject &from) {
+            for (auto it = from.begin(); it != from.end(); ++it)
+                into[it.key()] = it.value();
+        };
+
+        const auto folder = startDebugRun(runs, script);
+        QJsonObject c{{"started", !folder.isEmpty()}};
+        c["pausedAtBreakpoint"] = waitFor([&] { return pausedAt(line); }, 90000);
+        c["dockShownOnPause"] = waitFor([dock] { return !dock->isHidden(); }, 5000);
+        const auto tabbedWith = [window, dock] {
+            QStringList names;
+            for (auto *other : window->tabifiedDockWidgets(dock))
+                names << other->objectName();
+            return names;
+        };
+        c["behindTheWorkspace"] =
+            waitFor([&] { return tabbedWith().contains(prefix + "workspace"); }, 5000);
+        c["tabbedWith"] = QJsonArray::fromStringList(tabbedWith());
+        c["stateText"] = state->text();
+        c["stateSaysWhere"] = state->text().contains("compute") && state->text().contains("line 9");
+        // The stack, top first, in the model and in the view.
+        const auto stack = debug->property("frames").toList();
+        QJsonArray listed;
+        for (const auto &frame : stack)
+            listed.append(QJsonObject{{"name", frame.toMap()["name"].toString()},
+                                      {"line", frame.toMap()["line"].toInt()}});
+        c["frames"] = listed;
+        c["stackIsComputeMainModule"] =
+            stack.size() == 3 && stack[0].toMap()["name"] == "compute" &&
+            stack[0].toMap()["line"] == 9 && stack[1].toMap()["name"] == "main" &&
+            stack[1].toMap()["line"] == 15 && stack[2].toMap()["name"] == "<module>" &&
+            stack[2].toMap()["line"] == 22;
+        c["frameViewListsThem"] = waitFor(
+            [frames, &stack] {
+                return frames->model() && frames->model()->rowCount() == stack.size();
+            },
+            5000);
+        // Locals, expanded by the dock itself, with the arguments and total.
+        c["twoScopes"] = waitFor([model] { return model->rowCount() >= 2; }, 10000);
+        c["scopes"] = QJsonArray::fromStringList(names({}));
+        const auto locals = model->index(0, 0);
+        c["localsFirst"] = locals.data().toString() == "Locals";
+        c["localsExpanded"] =
+            waitFor([variables, locals] { return variables->isExpanded(locals); }, 5000);
+        c["localsFetched"] =
+            waitFor([model, locals] { return model->rowCount(locals) >= 3; }, 10000);
+        c["locals"] = QJsonObject{{"a", valueOf(locals, "a")},
+                                  {"b", valueOf(locals, "b")},
+                                  {"total", valueOf(locals, "total")}};
+        c["localValues"] = valueOf(locals, "a") == "3" && valueOf(locals, "b") == "4" &&
+                           valueOf(locals, "total") == "7";
+        // Step over: items exists now; its children are fetched once, when it is expanded.
+        QMetaObject::invokeMethod(debug, "stepOver", Qt::DirectConnection);
+        c["steppedOver"] = waitFor([&] { return pausedAt(line + 1); }, 30000);
+        c["itemsListed"] =
+            waitFor([&] { return rowNamed(model->index(0, 0), "items").isValid(); }, 10000);
+        const auto items = rowNamed(model->index(0, 0), "items");
+        c["itemsValue"] = items.isValid()
+                              ? model->index(items.row(), 1, items.parent()).data().toString()
+                              : QString();
+        c["itemsExpandable"] =
+            items.isValid() && model->hasChildren(items) && model->canFetchMore(items);
+        if (items.isValid())
+            model->fetchMore(items);
+        c["itemsChildrenFetched"] =
+            items.isValid() &&
+            waitFor([model, items] { return model->rowCount(items) >= 3; }, 10000);
+        const auto children = items.isValid() ? names(items) : QStringList();
+        c["itemsChildren"] = QJsonArray::fromStringList(children);
+        c["namesKeyListed"] = children.contains("'names'");
+        const int count = items.isValid() ? model->rowCount(items) : -1;
+        if (items.isValid())
+            model->fetchMore(items);
+        waitFor([] { return false; }, 500);
+        c["fetchedOnce"] =
+            items.isValid() && !model->canFetchMore(items) && model->rowCount(items) == count;
+        // Evaluate in the paused frame.
+        c["sum"] = evaluate("total + 1");
+        c["evaluatesTheSum"] = c["sum"] == "8";
+        c["lookup"] = evaluate("items['names']");
+        c["evaluatesTheLookup"] = c["lookup"] == "['x', 'y']";
+        c["error"] = evaluate("nosuch");
+        c["reportsTheNameError"] = c["error"].toString().contains("NameError");
+        // Another frame: the editor goes to its line while the paused mark stays, and its scopes
+        // replace the variables (main has no locals yet; its globals name compute).
+        const int mainFrame = stack.size() > 1 ? stack[1].toMap()["id"].toInt() : 0;
+        QMetaObject::invokeMethod(debug, "selectFrame", Qt::DirectConnection,
+                                  Q_ARG(int, mainFrame));
+        c["frameSelected"] = waitFor(
+            [debug, mainFrame] { return debug->property("frameId").toInt() == mainFrame; }, 5000);
+        auto *text = editorOf();
+        auto *label =
+            text ? text->parentWidget()->findChild<QLabel *>(prefix + "editor.status") : nullptr;
+        c["editorAtTheFrameLine"] =
+            label && waitFor([label] { return label->text().startsWith("Ln 15,"); }, 5000);
+        c["pausedMarkStays"] = text && text->property("pausedLine").toInt() == line + 1;
+        c["globalsNameCompute"] = waitFor(
+            [model, rowNamed] {
+                const auto globals = model->index(1, 0);
+                if (model->rowCount() < 2 || !globals.isValid())
+                    return false;
+                if (model->canFetchMore(globals))
+                    model->fetchMore(globals);
+                if (rowNamed(globals, "compute").isValid())
+                    return true;
+                // debugpy groups functions under "function variables" by default.
+                const auto group = rowNamed(globals, "function variables");
+                if (!group.isValid())
+                    return false;
+                if (model->canFetchMore(group))
+                    model->fetchMore(group);
+                return rowNamed(group, "compute").isValid();
+            },
+            10000);
+        c["mainHasNoTotal"] = !rowNamed(model->index(0, 0), "total").isValid();
+        // Continue to the end: the dock hides, the stack and the variables are gone.
+        QMetaObject::invokeMethod(debug, "continueRun", Qt::DirectConnection);
+        c["finished"] = waitFor([runs] { return idle(runs); }, 60000);
+        c["debuggerIdle"] = waitFor([debug] { return debug->property("state") == "idle"; }, 10000);
+        c["dockHiddenAfter"] = waitFor([dock] { return dock->isHidden(); }, 5000);
+        c["stackCleared"] = debug->property("frames").toList().isEmpty() && frames->model() &&
+                            frames->model()->rowCount() == 0;
+        c["variablesCleared"] = model->rowCount() == 0;
+        c["stateSaysNoSession"] = state->text() == "No debug session.";
+        merge(c, record(folder, "isolated", "succeeded", script));
+        mReport["dock"] = c;
+        checks["dockShowsStackVariablesAndEvaluates"] = allTrue(c);
         mReport["checks"] = checks;
         finish(allTrue(checks));
     }
@@ -4179,7 +4407,8 @@ private:
 
     /** @brief UI-1 (the design mockup): the Automation tab's three groups and their buttons; the
      * run commands registered but not on the ribbon; the Panels buttons show their docks; the
-     * Console at the bottom beside Output, the Workspace on the left alone; the console's channel
+     * Console at the bottom beside Output, the Workspace on the left with only the hidden Debug
+     * dock behind it; the console's channel
      * tabs; the editor's status line. */
     void driveUiLayout()
     {
@@ -4263,7 +4492,8 @@ private:
         mReport["panels"] = panels;
         checks["panelButtonsShowTheirDocks"] = allTrue(panels);
 
-        // The Console along the bottom beside Output; the Workspace on the left, alone.
+        // The Console along the bottom beside Output; the Workspace on the left, alone among
+        // the shown docks.
         QJsonObject placement;
         auto *consoleDock = main->findChild<QDockWidget *>(prefix + "console");
         auto *workspaceDock = main->findChild<QDockWidget *>(prefix + "workspace");
@@ -4282,10 +4512,23 @@ private:
         placement["consoleBesideOutput"] = names(consoleDock).contains("dockExtensionOutput");
         placement["workspaceLeft"] = placement["workspaceArea"].toInt() == Qt::LeftDockWidgetArea;
         placement["workspaceAlone"] = workspaceDock && names(workspaceDock).isEmpty();
+        // The Debug dock sits behind the Workspace, hidden until a debug session pauses; a
+        // dock's tab bar lists only shown docks, so it is shown for the check.
+        auto *debuggerDock = main->findChild<QDockWidget *>(prefix + "debugger");
+        placement["debuggerHidden"] = debuggerDock && debuggerDock->isHidden();
+        if (debuggerDock)
+            debuggerDock->show();
+        placement["debuggerBehindTheWorkspace"] =
+            debuggerDock &&
+            waitFor([&] { return names(workspaceDock) == QStringList{prefix + "debugger"}; }, 5000);
+        if (debuggerDock)
+            debuggerDock->hide();
         mReport["placement"] = placement;
         checks["docksWhereTheDesignPutsThem"] =
             placement["consoleBottom"].toBool() && placement["consoleBesideOutput"].toBool() &&
-            placement["workspaceLeft"].toBool() && placement["workspaceAlone"].toBool();
+            placement["workspaceLeft"].toBool() && placement["workspaceAlone"].toBool() &&
+            placement["debuggerHidden"].toBool() &&
+            placement["debuggerBehindTheWorkspace"].toBool();
 
         // The editor's status line follows the cursor and says what Save does.
         QJsonObject status;

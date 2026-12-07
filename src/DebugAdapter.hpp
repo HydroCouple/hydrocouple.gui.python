@@ -18,6 +18,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 
 #include <functional>
@@ -59,7 +60,7 @@ private:
     void handle(const QJsonObject &message);
     void close();
 
-    QIODevice *mDevice = nullptr;
+    QPointer<QIODevice> mDevice; ///< Null once the device is gone, however that happened.
     QByteArray mBuffer;
     int mNextSeq = 1;
     bool mClosed = false;

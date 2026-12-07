@@ -64,6 +64,8 @@ openswmmvis_add_extension(swmmvis_python
             src/LanguageClient.cpp src/LanguageClient.hpp
             src/BreakpointModel.cpp src/BreakpointModel.hpp src/DebugAdapter.cpp
             src/DebugAdapter.hpp src/DebugSession.cpp src/DebugSession.hpp
+            src/DebugVariables.cpp src/DebugVariables.hpp src/DebugPanel.cpp src/DebugPanel.hpp
+            src/PanelHeading.hpp
             src/ToolCatalog.cpp src/ToolCatalog.hpp
             src/ToolPanel.cpp src/ToolPanel.hpp
             src/PythonStatusItem.cpp src/PythonStatusItem.hpp src/PythonStatusText.cpp
@@ -138,9 +140,11 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
     swmmvis_unit_test(python_status SOURCES src/PythonStatusText.cpp)
     swmmvis_unit_test(breakpoints SOURCES src/BreakpointModel.cpp src/CodeEdit.cpp
         tests/unit/fakes/FakeSettings.hpp LIBRARIES OpenSWMMVis::Sdk Qt6::Widgets)
+    swmmvis_unit_test(debug_variables SOURCES src/DebugVariables.cpp)
     swmmvis_unit_test(debug_adapter
-        SOURCES src/DebugAdapter.cpp src/DebugSession.cpp src/BreakpointModel.cpp
-        src/ConsoleModel.cpp ${_fakes} LIBRARIES OpenSWMMVis::Sdk Qt6::Widgets Qt6::Network)
+        SOURCES src/DebugAdapter.cpp src/DebugSession.cpp src/DebugVariables.cpp
+        src/BreakpointModel.cpp src/ConsoleModel.cpp ${_fakes}
+        LIBRARIES OpenSWMMVis::Sdk Qt6::Widgets Qt6::Network)
 
     add_test(NAME automation_includes COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_includes.cmake")
@@ -275,6 +279,20 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
             "-DSCRIPT=${PROJECT_SOURCE_DIR}/tests/scripts/debug_probe.py"
             -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
         set_tests_properties(automation_debug_isolated_in_app PROPERTIES TIMEOUT 360)
+        # Debugger D3: the Debug dock shows the paused stack and variables and evaluates
+        # expressions; it appears at the first pause and hides when the session ends.
+        add_test(NAME automation_debug_dock_in_app COMMAND "${CMAKE_COMMAND}"
+            "-DAPP=${SWMMVIS_APP}"
+            "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
+            "-DDRIVER_DIR=${CMAKE_BINARY_DIR}/test-plugins"
+            "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}"
+            "-DEVIDENCE=${_evidence_debug}/dock-in-app"
+            "-DQT_PLATFORM_PLUGINS=${SWMMVIS_QT_PLATFORM_PLUGINS}"
+            -DSCENARIO=debug-dock -DTIMEOUT=300
+            "-DMODEL=${PROJECT_SOURCE_DIR}/tests/data/weir_model.inp"
+            "-DSCRIPT=${PROJECT_SOURCE_DIR}/tests/scripts/debug_probe.py"
+            -P "${PROJECT_SOURCE_DIR}/tests/app/run_app_test.cmake")
+        set_tests_properties(automation_debug_dock_in_app PROPERTIES TIMEOUT 360)
         add_test(NAME automation_console_in_app COMMAND "${CMAKE_COMMAND}"
             "-DAPP=${SWMMVIS_APP}"
             "-DPLUGIN_DIR=${SWMMVIS_PYTHON_PLUGIN_DIR}"
