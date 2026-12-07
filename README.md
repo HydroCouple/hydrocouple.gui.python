@@ -501,6 +501,20 @@ inside SWMMVis the engine image and its libomp are loaded before any module need
 `automation_runtime_pins` checks that every platform's table is complete. Only macOS arm64 is
 built and tested so far.
 
+The runtime's `licenses/` folder holds the license texts of everything in it
+(`cmake/write_notices.py`):
+- the plugin's `LICENSE` and `NOTICE`;
+- `LICENSES/LGPL-3.0-only.txt`, which PySide6 and shiboken6 are used under; their wheels carry
+  no LGPL text;
+- `python/`: CPython's license and those of the libraries linked into it (OpenSSL, Tcl/Tk,
+  SQLite and others). The `install_only` archive leaves these out, so the build also downloads
+  the same build's full archive (pinned) and reads only `python/PYTHON.json` and
+  `python/licenses` from it;
+- `packages/<name>-<version>/`: each installed package's license files;
+- `THIRD_PARTY_NOTICES.txt`, which names each component, its license and its texts.
+
+The build fails if a third-party package has no license text.
+
 ## Build
 
 Requirements: the installed SWMMVis GUI SDK 1.13 with its engine component, the same Qt minor
@@ -523,7 +537,8 @@ Each test has one ctest label, its tier:
   host in `tests/unit/fakes/` (`automation_preflight` and `automation_unit_*`). Seconds;
   `ctest -L unit`.
 - `offline`: Python on the base runtime and checks of the sources, without the application:
-  `automation_includes`, `automation_runtime_pins`, `automation_runtime_rpaths` (macOS),
+  `automation_includes`, `automation_runtime_pins`, `automation_runtime_notices`,
+  `automation_runtime_rpaths` (macOS),
   `automation_environments`, `automation_toolscan`,
   `automation_coupling_templates`, `automation_qtguard`, `automation_imports`, and
   `automation_read_guard` when `-DSWMMVIS_ENGINE_IMAGE=<engine library>` names the engine image
@@ -546,6 +561,7 @@ Without `SWMMVIS_APP`, ctest runs the `unit` and `offline` tiers, as CI does.
 | `automation_unit_python_status` | The status bar's Python item: the base's version as pinned (Windows's `Lib/site-packages` names none), the environment Python will start in (the project's, else the default) or runs in, the restart reason while it runs, why it cannot start. |
 | `automation_includes` | Code includes only the SDK, Qt, CPython, engine public C headers, the standard library, loader headers and this repository's headers. |
 | `automation_runtime_pins` | Every platform's table in `cmake/RuntimePins.cmake` has every key, https URLs, SHA-256 sums, and a runtime and wheels built for that platform and the pinned Python and PySide6 versions; the PySide6 trim (`cmake/PySide6Keep.cmake`) keeps the same modules and the library they link from each platform's wheel (`tests/data/pyside6-6.9.3`), never the wheel's own Qt. |
+| `automation_runtime_notices` | The runtime's `licenses/` holds `LICENSE`, `NOTICE`, the LGPL-3.0 text and `THIRD_PARTY_NOTICES.txt`. There, every installed package but `swmmvis` and CPython has an entry, CPython's and OpenSSL's texts are named, and every entry names license files that exist. |
 | `automation_runtime_rpaths` | macOS: no Mach-O file of the staged runtime, or of the `openswmm` wheel in `wheels/` that environments install, has an absolute `LC_RPATH` (a build machine's folder, such as the engine install's `lib/` or Homebrew's libomp). |
 | `automation_first_use_in_app` | The real SWMMVis (`SWMMVIS_APP`) with this plugin and a test driver: no Python before first use; first use starts it, reads the marker, passes the preflight and prints the tag to Output; one engine image, counted the same way by the preflight and by the conformance test's rule; a second use does not restart Python; the run leaves the bundled runtime unchanged. |
 | `automation_read_guard` | The read guard on a real borrowed solver (`SWMMVIS_ENGINE_IMAGE`, or the application's engine image; `tests/data/weir_model.inp`): reads, catalog read methods and container reads pass; property sets, write, structural and file methods, uncatalogued and private members, and item assignment are refused; views go stale when the borrow ends. |

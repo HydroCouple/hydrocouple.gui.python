@@ -3,7 +3,8 @@
 # modules from each platform's wheel.
 # @details Script mode: cmake -DSOURCE_DIR=<repository> -P tests/check_runtime_pins.cmake. Each
 # table in cmake/RuntimePins.cmake must have every key, https URLs, SHA-256 sums, and files that
-# name its platform and the pinned Python and PySide6 versions. The trim rule
+# name its platform and the pinned Python and PySide6 versions; the license texts must come from
+# the full archive of the runtime's own build. The trim rule
 # (cmake/PySide6Keep.cmake) is applied to the PySide6 folder of each wheel, as listed in
 # tests/data/pyside6-6.9.3; only the package core, the QtCore, QtGui and QtWidgets bindings, the
 # library they link and, on Windows, the C++ runtime may stay, never the wheel's own Qt.
@@ -52,6 +53,14 @@ foreach(_platform IN LISTS _platforms)
     if(NOT _runtime MATCHES "/cpython-${SWMMVIS_BASE_PYTHON_VERSION}\\.[0-9]+%2B[0-9]+-${_triple_${_platform}}-install_only\\.tar\\.gz$")
         list(APPEND _errors "${_platform}: the runtime is not the ${_triple_${_platform}} "
             "install_only build of CPython ${SWMMVIS_BASE_PYTHON_VERSION}: ${_runtime}")
+    endif()
+    # The license texts come from the same build's full archive.
+    string(REGEX REPLACE "install_only\\.tar\\.gz$" "" _build "${_runtime}")
+    set(_full "${SWMMVIS_PIN_${_platform}_PYTHON_LICENSES_URL}")
+    string(FIND "${_full}" "${_build}" _at)
+    if(NOT _at EQUAL 0 OR NOT _full MATCHES "-(pgo%2Blto|pgo)-full\\.tar\\.zst$")
+        list(APPEND _errors "${_platform}: the license texts are not from the runtime's full "
+            "archive: ${_full}")
     endif()
     foreach(_wheel NUMPY RUFF PYSIDE6 SHIBOKEN6)
         set(_url "${SWMMVIS_PIN_${_platform}_${_wheel}_WHEEL_URL}")

@@ -139,6 +139,9 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_includes.cmake")
     add_test(NAME automation_runtime_pins COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_runtime_pins.cmake")
+    add_test(NAME automation_runtime_notices COMMAND "${CMAKE_COMMAND}"
+        "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}" "-DSITE_RELATIVE=${SWMMVIS_PYTHON_SITE_RELATIVE}"
+        -P "${PROJECT_SOURCE_DIR}/tests/check_runtime_notices.cmake")
     if(APPLE)
         add_test(NAME automation_runtime_rpaths COMMAND "${CMAKE_COMMAND}"
             "-DRUNTIME_DIR=${SWMMVIS_PYTHON_RUNTIME_DIR}" "-DWORK_DIR=${CMAKE_BINARY_DIR}/rpath-check"

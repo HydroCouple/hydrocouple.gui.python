@@ -9,7 +9,8 @@
 # package 2d, PySide6 (QtCore, QtGui, QtWidgets) and shiboken6 from the official 6.9.3 wheels,
 # with their own Qt removed: they run on the application's Qt, whose version they must equal.
 # Every download is checked against its SHA-256. RuntimePins.cmake pins them for macOS arm64 and
-# x86_64, Linux x86_64 and Windows x64.
+# x86_64, Linux x86_64 and Windows x64. The runtime's licenses/ folder holds the license texts of
+# all of it (write_notices.py).
 # @author Caleb Buahin <caleb.buahin@gmail.com>
 # @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -92,6 +93,8 @@ add_custom_command(OUTPUT ${_swmmvis_python_outputs}
     COMMAND "${CMAKE_COMMAND}"
         "-DRUNTIME_URL=${SWMMVIS_PYTHON_RUNTIME_URL}"
         "-DRUNTIME_SHA256=${SWMMVIS_PYTHON_RUNTIME_SHA256}"
+        "-DLICENSES_URL=${SWMMVIS_PYTHON_LICENSES_URL}"
+        "-DLICENSES_SHA256=${SWMMVIS_PYTHON_LICENSES_SHA256}"
         "-DNUMPY_URL=${SWMMVIS_NUMPY_WHEEL_URL}"
         "-DNUMPY_SHA256=${SWMMVIS_NUMPY_WHEEL_SHA256}"
         "-DRUFF_URL=${SWMMVIS_RUFF_WHEEL_URL}"
@@ -116,6 +119,9 @@ add_custom_command(OUTPUT ${_swmmvis_python_outputs}
             "${PROJECT_SOURCE_DIR}/cmake/RuntimePins.cmake"
             "${PROJECT_SOURCE_DIR}/cmake/PySide6Keep.cmake"
             "${PROJECT_SOURCE_DIR}/cmake/strip_wheel_rpaths.py"
+            "${PROJECT_SOURCE_DIR}/cmake/write_notices.py"
+            "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/NOTICE"
+            "${PROJECT_SOURCE_DIR}/LICENSES/LGPL-3.0-only.txt"
     COMMENT "Staging the base Python runtime beside the plugin"
     VERBATIM)
 

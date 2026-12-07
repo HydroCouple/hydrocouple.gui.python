@@ -8,7 +8,10 @@
 # wheels/, so no environment can install the full wheel; their own Qt and every module but
 # QtCore, QtGui and QtWidgets are removed, and on macOS the build fails if what is kept links
 # another Qt framework. On macOS the openswmm wheel is first copied without the build machine's
-# LC_RPATHs (strip_wheel_rpaths.py, in WORK_DIR); the base and wheels/ get that copy.
+# LC_RPATHs (strip_wheel_rpaths.py, in WORK_DIR); the base and wheels/ get that copy. Last,
+# write_notices.py writes licenses/ beside python/: the license texts of the runtime and of every
+# package in it, with THIRD_PARTY_NOTICES.txt. CPython's texts come from the same build's full
+# archive, of which only python/PYTHON.json and python/licenses are unpacked.
 # @author Caleb Buahin <caleb.buahin@gmail.com>
 # @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -27,6 +30,7 @@ function(_fetch url sha256 out)
     set(${out} "${_file}" PARENT_SCOPE)
 endfunction()
 _fetch("${RUNTIME_URL}" "${RUNTIME_SHA256}" _archive)
+_fetch("${LICENSES_URL}" "${LICENSES_SHA256}" _full_archive)
 _fetch("${NUMPY_URL}" "${NUMPY_SHA256}" _numpy)
 _fetch("${RUFF_URL}" "${RUFF_SHA256}" _ruff)
 _fetch("${PYSIDE6_URL}" "${PYSIDE6_SHA256}" _pyside6)
@@ -125,6 +129,19 @@ if(NOT _wheel_tag STREQUAL HOST_ABI_TAG)
     message(FATAL_ERROR "The openswmm wheel was built for engine ABI '${_wheel_tag}'; the SDK "
         "names '${HOST_ABI_TAG}'")
 endif()
-file(WRITE "${STAMP}" "${RUNTIME_URL}\n${NUMPY_URL}\n${RUFF_URL}\n${LANGUAGE_SERVER_WHEELS}\n"
-    "${OPENSWMM_WHEEL}\n${PYSIDE6_URL}\n${SHIBOKEN6_URL}\n${_wheel_tag}\n")
+file(REMOVE_RECURSE "${WORK_DIR}/notices")
+file(ARCHIVE_EXTRACT INPUT "${_full_archive}" DESTINATION "${WORK_DIR}/notices"
+    PATTERNS "python/PYTHON.json" "python/licenses/*")
+execute_process(COMMAND "${_python}" -I "${CMAKE_CURRENT_LIST_DIR}/write_notices.py"
+        "${RUNTIME_DIR}" "${SITE_RELATIVE}" "${WORK_DIR}/notices/python"
+        "${CMAKE_CURRENT_LIST_DIR}/.."
+    RESULT_VARIABLE _notices OUTPUT_FILE "${LOG_DIR}/write-notices.log"
+    ERROR_FILE "${LOG_DIR}/write-notices.log")
+if(NOT _notices EQUAL 0)
+    message(FATAL_ERROR "Writing the runtime's license notices failed; see "
+        "${LOG_DIR}/write-notices.log")
+endif()
+file(WRITE "${STAMP}" "${RUNTIME_URL}\n${LICENSES_URL}\n${NUMPY_URL}\n${RUFF_URL}\n"
+    "${LANGUAGE_SERVER_WHEELS}\n${OPENSWMM_WHEEL}\n${PYSIDE6_URL}\n${SHIBOKEN6_URL}\n"
+    "${_wheel_tag}\n")
 message(STATUS "Base runtime staged in ${RUNTIME_DIR}/python (engine ABI ${_wheel_tag})")

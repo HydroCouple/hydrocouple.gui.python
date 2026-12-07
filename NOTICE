@@ -13,18 +13,24 @@ OpenSWMM engine.
 
 BUNDLED PYTHON RUNTIME AND PACKAGES
 
-The build downloads a CPython runtime and Python packages, pinned by URL and
-SHA-256 in cmake/BaseRuntime.cmake, and places them beside the plugin. They are
-separately licensed by their respective copyright holders: CPython under the
-PSF License Agreement; NumPy under BSD-3-Clause; ruff under MIT; the language
-server (jedi-language-server, jedi, parso, lsprotocol, cattrs, attrs) under MIT;
-pygls, importlib_metadata and lazy-importer under Apache-2.0; typing_extensions
-under PSF-2.0; zipp under MIT; docstring-to-markdown under LGPL-2.1-or-later.
-The openswmm bindings come from the OpenSWMM engine build. README.md lists each
-package and version. The full license texts of these components are added to
-this repository and to the application's third-party notices when the plugin is
-packaged for distribution; preserve the applicable notices when redistributing
-the runtime.
+The build downloads a CPython runtime from python-build-standalone and Python
+packages, pinned by URL and SHA-256 in cmake/RuntimePins.cmake and
+cmake/BaseRuntime.cmake, and places them beside the plugin. They are separately
+licensed by their respective copyright holders: CPython under the PSF License
+Agreement, and the libraries linked into it under their own licenses; NumPy
+under BSD-3-Clause and the licenses of the code it bundles; ruff and pip under
+MIT; the language server (jedi-language-server, jedi, parso, lsprotocol, cattrs,
+attrs) under MIT; pygls, importlib_metadata and lazy-importer under Apache-2.0;
+typing_extensions under PSF-2.0; zipp under MIT; docstring-to-markdown under
+LGPL-2.1-or-later; PySide6_Essentials and shiboken6 under LGPL-3.0-only, whose
+text is in LICENSES/LGPL-3.0-only.txt. The openswmm bindings come from the
+OpenSWMM engine build, under the engine's license. README.md lists each package
+and version.
+
+The build writes swmmvis_python/licenses/: this LICENSE and NOTICE, the license
+texts of the runtime and of every package in it, and THIRD_PARTY_NOTICES.txt,
+which names each component, its license and its texts. Preserve that folder
+when redistributing the runtime.
 
 Qt is separately licensed by its copyright holders.
 
