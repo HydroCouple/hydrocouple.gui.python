@@ -77,6 +77,7 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
     target_compile_definitions(test_preflight PRIVATE
         SWMMVIS_TEST_VERIFICATION_DIRECTORY="${_evidence}/preflight")
     add_test(NAME automation_preflight COMMAND test_preflight)
+    set_tests_properties(automation_preflight PROPERTIES LABELS unit)
 
     # Unit tier: the plugin's models and controllers without the application (label `unit`).
     # tests/unit/test_<name>.cpp; evidence in tests/verification/automation_2026-12/unit/<name>.
@@ -438,4 +439,17 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         set_tests_properties(automation_participant_dock_in_app PROPERTIES TIMEOUT 360)
     endif()
 
+    # Tiers: each test is `unit` (labelled above: no application, no Python), `in_app` (the
+    # application with the test driver) or `offline` (Python and checks without the application).
+    get_property(_tests DIRECTORY PROPERTY TESTS)
+    foreach(_test IN LISTS _tests)
+        get_test_property(${_test} LABELS _labels)
+        if(_labels)
+            continue()
+        elseif(_test MATCHES "_in_app$")
+            set_tests_properties(${_test} PROPERTIES LABELS in_app)
+        else()
+            set_tests_properties(${_test} PROPERTIES LABELS offline)
+        endif()
+    endforeach()
 endif()

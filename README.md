@@ -510,11 +510,19 @@ ctest --test-dir build/release --output-on-failure
 
 Point SWMMVis at `build/release/plugins/gui` (Plugins dialog, or `SWMMVIS_GUI_EXTENSION_PATH`).
 
-Without `SWMMVIS_APP`, ctest runs only the tests that need no application, as CI does:
-`automation_preflight`, `automation_includes`, `automation_environments`, `automation_toolscan`,
-`automation_coupling_templates`, `automation_qtguard`, `automation_imports`, and
-`automation_read_guard` when `-DSWMMVIS_ENGINE_IMAGE=<engine library>` names the engine image
-(with the application, it defaults to the application's own).
+Each test has one ctest label, its tier:
+- `unit`: the plugin's models and controllers without the application or Python, against the fake
+  host in `tests/unit/fakes/` (`automation_preflight` and `automation_unit_*`). Seconds;
+  `ctest -L unit`.
+- `offline`: Python on the base runtime and checks of the sources, without the application:
+  `automation_includes`, `automation_environments`, `automation_toolscan`,
+  `automation_coupling_templates`, `automation_qtguard`, `automation_imports`, and
+  `automation_read_guard` when `-DSWMMVIS_ENGINE_IMAGE=<engine library>` names the engine image
+  (with the application, it defaults to the application's own).
+- `in_app`: the real SWMMVis with this plugin and the test driver (`*_in_app`); registered only
+  with `SWMMVIS_APP`.
+
+Without `SWMMVIS_APP`, ctest runs the `unit` and `offline` tiers, as CI does.
 
 ## Tests
 
@@ -556,8 +564,8 @@ Test output stays in `tests/verification/automation_2026-12/`, one folder per ru
 `.github/workflows/`; the two that build run on macOS arm64 (`macos-15`):
 - `build_and_test.yml` (pushes, pull requests, on demand): builds openswmm.engine, the GUI SDK
   against it (`SWMMVIS_SDK_ONLY=ON` with `OPENSWMMENGINE_INSTALL_DIR`), the external-engine
-  `openswmm` wheel and the plugin, then runs the tests that need no application. On demand, the
-  inputs `gui_sdk_ref` and `engine_ref` choose the GUI and engine refs.
+  `openswmm` wheel and the plugin, then runs the `unit` tier, then the `offline` tier. On demand,
+  the inputs `gui_sdk_ref` and `engine_ref` choose the GUI and engine refs.
 - `in_app.yml` (nightly, on demand): builds SWMMVis from the GUI ref with the GUI's own
   configuration and runs every test, in the application too.
 - `lint.yml`: clang-format 19 on the changed C++ lines, `ruff check` with the runtime's ruff

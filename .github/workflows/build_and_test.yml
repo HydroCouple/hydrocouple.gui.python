@@ -2,8 +2,8 @@ name: Build and offline tests
 
 # The plugin needs an engine, the GUI SDK built against that engine, and the external-engine
 # openswmm wheel of the same engine. This workflow builds the three in that order, then the plugin,
-# then runs the tests that need no SWMMVis application. Only macOS arm64 is pinned so far
-# (cmake/BaseRuntime.cmake).
+# then runs the tests that need no SWMMVis application: the unit tier first (ctest label `unit`),
+# then the rest (`offline`). Only macOS arm64 is pinned so far (cmake/BaseRuntime.cmake).
 
 on:
   push:
@@ -173,8 +173,12 @@ jobs:
       - name: Build
         run: cmake --build build
 
+      # The models and controllers without the application or Python: quick, and first.
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure -L unit
+
       - name: Offline tests
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure -L offline
 
       # The tests' evidence (run folders, logs), so a failure can be reviewed without a rerun.
       - name: Upload test evidence
