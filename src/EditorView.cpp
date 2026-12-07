@@ -7,6 +7,7 @@
  * @license GPL-3.0-or-later
  */
 #include "EditorView.hpp"
+#include "AutomationIcons.hpp"
 #include "CodeEdit.hpp"
 #include "EditorController.hpp"
 #include "RunController.hpp"
@@ -326,7 +327,11 @@ void EditorView::replace(bool all)
 
 QWidget *EditorViewFactory::create(IModelInstance *, ExtensionHost *)
 {
-    return mController ? mController->createView() : nullptr;
+    auto *view = mController ? mController->createView() : nullptr;
+    // The view's window icon is its tab's icon: this document holds a Python script.
+    if (view)
+        view->setWindowIcon(automationIcon(AutomationIcon::ScriptDocument));
+    return view;
 }
 
 QJsonObject EditorViewFactory::saveState(QWidget *view) const

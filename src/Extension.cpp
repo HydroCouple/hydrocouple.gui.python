@@ -26,6 +26,7 @@
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
  * @license GPL-3.0-or-later
  */
+#include "AutomationIcons.hpp"
 #include "ConsoleModel.hpp"
 #include "ConsolePanel.hpp"
 #include "EditorController.hpp"
@@ -105,6 +106,7 @@ public:
         api->setParticipants(mParticipants);
         auto *check = new QAction(tr("Check Python"), host->lifetime());
         check->setToolTip(tr("Start Python if needed and print the engine ABI tag to Output"));
+        check->setIcon(automationIcon(AutomationIcon::CheckPython));
         connect(check, &QAction::triggered, mSession, &PythonSession::printEngineAbiTag);
         auto *console = new ConsoleModel(host->lifetime());
         console->setObjectName("ext." + info().id + ".console.model");
@@ -245,6 +247,7 @@ public:
         mEditor = editor;
         auto *open = new QAction(tr("Open Script"), host->lifetime());
         open->setToolTip(tr("Open a Python file in an editor tab"));
+        open->setIcon(automationIcon(AutomationIcon::OpenScript));
         connect(open, &QAction::triggered, editor, [host, editor]() {
             const auto path = QFileDialog::getOpenFileName(
                 host->ui()->mainWindow(), tr("Open Python Script"), {}, tr("Python files (*.py)"));
@@ -253,6 +256,7 @@ public:
         });
         auto *newTool = new QAction(tr("New Tool"), host->lifetime());
         newTool->setToolTip(tr("Make a Python tool for the Analysis Toolbox from a template"));
+        newTool->setIcon(automationIcon(AutomationIcon::NewTool));
         connect(newTool, &QAction::triggered, editor, [host, editor]() {
             bool ok = false;
             const auto title = QInputDialog::getText(host->ui()->mainWindow(), tr("New Tool"),
@@ -263,6 +267,7 @@ public:
         auto *newCoupling = new QAction(tr("New Coupling Run"), host->lifetime());
         newCoupling->setToolTip(
             tr("Make a coupling run in the workspace from a template SWMMVis ships"));
+        newCoupling->setIcon(automationIcon(AutomationIcon::NewCoupling));
         connect(newCoupling, &QAction::triggered, editor, [host, editor]() {
             QStringList titles, files;
             for (const auto &value : editor->couplingTemplates()) {
@@ -293,27 +298,30 @@ public:
         });
         // Panels: show and raise a dock. The SDK shows only the plugin's own docks, so the
         // Analysis Toolbox is found by the host's object name; the button is off without it.
-        const auto panel = [host](const QString &text, const QString &tip,
+        const auto panel = [host](const QString &text, const QString &tip, AutomationIcon icon,
                                   const std::function<void()> &show) {
             auto *action = new QAction(text, host->lifetime());
             action->setToolTip(tip);
+            action->setIcon(automationIcon(icon));
             connect(action, &QAction::triggered, host->lifetime(), show);
             return action;
         };
-        auto *showWorkspace = panel(tr("Workspace"), tr("Show the Workspace panel"),
-                                    [host]() { host->ui()->showDock("workspace"); });
-        auto *showConsole = panel(tr("Python Console"), tr("Show the Python Console"),
-                                  [host]() { host->ui()->showDock("console"); });
+        auto *showWorkspace =
+            panel(tr("Workspace"), tr("Show the Workspace panel"), AutomationIcon::Workspace,
+                  [host]() { host->ui()->showDock("workspace"); });
+        auto *showConsole =
+            panel(tr("Python Console"), tr("Show the Python Console"), AutomationIcon::Console,
+                  [host]() { host->ui()->showDock("console"); });
         const auto toolbox = [host]() {
             return host->ui()->mainWindow()->findChild<QDockWidget *>("dockWidgetAnalysisToolBox");
         };
-        auto *showToolbox =
-            panel(tr("Analysis Toolbox"), tr("Show the Analysis Toolbox"), [toolbox]() {
-                if (auto *dock = toolbox()) {
-                    dock->show();
-                    dock->raise();
-                }
-            });
+        auto *showToolbox = panel(tr("Analysis Toolbox"), tr("Show the Analysis Toolbox"),
+                                  AutomationIcon::Toolbox, [toolbox]() {
+                                      if (auto *dock = toolbox()) {
+                                          dock->show();
+                                          dock->raise();
+                                      }
+                                  });
         showToolbox->setEnabled(toolbox() != nullptr);
         // The run commands stay registered (command palette, shortcuts); the editor and the
         // Workspace dock show them, so the ribbon does not (the design mockup, A1).

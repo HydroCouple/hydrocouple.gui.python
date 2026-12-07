@@ -4120,6 +4120,38 @@ private:
         mReport["status"] = status;
         checks["editorStatusLine"] = allTrue(status);
 
+        // The design's icons: on every Automation ribbon button, and on the script's tab, which
+        // shows the icon the editor view sets (the host copies it to the tab).
+        QJsonObject icons;
+        for (const auto &id : {"check", "open-script", "new-tool", "new-coupling", "show-workspace",
+                               "show-console", "show-toolbox"})
+            icons[id] = false;
+        for (auto *button : bar ? bar->findChildren<QToolButton *>() : QList<QToolButton *>{})
+            if (auto *action = button->defaultAction();
+                action && icons.contains(action->objectName().mid(prefix.size())))
+                icons[action->objectName().mid(prefix.size())] =
+                    !action->icon().isNull() && !button->icon().pixmap(24).isNull();
+        QMdiSubWindow *scriptTab = nullptr;
+        for (auto *widget = text ? text->parentWidget() : nullptr; widget && !scriptTab;
+             widget = widget->parentWidget())
+            scriptTab = qobject_cast<QMdiSubWindow *>(widget);
+        auto *area = scriptTab ? scriptTab->mdiArea() : nullptr;
+        auto *tabBar = area ? area->findChild<QTabBar *>() : nullptr;
+        icons["scriptViewSetsItsIcon"] = scriptTab &&
+                                         scriptTab->widget()->testAttribute(Qt::WA_SetWindowIcon) &&
+                                         !scriptTab->widget()->windowIcon().pixmap(16).isNull();
+        icons["scriptTabShowsIt"] =
+            scriptTab && tabBar &&
+            tabBar->tabIcon(int(area->subWindowList().indexOf(scriptTab))).cacheKey() ==
+                scriptTab->widget()->windowIcon().cacheKey();
+        mReport["icons"] = icons;
+        if (bar)
+            mReport["ribbonImage"] =
+                bar->grab().save(QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT"))
+                                     .dir()
+                                     .filePath("ui-ribbon.png"));
+        checks["designIcons"] = allTrue(icons);
+
         // The console's channels are tabs: REPL first; Problems counts the open files' problems.
         QJsonObject tabs;
         auto *channels = main->findChild<QTabBar *>(prefix + "console.channels");

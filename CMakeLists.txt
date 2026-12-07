@@ -7,7 +7,7 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build configuration" FORCE)
 endif()
 find_package(OpenSWMMVisSdk 1.13 CONFIG REQUIRED)
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Svg)
 include(cmake/BaseRuntime.cmake)
 
 # The bridge is the only target that links CPython. It sits in the runtime folder and finds
@@ -46,6 +46,8 @@ openswmmvis_add_extension(swmmvis_python
             src/ToolCatalog.cpp src/ToolCatalog.hpp
             src/ToolPanel.cpp src/ToolPanel.hpp
             src/PythonStatusItem.cpp src/PythonStatusItem.hpp
+            src/AutomationIcons.cpp src/AutomationIcons.hpp
+            resources/swmmvis_automation_icons.qrc
             src/bridge/swmmvis_bridge.h)
 target_compile_features(swmmvis_python PRIVATE cxx_std_20)
 target_compile_definitions(swmmvis_python PRIVATE
@@ -53,8 +55,8 @@ target_compile_definitions(swmmvis_python PRIVATE
     SWMMVIS_BRIDGE_FILE_NAME="$<TARGET_FILE_NAME:swmmvis_python_bridge>"
     SWMMVIS_LIBPYTHON_RELATIVE="${SWMMVIS_PYTHON_LIBRARY_RELATIVE}"
     SWMMVIS_SITE_RELATIVE="${SWMMVIS_PYTHON_SITE_RELATIVE}")
-target_link_libraries(swmmvis_python PRIVATE ${CMAKE_DL_LIBS})
-set_target_properties(swmmvis_python PROPERTIES
+target_link_libraries(swmmvis_python PRIVATE Qt6::Svg ${CMAKE_DL_LIBS})
+set_target_properties(swmmvis_python PROPERTIES AUTORCC ON
     LIBRARY_OUTPUT_DIRECTORY "${SWMMVIS_PYTHON_PLUGIN_DIR}"
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 add_dependencies(swmmvis_python swmmvis_python_bridge)
@@ -86,6 +88,17 @@ if(SWMMVIS_PYTHON_BUILD_TESTS)
         SWMMVIS_TEST_VERIFICATION_DIRECTORY="${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/unit/environment_model")
     add_test(NAME automation_unit_environment_model COMMAND test_environment_model)
     set_tests_properties(automation_unit_environment_model PROPERTIES LABELS unit TIMEOUT 60)
+    add_executable(test_automation_icons tests/unit/test_automation_icons.cpp
+        src/AutomationIcons.cpp src/AutomationIcons.hpp resources/swmmvis_automation_icons.qrc)
+    set_target_properties(test_automation_icons PROPERTIES AUTOMOC ON AUTORCC ON)
+    target_compile_features(test_automation_icons PRIVATE cxx_std_20)
+    target_include_directories(test_automation_icons PRIVATE src)
+    target_link_libraries(test_automation_icons PRIVATE Qt6::Widgets Qt6::Svg Qt6::Test)
+    target_compile_definitions(test_automation_icons PRIVATE
+        SWMMVIS_TEST_VERIFICATION_DIRECTORY="${PROJECT_SOURCE_DIR}/tests/verification/automation_2026-12/unit/automation_icons")
+    add_test(NAME automation_unit_automation_icons COMMAND test_automation_icons)
+    set_tests_properties(automation_unit_automation_icons PROPERTIES LABELS unit TIMEOUT 60
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_test(NAME automation_includes COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/check_includes.cmake")

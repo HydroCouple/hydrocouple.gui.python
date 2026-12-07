@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (c) 2026 Caleb Buahin. All rights reserved. -->
+<RCC>
+  <qresource prefix="/swmmvis/automation/icons">
+    <file alias="check-python.svg">icons/check-python.svg</file>
+    <file alias="open-script.svg">icons/open-script.svg</file>
+    <file alias="new-tool.svg">icons/new-tool.svg</file>
+    <file alias="new-coupling.svg">icons/new-coupling.svg</file>
+    <file alias="workspace.svg">icons/workspace.svg</file>
+    <file alias="console.svg">icons/console.svg</file>
+    <file alias="toolbox.svg">icons/toolbox.svg</file>
+    <file alias="script-document.svg">icons/script-document.svg</file>
+  </qresource>
+</RCC>

@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (c) 2026 Caleb Buahin. All rights reserved. -->
+<!-- New Coupling Run: two linked circles (the design mockup). -->
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.5 12a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0z M13.5 12a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0z" stroke="#777777" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M10.5 12h3" stroke="#0071BF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
