@@ -30,6 +30,9 @@ public:
     /** @brief Add a channel; GUI thread. An existing channel keeps its title and lines.
      * @param[in] id Channel identity. @param[in] title Name shown to the user. */
     void addChannel(const QString &id, const QString &title);
+    /** @brief Rename a channel, such as Problems with its count; GUI thread.
+     * @param[in] id Channel identity; unknown channels are ignored. @param[in] title New name. */
+    void setTitle(const QString &id, const QString &title);
     /** @brief Append one line to a channel, adding the channel if needed; any thread. */
     void append(const QString &channel, const QString &line);
     /** @brief Set the prompt for a statement that needs more lines, or not; any thread. */
@@ -45,6 +48,8 @@ public:
 signals:
     /** @brief A channel was added. */
     void channelAdded(const QString &channel);
+    /** @brief A channel's title changed. */
+    void titleChanged(const QString &channel);
     /** @brief A line was appended to a channel. */
     void lineAppended(const QString &channel, const QString &line);
     /** @brief The prompt changed. */

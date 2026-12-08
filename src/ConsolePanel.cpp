@@ -10,7 +10,6 @@
 #include "ConsoleModel.hpp"
 #include "PythonSession.hpp"
 
-#include <QComboBox>
 #include <QCoreApplication>
 #include <QFontDatabase>
 #include <QHBoxLayout>
@@ -18,6 +17,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QTabBar>
 #include <QVBoxLayout>
 
 using namespace OpenSWMM::Sdk;
@@ -30,9 +30,14 @@ ConsolePanel::ConsolePanel(ConsoleModel *model, PythonSession *session, const QS
 {
     setObjectName(name);
     const auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    mChannels = new QComboBox(this);
+    mChannels = new QTabBar(this);
     mChannels->setObjectName(name + ".channels");
-    mChannels->setToolTip(tr("The REPL, or the output of one run"));
+    mChannels->setToolTip(tr("The REPL, the output of one run, Problems, an environment's jobs or "
+                             "the language server"));
+    mChannels->setDocumentMode(true);
+    mChannels->setExpanding(false);
+    mChannels->setUsesScrollButtons(true);
+    mChannels->setElideMode(Qt::ElideMiddle);
     mText = new QPlainTextEdit(this);
     mText->setObjectName(name + ".text");
     mText->setReadOnly(true);
@@ -55,22 +60,29 @@ ConsolePanel::ConsolePanel(ConsoleModel *model, PythonSession *session, const QS
     layout->addWidget(mText, 1);
     layout->addLayout(input);
 
+    const auto addTab = [this](const QString &channel) {
+        mChannels->setTabData(mChannels->addTab(mModel->title(channel)), channel);
+    };
     for (const auto &channel : model->channels())
-        mChannels->addItem(model->title(channel), channel);
-    showChannel(ConsoleModel::repl);
-    connect(mChannels, &QComboBox::currentIndexChanged, this, [this](int index) {
+        addTab(channel);
+    connect(mChannels, &QTabBar::currentChanged, this, [this](int index) {
         if (!mModel || index < 0)
             return;
-        mText->setPlainText(mModel->lines(mChannels->itemData(index).toString()).join('\n'));
+        mText->setPlainText(mModel->lines(mChannels->tabData(index).toString()).join('\n'));
         mText->moveCursor(QTextCursor::End);
     });
-    connect(model, &ConsoleModel::channelAdded, this, [this](const QString &channel) {
-        mChannels->addItem(mModel->title(channel), channel);
+    showChannel(ConsoleModel::repl);
+    connect(model, &ConsoleModel::channelAdded, this, [this, addTab](const QString &channel) {
+        addTab(channel);
         showChannel(channel); // a run that starts shows its output
+    });
+    connect(model, &ConsoleModel::titleChanged, this, [this](const QString &channel) {
+        if (const int index = indexOf(channel); index >= 0)
+            mChannels->setTabText(index, mModel->title(channel));
     });
     connect(model, &ConsoleModel::lineAppended, this,
             [this](const QString &channel, const QString &line) {
-                if (mChannels->currentData().toString() == channel)
+                if (mChannels->tabData(mChannels->currentIndex()).toString() == channel)
                     mText->appendPlainText(line);
             });
     connect(model, &ConsoleModel::promptChanged, this,
@@ -92,9 +104,17 @@ bool ConsolePanel::eventFilter(QObject *object, QEvent *event)
     return QWidget::eventFilter(object, event);
 }
 
+int ConsolePanel::indexOf(const QString &channel) const
+{
+    for (int index = 0; index < mChannels->count(); ++index)
+        if (mChannels->tabData(index).toString() == channel)
+            return index;
+    return -1;
+}
+
 void ConsolePanel::showChannel(const QString &channel)
 {
-    const int index = mChannels->findData(channel);
+    const int index = indexOf(channel);
     if (index >= 0)
         mChannels->setCurrentIndex(index);
 }
@@ -140,6 +160,11 @@ QString ConsolePanelFactory::title() const
 Qt::DockWidgetArea ConsolePanelFactory::defaultArea() const
 {
     return Qt::BottomDockWidgetArea;
+}
+
+QString ConsolePanelFactory::tabifyWith() const
+{
+    return QStringLiteral("dockExtensionOutput");
 }
 
 QWidget *ConsolePanelFactory::create(ExtensionHost *)

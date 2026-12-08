@@ -70,10 +70,28 @@ def make_tool_wheel(folder):
     })
 
 
+def make_extension_wheel(folder):
+    """``swmmvis-demo-extension`` 1.0: the demo and broken extensions of ``tests/data/extensions``,
+    as ``swmmvis.extensions`` entry points ``demo`` and ``broken``."""
+    data = Path(__file__).resolve().parents[1] / "data" / "extensions"
+    return make_wheel(folder, "swmmvis-demo-extension", "1.0", extra={
+        # The package make_wheel writes for the distribution's name carries the demo itself.
+        "swmmvis_demo_extension/__init__.py": (data / "swmmvis_demo_extension.py").read_text(),
+        "swmmvis_broken_extension.py": (data / "swmmvis_broken_extension.py").read_text(),
+        "{info}/entry_points.txt": "[swmmvis.extensions]\n"
+                                   "demo = swmmvis_demo_extension:Demo\n"
+                                   "broken = swmmvis_broken_extension:Broken\n",
+        "{info}/METADATA": "Metadata-Version: 2.1\nName: swmmvis-demo-extension\nVersion: 1.0\n"
+                           "License: GPL-3.0-or-later\n",
+    })
+
+
 if __name__ == "__main__":
     import sys
 
     if sys.argv[1] == "--tool-package":
         print(make_tool_wheel(sys.argv[2]))
+    elif sys.argv[1] == "--extension-package":
+        print(make_extension_wheel(sys.argv[2]))
     else:
         print(make_wheel(*sys.argv[1:4]))

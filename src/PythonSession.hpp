@@ -29,6 +29,8 @@ class IConsole;
 namespace SwmmvisAutomation
 {
 class HostApi;
+class Participants;
+class PythonExtensions;
 
 /** @brief Embedded interpreter state for one plugin instance; GUI thread only. */
 class PythonSession final : public QObject
@@ -50,13 +52,14 @@ class PythonSession final : public QObject
     Q_PROPERTY(int openMpImages READ openMpImages NOTIFY changed)
     /** @brief Interpreter starts made by this session: 0 or 1. */
     Q_PROPERTY(int starts READ starts NOTIFY changed)
-    /** @brief The environment Python runs in (`base` for the runtime itself), once running. */
+    /** @brief The environment Python runs in, once running; never `base`. */
     Q_PROPERTY(QString environment READ environment NOTIFY changed)
 public:
-    /** @brief Where Python starts: the base runtime, or an environment made from it. */
+    /** @brief Where Python starts: an environment made from the base runtime, never the base. */
     struct Environment {
-        QString name = QStringLiteral("base"); ///< `base`, or the environment's name.
-        QString folder;                        ///< The environment's folder; empty for the base.
+        QString name;   ///< The environment's name.
+        QString folder; ///< The environment's folder; empty when none can be used.
+        QString reason; ///< Why none can be used, when folder is empty.
     };
     /** @brief Create a session that has not started Python.
      * @param[in] layout Runtime paths beside the plugin.
@@ -75,14 +78,20 @@ public:
     int openMpImages() const { return mOpenMpImages; }
     int starts() const { return mStarts; }
     QString environment() const { return mEnvironment.name; }
-    /** @brief The running environment's folder; empty for the base or before Python starts. */
+    /** @brief The running environment's folder; empty before Python starts. */
     QString environmentFolder() const { return mEnvironment.folder; }
     /** @brief Choose the environment at the start of Python; asked once, by the first use.
-     * @param[in] resolver Returns the environment to start in. Without one Python starts in the
-     * base. */
+     * @param[in] resolver Returns the environment to start in. Without one, or when it returns no
+     * folder, Python does not start: it never runs in the base. */
     void setEnvironmentResolver(std::function<Environment()> resolver);
+    /** @brief Where `_swmmvis.attach_participant()` attaches. @param[in] participants Borrowed;
+     * outlives the session's Python calls. */
+    void setParticipants(Participants *participants) { mParticipants = participants; }
+    /** @brief Where `_swmmvis.register_ui()` registers (package 2d). @param[in] extensions
+     * Borrowed; outlives the session's Python calls. */
+    void setExtensions(PythonExtensions *extensions) { mExtensions = extensions; }
     /** @brief The interpreter for this session's child processes: the running environment's
-     * `python`, or the base's. */
+     * `python`; empty before Python starts (never the base's). */
     QString pythonExecutable() const;
     /** @brief Start Python if it has not started, then have Python print
      * `openswmm.engine.abi_tag()` to Output. A disabled session prints why instead. */
@@ -124,11 +133,17 @@ private:
     static int handleCall(void *context, const char *method, const char *arguments, size_t size,
                           void (*reply)(void *, const char *, size_t), void *replyContext);
     static int runOnGui(void *context, void (*function)(void *), void *payload);
+    static int attachParticipant(void *context, void *participant, double interval,
+                                 void (*reply)(void *, const char *, size_t), void *replyContext);
+    static int registerUi(void *context, const char *kind, void *object, const char *spec,
+                          void (*reply)(void *, const char *, size_t), void *replyContext);
 
     RuntimeLayout mLayout;
     QString mHostAbiTag;
     OpenSWMM::Sdk::IConsole *mConsole = nullptr;
     HostApi *mApi = nullptr;
+    Participants *mParticipants = nullptr;
+    PythonExtensions *mExtensions = nullptr;
     QString mEngineImage;
     QString mState = QStringLiteral("not-started");
     QString mReason;

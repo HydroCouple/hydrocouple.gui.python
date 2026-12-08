@@ -1,12 +1,19 @@
 /**
  * @file ToolPanel.hpp
- * @brief A Python tool's panel in the Analysis Toolbox: a form built from its parameters, and Run,
- * Cancel and Edit Source.
+ * @brief A Python tool's panel in the Analysis Toolbox: a form built from its parameters, Run
+ * isolated, and Run, Cancel and Edit Source.
  * @details ToolParameterModel holds a tool's parameters (as ToolCatalog lists them) and their
- * values, as JSON-ready values by name; ToolPanel is the form that shows and edits them. A field's
- * objectName is `<prefix>.tool.param.<name>` (a date-time range has `.start` and `.end`), and
- * Run, Cancel, Edit Source and the status line are `<prefix>.tool.run`, `.cancel`, `.edit-source`
- * and `.status`; the panel is `<prefix>.tool.panel.<tool id>`.
+ * values, as JSON-ready values by name; ToolPanel is the form that shows and edits them. Laid out
+ * as the design's tool panel, top to bottom (the host's dock gives the title, and its run history
+ * follows): the tool's description; each field under its label, with the parameter's help below
+ * it ("Filled from the map selection." too for objects); "Run isolated (separate process)",
+ * checked when the tool asks to be isolated, for this panel's runs, and hidden for coupling and
+ * participant configurations, which have their own mode; the buttons; the status line.
+ *
+ * A field's objectName is `<prefix>.tool.param.<name>` (a date-time range has `.start` and
+ * `.end`) and its help's `<prefix>.tool.param.<name>.help`. The description, Run isolated, Run,
+ * Cancel, Edit Source and the status line are `<prefix>.tool.description`, `.isolated`, `.run`,
+ * `.cancel`, `.edit-source` and `.status`; the panel is `<prefix>.tool.panel.<tool id>`.
  *
  * Fields by type: Session, a list of the open models (the active one first chosen); Objects,
  * names separated by commas, filled from the selection of that category, with Use Selection;
@@ -32,6 +39,9 @@
 #include <QVariantList>
 #include <QWidget>
 
+#include <optional>
+
+class QCheckBox;
 class QFormLayout;
 class QLabel;
 class QPushButton;
@@ -45,6 +55,7 @@ class IModelInstance;
 namespace SwmmvisAutomation
 {
 class EditorController;
+class Participants;
 class RunController;
 class ToolCatalog;
 
@@ -83,6 +94,9 @@ public:
     ToolPanel(const QString &id, ToolCatalog *catalog, RunController *runs,
               EditorController *editor, OpenSWMM::Sdk::ExtensionHost *host, const QString &prefix,
               QWidget *parent = nullptr);
+    /** @brief Attach and detach participant run configurations through participants.
+     * @param[in] participants Borrowed; may be null. */
+    void setParticipants(Participants *participants) { mParticipants = participants; }
 
 private:
     void rebuild();
@@ -96,6 +110,7 @@ private:
     QString mId;
     QPointer<ToolCatalog> mCatalog;
     QPointer<RunController> mRuns;
+    QPointer<Participants> mParticipants;
     QPointer<EditorController> mEditor;
     OpenSWMM::Sdk::ExtensionHost *mHost = nullptr;
     QString mPrefix;
@@ -103,6 +118,8 @@ private:
     QLabel *mDescription = nullptr;
     QWidget *mForm = nullptr;
     QFormLayout *mLayout = nullptr;
+    QCheckBox *mIsolated = nullptr;
+    std::optional<bool> mAsksIsolated; ///< Whether the tool asked to be isolated, once loaded.
     QPushButton *mRun = nullptr;
     QPushButton *mCancel = nullptr;
     QLabel *mStatus = nullptr;

@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from dummy_wheels import make_wheel  # noqa: E402
+from dummy_wheels import make_wheel
 
 ARGS = None
 BASE = Path(sys.base_prefix)
@@ -62,7 +62,7 @@ class EnvironmentToolTest(unittest.TestCase):
 
     def run_logged(self, command, env=None, input=None, cwd=None):
         result = subprocess.run([str(c) for c in command], capture_output=True, text=True,
-                                env=env, timeout=300, input=input, cwd=cwd)
+                                env=env, timeout=300, input=input, cwd=cwd, check=False)
         with open(self.log, "a", encoding="utf-8") as log:
             log.write(f"$ {' '.join(str(c) for c in command)}\nexit {result.returncode}\n"
                       f"{result.stdout}{result.stderr}\n")
@@ -94,7 +94,8 @@ class EnvironmentToolTest(unittest.TestCase):
         config = env / ("pip.ini" if os.name == "nt" else "pip.conf")
         self.assertIn(str(CONSTRAINTS), config.read_text(encoding="utf-8"))
         pins = CONSTRAINTS.read_text(encoding="utf-8")
-        for name in ("openswmm==", "swmmvis==", "numpy==", "pip=="):
+        for name in ("openswmm==", "swmmvis==", "numpy==", "pip==", "pyside6_essentials==",
+                     "shiboken6=="):
             self.assertIn(name, pins)
         probe = self.run_logged([python_of(env), "-I", "-B", "-c",
                                  "import openswmm, sys; print(openswmm.__file__); print(sys.prefix)"])
@@ -121,6 +122,27 @@ class EnvironmentToolTest(unittest.TestCase):
         make_wheel(self.wheels, "ruff", "0.0.1")
         refused = self.tool("pip", env, "--offline", "--", "install", "--find-links", self.wheels,
                             "ruff==0.0.1")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("constraint", refused.stdout + refused.stderr)
+
+    def test_debugpy_is_protected_and_importable(self):
+        self.assertIn("debugpy==", CONSTRAINTS.read_text(encoding="utf-8"))
+        self.assertTrue(list((CONSTRAINTS.parent / "wheels").glob("debugpy-*.whl")))
+        env = self.create()
+        probe = self.run_logged([python_of(env), "-I", "-B", "-c",
+                                 "import debugpy; print(debugpy.__file__)"])
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertTrue(Path(probe.stdout.strip()).is_relative_to(SITE))
+        # Pure Python only: the pure wheel's attach-by-pid injection helpers (three platforms'
+        # binaries) and its stale cp39 Windows modules are removed at staging. The debuggee
+        # connects and is never attached by pid, and pydevd runs on sys.monitoring.
+        package = SITE / "debugpy"
+        self.assertFalse((package / "_vendored" / "pydevd" / "pydevd_attach_to_process").exists())
+        native = {".so", ".dylib", ".dll", ".exe", ".pyd", ".pdb"}
+        self.assertEqual([p for p in package.rglob("*") if p.suffix in native], [])
+        make_wheel(self.wheels, "debugpy", "0.0.1")
+        refused = self.tool("pip", env, "--offline", "--", "install", "--find-links", self.wheels,
+                            "debugpy==0.0.1")
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("constraint", refused.stdout + refused.stderr)
 
@@ -155,6 +177,16 @@ class EnvironmentToolTest(unittest.TestCase):
         status = self.status(env)
         self.assertEqual(status["status"], "Incompatible")
         self.assertTrue(any("PyQt6" in r for r in status["reasons"]), status)
+
+    def test_own_pyside6_is_incompatible(self):
+        # The base's PySide6 runs on SWMMVis's Qt; an environment's own would bring another.
+        self.assertFalse(list((CONSTRAINTS.parent / "wheels").glob("pyside6*")))
+        env = self.create()
+        make_wheel(self.wheels, "PySide6", "9.9.9")
+        self.install(env, "PySide6")
+        status = self.status(env)
+        self.assertEqual(status["status"], "Incompatible")
+        self.assertTrue(any("PySide6" in r for r in status["reasons"]), status)
 
     def test_moved_base_is_broken_and_repair_fixes_it(self):
         env = self.create()
@@ -238,7 +270,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", required=True)
     ARGS, rest = parser.parse_known_args()
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     ARGS.run = str(Path(ARGS.evidence) / "runs" / stamp)
     Path(ARGS.run).mkdir(parents=True)
     with open(Path(ARGS.run) / "unittest.log", "w", encoding="utf-8") as log:

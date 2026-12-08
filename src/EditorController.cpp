@@ -7,8 +7,10 @@
  * @license GPL-3.0-or-later
  */
 #include "EditorController.hpp"
+#include "BreakpointModel.hpp"
 #include "CodeEdit.hpp"
 #include "ConsoleModel.hpp"
+#include "DebugSession.hpp"
 #include "EditorView.hpp"
 #include "EnvironmentModel.hpp"
 #include "LanguageClient.hpp"
@@ -274,14 +276,23 @@ QString EditorController::newCoupling(const QString &file, const QString &name,
     };
     for (int i = 2; taken(unique); ++i)
         unique = title + " " + QString::number(i);
-    runs.append(
-        QJsonObject{{"name", unique},
-                    {"kind", "coupling"},
-                    {"driver", QDir(workspace).relativeFilePath(driver)},
-                    {"models", models},
-                    {"interval", entry["interval"].toDouble()},
-                    {"parameters", QJsonObject::fromVariantMap(entry["parameters"].toMap())},
-                    {"mode", entry["mode"].toString()}});
+    if (entry["kind"].toString() == "participant")
+        // A run participant: attached to the active model's own runs, so no roles or mode.
+        runs.append(
+            QJsonObject{{"name", unique},
+                        {"kind", "participant"},
+                        {"driver", QDir(workspace).relativeFilePath(driver)},
+                        {"interval", entry["interval"].toDouble()},
+                        {"parameters", QJsonObject::fromVariantMap(entry["parameters"].toMap())}});
+    else
+        runs.append(
+            QJsonObject{{"name", unique},
+                        {"kind", "coupling"},
+                        {"driver", QDir(workspace).relativeFilePath(driver)},
+                        {"models", models},
+                        {"interval", entry["interval"].toDouble()},
+                        {"parameters", QJsonObject::fromVariantMap(entry["parameters"].toMap())},
+                        {"mode", entry["mode"].toString()}});
     document["runs"] = runs;
     QSaveFile out(jsonPath);
     if (!out.open(QIODevice::WriteOnly) || out.write(QJsonDocument(document).toJson()) < 0 ||
@@ -382,6 +393,7 @@ EditorView *EditorController::createView()
     if (auto *document = mPending.isEmpty() ? nullptr : mDocuments->find(mPending)) {
         view->setScriptDocument(document);
         view->editor()->setReadOnly(isProtected(document->path()));
+        showBreakpoints(view);
     }
     mViews << view;
     return view;
@@ -400,8 +412,65 @@ void EditorController::restore(EditorView *view, const QJsonObject &state)
     }
     view->setScriptDocument(document);
     view->editor()->setReadOnly(isProtected(document->path()));
+    showBreakpoints(view);
     view->restoreCursor(state["line"].toInt(1), state["column"].toInt(1),
                         state["firstVisibleLine"].toInt(1));
+}
+
+void EditorController::setDebugger(BreakpointModel *breakpoints, DebugSession *debug)
+{
+    mBreakpoints = breakpoints;
+    mDebug = debug;
+    const auto refresh = [this](const QString &path) {
+        const auto key = BreakpointModel::keyOf(path);
+        for (const auto &view : mViews)
+            if (view && view->scriptDocument() &&
+                BreakpointModel::keyOf(view->scriptDocument()->path()) == key)
+                showBreakpoints(view);
+    };
+    connect(breakpoints, &BreakpointModel::changed, this, refresh);
+    connect(breakpoints, &BreakpointModel::verificationChanged, this, refresh);
+    connect(debug, &DebugSession::changed, this, &EditorController::showPaused);
+    connect(debug, &DebugSession::frameSelected, this,
+            [this](const QString &path, int line) { open(path, line); });
+    for (const auto &view : mViews)
+        if (view)
+            showBreakpoints(view);
+}
+
+void EditorController::toggleBreakpoint(EditorView *view, int line)
+{
+    if (mBreakpoints && view->scriptDocument())
+        mBreakpoints->toggle(view->scriptDocument()->path(), line);
+}
+
+void EditorController::showBreakpoints(EditorView *view)
+{
+    auto *document = view->scriptDocument();
+    if (mBreakpoints && document)
+        view->showBreakpoints(mBreakpoints->lines(document->path()),
+                              mBreakpoints->unverifiedLines(document->path()));
+}
+
+void EditorController::showPaused()
+{
+    const bool paused = mDebug->state() == "paused" && !mDebug->pausedPath().isEmpty();
+    const auto path = mDebug->pausedPath();
+    const int line = mDebug->pausedLine();
+    // Its tab, at the line, once per pause (Output says why when it cannot be read); later
+    // changes of the session leave the cursor where the user, or a chosen frame, put it.
+    if (paused && (path != mShownPausePath || line != mShownPauseLine))
+        open(path, line);
+    mShownPausePath = paused ? path : QString();
+    mShownPauseLine = paused ? line : 0;
+    const auto key = paused ? BreakpointModel::keyOf(path) : QString();
+    for (const auto &view : mViews)
+        if (view)
+            view->editor()->setPausedLine(
+                paused && view->scriptDocument() &&
+                        BreakpointModel::keyOf(view->scriptDocument()->path()) == key
+                    ? line
+                    : 0);
 }
 
 void EditorController::closed(EditorView *view)
@@ -421,7 +490,7 @@ bool EditorController::save(EditorView *view)
     return view->scriptDocument() && saveDocument(view->scriptDocument());
 }
 
-void EditorController::run(EditorView *view, const QString &mode)
+void EditorController::run(EditorView *view, const QString &mode, bool debug)
 {
     auto *document = view->scriptDocument();
     if (!document || (document->isDirty() && !saveDocument(document)))
@@ -434,7 +503,7 @@ void EditorController::run(EditorView *view, const QString &mode)
         if (choice == Choice::Isolated)
             chosen = "isolated";
     }
-    mRuns->start(document->path(), chosen);
+    mRuns->start(document->path(), chosen, {}, debug);
 }
 
 void EditorController::runCode(EditorView *view, bool selection)
@@ -474,6 +543,17 @@ void EditorController::runCode(EditorView *view, bool selection)
     if (confirmEnvironment(document->path(), false) == Choice::Cancel)
         return;
     mRuns->startCell(document->path(), code + '\n', firstLine);
+}
+
+QString EditorController::saveBehavior() const
+{
+    auto *settings = mHost->settings();
+    const bool format = settings->value("formatOnSave", true).toBool();
+    const bool lint = settings->value("lintOnSave", true).toBool();
+    return format && lint ? tr("formats and lints on save")
+           : format       ? tr("formats on save")
+           : lint         ? tr("lints on save")
+                          : QString();
 }
 
 bool EditorController::saveDocument(ScriptDocument *document)
@@ -801,6 +881,12 @@ void EditorController::lint(ScriptDocument *document)
                      .arg(code, message);
     }
     document->setDiagnostics(diagnostics);
+    // The Problems tab counts the open files' problems.
+    int total = 0;
+    for (const auto &open : mDocuments->paths())
+        total += int(mDocuments->diagnostics(open).size());
+    mConsole->addChannel(problemsChannel, tr("Problems"));
+    mConsole->setTitle(problemsChannel, tr("Problems (%1)").arg(total));
     problem(
         lines.isEmpty()
             ? tr("%1: no problems.").arg(QFileInfo(path).fileName())

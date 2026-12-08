@@ -26,13 +26,14 @@ EnvironmentModel::EnvironmentModel(OpenSWMM::Sdk::ISettings *settings, QString p
                                    QObject *parent)
     : QAbstractTableModel(parent), mSettings(settings), mPythonHome(std::move(pythonHome))
 {
-    mEntries.append({base(), mPythonHome, QStringLiteral("Built-in"), {}});
+    mEntries.append({base(), mPythonHome, QStringLiteral("Ready"), {}});
     const auto registry = mSettings->value("environments").toMap();
     for (auto it = registry.cbegin(); it != registry.cend(); ++it)
         mEntries.append({it.key(), it.value().toString(), notChecked, {}});
-    mDefault = mSettings->value("defaultEnvironment", base()).toString();
-    if (rowOf(mDefault) < 0)
-        mDefault = base();
+    // Never the base (row 0): absent, `base` or unknown means `default`.
+    mDefault = mSettings->value("defaultEnvironment", madeOnFirstUse()).toString();
+    if (mDefault != madeOnFirstUse() && rowOf(mDefault) <= 0)
+        mDefault = madeOnFirstUse();
 }
 
 QString EnvironmentModel::pythonIn(const QString &folder)
@@ -44,13 +45,18 @@ QString EnvironmentModel::pythonIn(const QString &folder)
 #endif
 }
 
-QString EnvironmentModel::basePython() const
+QString EnvironmentModel::basePythonIn(const QString &pythonHome)
 {
 #if defined(_WIN32)
-    return mPythonHome + "/python.exe";
+    return pythonHome + "/python.exe";
 #else
-    return mPythonHome + "/bin/python3";
+    return pythonHome + "/bin/python3";
 #endif
+}
+
+QString EnvironmentModel::basePython() const
+{
+    return basePythonIn(mPythonHome);
 }
 
 bool EnvironmentModel::isNewName(const QString &name, QString *why) const
@@ -74,12 +80,13 @@ bool EnvironmentModel::canStartIn(const QString &name, QString *why) const
 {
     if (why)
         why->clear();
-    if (name == base())
-        return true;
     const auto folder = path(name);
     QString reason;
     QFile config(folder + "/pyvenv.cfg");
-    if (folder.isEmpty())
+    if (name == base())
+        reason = tr("SWMMVis's own Python is the read-only template environments are made from; "
+                    "Python never runs in it");
+    else if (folder.isEmpty())
         reason = tr("%1 is not a registered environment").arg(name);
     else if (!config.open(QIODevice::ReadOnly | QIODevice::Text))
         reason = tr("%1 has no pyvenv.cfg").arg(QDir::toNativeSeparators(folder));
@@ -118,26 +125,22 @@ QVariant EnvironmentModel::data(const QModelIndex &index, int role) const
         return {};
     const auto &entry = mEntries[index.row()];
     if (role == Qt::ToolTipRole)
-        return entry.reasons.isEmpty() ? QDir::toNativeSeparators(entry.folder)
-                                       : entry.reasons.join('\n');
+        return index.column() == Folder || entry.reasons.isEmpty()
+                   ? QDir::toNativeSeparators(entry.folder)
+                   : entry.reasons.join('\n');
     if (role != Qt::DisplayRole)
         return {};
     switch (index.column()) {
-    case Name: {
-        QStringList notes;
-        if (entry.name == mDefault)
-            notes << tr("default");
-        if (entry.name == mActive)
-            notes << tr("in use");
-        const auto name = index.row() == 0 ? tr("Base (SWMMVis's Python)") : entry.name;
-        return notes.isEmpty() ? name : tr("%1 (%2)").arg(name, notes.join(tr(", ")));
-    }
+    case Name:
+        return entry.name == mActive ? tr("%1 (active)").arg(entry.name) : entry.name;
     case Status:
         return entry.status;
-    case Location:
-        return QDir::toNativeSeparators(entry.folder);
     case Reason:
-        return entry.reasons.join(tr("; "));
+        return index.row() == 0 && entry.reasons.isEmpty()
+                   ? tr("Shipped with SWMMVis, read-only; environments are made from it")
+                   : entry.reasons.join(tr("; "));
+    case Folder:
+        return QDir::toNativeSeparators(entry.folder);
     default:
         return {};
     }
@@ -149,13 +152,13 @@ QVariant EnvironmentModel::headerData(int section, Qt::Orientation orientation, 
         return {};
     switch (section) {
     case Name:
-        return tr("Environment");
+        return tr("Name");
     case Status:
         return tr("Status");
-    case Location:
-        return tr("Location");
     case Reason:
         return tr("Reason");
+    case Folder:
+        return tr("Folder");
     default:
         return {};
     }
@@ -187,14 +190,48 @@ QStringList EnvironmentModel::reasons(const QString &name) const
     return row < 0 ? QStringList() : mEntries[row].reasons;
 }
 
+QString EnvironmentModel::startEnvironment(const QString &project, QString *warning) const
+{
+    const auto chosen = project.isEmpty() ? mDefault : project;
+    QString why;
+    if (warning)
+        warning->clear();
+    if (chosen == madeOnFirstUse() || canStartIn(chosen, &why))
+        return chosen;
+    if (warning)
+        *warning = (project.isEmpty() ? tr("the default environment %1 cannot be used: %2")
+                                      : tr("the project's environment %1 cannot be used: %2"))
+                       .arg(chosen, why);
+    return madeOnFirstUse();
+}
+
+bool EnvironmentModel::prepare(const QString &name, QString *why)
+{
+    if (canStartIn(name, why))
+        return true;
+    if (name != madeOnFirstUse())
+        return false;
+    if (!mMaker) {
+        if (why)
+            *why = tr("SWMMVis cannot make the environment %1 here").arg(name);
+        return false;
+    }
+    QString reason;
+    if (!mMaker(&reason)) {
+        if (why)
+            *why = reason;
+        return false;
+    }
+    return canStartIn(name, why);
+}
+
 bool EnvironmentModel::setDefaultEnvironment(const QString &name)
 {
-    if (rowOf(name) < 0)
+    if (name == base() || (name != madeOnFirstUse() && rowOf(name) < 0))
         return false;
     if (name != mDefault) {
         mDefault = name;
         store();
-        emit dataChanged(index(0, Name), index(rowCount() - 1, Name));
         emit changed();
     }
     updateRestart(true);
@@ -236,7 +273,7 @@ void EnvironmentModel::remove(const QString &name)
     mEntries.removeAt(row);
     endRemoveRows();
     if (mDefault == name)
-        mDefault = base();
+        mDefault = madeOnFirstUse();
     store();
     emit changed();
     updateRestart(false);
@@ -284,9 +321,7 @@ void EnvironmentModel::store() const
 
 void EnvironmentModel::updateRestart(bool announce)
 {
-    const auto describe = [this](const QString &name) {
-        return name == base() ? tr("SWMMVis's own Python") : tr("the environment %1").arg(name);
-    };
+    const auto describe = [](const QString &name) { return tr("the environment %1").arg(name); };
     const auto reason =
         !mActive.isEmpty() && mDefault != mDefaultAtStart
             ? tr("SWMMVis must restart to start Python in %1: Python already runs in %2, and it "

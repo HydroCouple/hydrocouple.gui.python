@@ -121,9 +121,10 @@ QList<Package> readPackages(const QStringList &sites)
 
 ToolCatalog::ToolCatalog(ExtensionHost *host, WorkspaceModel *workspaces,
                          EnvironmentModel *environments, std::function<QString()> environmentFolder,
-                         QObject *parent)
+                         QObject *parent, Scanner scanner)
     : QObject(parent), mHost(host), mWorkspaces(workspaces), mEnvironments(environments),
-      mWatcher(new QFileSystemWatcher(this)), mEnvironmentFolder(std::move(environmentFolder))
+      mWatcher(new QFileSystemWatcher(this)), mEnvironmentFolder(std::move(environmentFolder)),
+      mScanner(std::move(scanner))
 {
     connect(mWatcher, &QFileSystemWatcher::directoryChanged, this, &ToolCatalog::pathChanged);
     connect(mWatcher, &QFileSystemWatcher::fileChanged, this, &ToolCatalog::pathChanged);
@@ -252,13 +253,42 @@ void ToolCatalog::updateCouplings()
         for (const auto &value : mWorkspaces->runConfigurations(folder)) {
             const auto configuration = value.toMap();
             const auto id = configuration["tool"].toString();
-            if (configuration["kind"].toString() != "coupling" || wanted.contains(id))
+            const auto kind = configuration["kind"].toString();
+            if ((kind != "coupling" && kind != "participant") || wanted.contains(id))
                 continue;
+            const auto driver = configuration["script"].toString();
+            if (kind == "participant") {
+                const auto interval = configuration["interval"].toDouble();
+                wanted.insert(
+                    id,
+                    QVariantMap{
+                        {"id", id},
+                        {"kind", "participant"},
+                        {"title", configuration["name"]},
+                        {"description",
+                         (interval > 0 ? tr("Takes part in every run of the active model, every %1 "
+                                            "simulated s; driver %2.")
+                                             .arg(interval)
+                                       : tr("Takes part in every step of the active model's runs; "
+                                            "driver %2."))
+                             .arg(QFileInfo(driver).fileName())},
+                        {"toolset", QStringList()},
+                        {"tags", QStringList{"coupling", "participant"}},
+                        {"parameters", QVariantList()},
+                        {"file", driver},
+                        {"line", 1},
+                        {"function", QString()},
+                        {"isolated", false},
+                        {"workspace", folder},
+                        {"source", "participant"},
+                        {"sourceTitle", tr("Participants")},
+                        {"configuration", configuration}});
+                continue;
+            }
             QStringList roles;
             const auto models = configuration["models"].toMap();
             for (auto it = models.cbegin(); it != models.cend(); ++it)
                 roles << tr("%1 (%2)").arg(it.key(), QFileInfo(it.value().toString()).fileName());
-            const auto driver = configuration["script"].toString();
             wanted.insert(id,
                           QVariantMap{{"id", id},
                                       {"kind", "coupling"},
@@ -282,7 +312,8 @@ void ToolCatalog::updateCouplings()
     }
     bool any = false;
     for (const auto &id : mTools.keys())
-        if (mTools[id].tool["kind"] == "coupling" &&
+        if ((mTools[id].tool.value("kind") == "coupling" ||
+             mTools[id].tool.value("kind") == "participant") &&
             (!wanted.contains(id) || mTools[id].tool != wanted[id])) {
             unregisterTool(id);
             any = true;
@@ -356,6 +387,10 @@ void ToolCatalog::scan(const QString &folder)
     const auto files = it->package ? it->files : pythonFiles(toolsFolder(folder));
     if (files.isEmpty()) {
         apply(folder, {});
+        return;
+    }
+    if (mScanner) {
+        apply(folder, mScanner(files)["files"].toObject());
         return;
     }
     auto *process = new QProcess(this);
@@ -471,9 +506,12 @@ void ToolCatalog::apply(const QString &folder, const QJsonObject &files)
     source.reported = reported;
     mErrors[folder] = errors;
 
+    // Coupling and participant tools come from the folder's configuration: updateCouplings()
+    // keeps them, not the scan. value(), not [], so no empty kind is added to a scanned tool,
+    // which would then never equal its next reading.
     for (const auto &id : mTools.keys())
-        if (mTools[id].folder == folder && mTools[id].tool["kind"] != "coupling" &&
-            !found.contains(id))
+        if (mTools[id].folder == folder && mTools[id].tool.value("kind") != "coupling" &&
+            mTools[id].tool.value("kind") != "participant" && !found.contains(id))
             unregisterTool(id);
     for (auto it = found.cbegin(); it != found.cend(); ++it) {
         const auto existing = mTools.find(it.key());
@@ -522,6 +560,8 @@ void ToolCatalog::registerTool(const QString &folder, const QVariantMap &tool)
     QList<ToolsetSpec> toolsets;
     if (tool["kind"] == "coupling")
         toolsets = {{"coupling", tr("Coupling")}};
+    else if (tool["kind"] == "participant")
+        toolsets = {{"participants", tr("Participants")}};
     else
         toolsets = {{mSources[folder].slug, mSources[folder].title}};
     for (const auto &name : tool["toolset"].toStringList()) {

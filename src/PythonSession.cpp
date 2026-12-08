@@ -7,6 +7,9 @@
  * @license GPL-3.0-or-later
  */
 #include "PythonSession.hpp"
+
+#include "Participants.hpp"
+#include "PythonExtensions.hpp"
 #include "HostApi.hpp"
 #include "Preflight.hpp"
 #include "bridge/swmmvis_bridge.h"
@@ -72,12 +75,13 @@ void PythonSession::setEnvironmentResolver(std::function<Environment()> resolver
 
 QString PythonSession::pythonExecutable() const
 {
+    // Never the base's: before Python starts there is no environment, and no python to give.
+    if (mEnvironment.folder.isEmpty())
+        return {};
 #if defined(_WIN32)
-    return mEnvironment.folder.isEmpty() ? mLayout.pythonHome + "/python.exe"
-                                         : mEnvironment.folder + "/Scripts/python.exe";
+    return mEnvironment.folder + "/Scripts/python.exe";
 #else
-    return mEnvironment.folder.isEmpty() ? mLayout.pythonHome + "/bin/python3"
-                                         : mEnvironment.folder + "/bin/python3";
+    return mEnvironment.folder + "/bin/python3";
 #endif
 }
 
@@ -190,19 +194,41 @@ bool PythonSession::start()
     mThreadIdent = symbol(bridge, "swmmvis_bridge_thread_ident");
     mInterrupt = symbol(bridge, "swmmvis_bridge_interrupt");
     mPythonVersion = symbol(bridge, "swmmvis_bridge_python_version");
+    const auto participantCall = reinterpret_cast<swmmvis_bridge_participant_call_fn>(
+        symbol(bridge, "swmmvis_bridge_participant_call"));
+    const auto participantRelease = reinterpret_cast<swmmvis_bridge_participant_release_fn>(
+        symbol(bridge, "swmmvis_bridge_participant_release"));
+    const auto objectCall = reinterpret_cast<swmmvis_bridge_object_call_fn>(
+        symbol(bridge, "swmmvis_bridge_object_call"));
+    const auto objectRelease = reinterpret_cast<swmmvis_bridge_object_release_fn>(
+        symbol(bridge, "swmmvis_bridge_object_release"));
     if (!startPython || !markerAbiTag || !engineAbiTag || !mRun || !mDetach || !mThreadIdent ||
-        !mInterrupt || !mPythonVersion) {
+        !mInterrupt || !mPythonVersion || !participantCall || !participantRelease || !objectCall ||
+        !objectRelease) {
         disable(tr("The bridge library %1 is incomplete.").arg(mLayout.bridge));
         return false;
     }
     const QByteArray home = mLayout.pythonHome.toUtf8();
     // The interpreter is never finalized, so the environment chosen here stays for the session.
-    const auto chosen = mResolveEnvironment ? mResolveEnvironment() : Environment{};
+    // Python never runs in the base, so without an environment's folder it does not start.
+    const auto chosen = mResolveEnvironment ? mResolveEnvironment()
+                                            : Environment{{}, {}, tr("no environment was chosen")};
+    if (chosen.folder.isEmpty()) {
+        disable(tr("Python runs only in an environment made from SWMMVis's own Python, never in "
+                   "SWMMVis's own Python, and none can be used: %1.")
+                    .arg(chosen.reason));
+        return false;
+    }
     const QByteArray environment = chosen.folder.toUtf8();
-    const swmmvis_bridge_host host{
-        SWMMVIS_BRIDGE_VERSION,  home.constData(),           this,
-        &PythonSession::receive, &PythonSession::handleCall, &PythonSession::runOnGui,
-        environment.constData()};
+    const swmmvis_bridge_host host{SWMMVIS_BRIDGE_VERSION,
+                                   home.constData(),
+                                   this,
+                                   &PythonSession::receive,
+                                   &PythonSession::handleCall,
+                                   &PythonSession::runOnGui,
+                                   environment.constData(),
+                                   &PythonSession::attachParticipant,
+                                   &PythonSession::registerUi};
     char error[4096] = {};
     int startedNow = 0;
     if (startPython(&host, &startedNow, error, sizeof error) != 0) {
@@ -211,6 +237,10 @@ bool PythonSession::start()
     }
     mStarts += startedNow;
     mEnvironment = chosen;
+    if (mParticipants)
+        mParticipants->setBridge(participantCall, participantRelease);
+    if (mExtensions)
+        mExtensions->setBridge(objectCall, objectRelease);
     char tag[1024] = {};
     if (markerAbiTag(tag, sizeof tag, error, sizeof error) != 0) {
         disable(QString::fromUtf8(error));
@@ -235,16 +265,18 @@ bool PythonSession::start()
         disable(result.message);
         return false;
     }
+    // SWMMVis runs on its own Qt: refuse other Qt bindings, and any PySide6 but the base's.
+    if (QString guardError;
+        !runSource("__import__('swmmvis._qtguard', fromlist=['install']).install()\n", &guardError))
+        write("warning", tr("Foreign Qt bindings are not guarded: %1").arg(guardError));
     mState = QStringLiteral("running");
     emit changed();
     const auto from = QDir::toNativeSeparators(mLayout.pythonHome);
-    write("info", tr("Python started from %1. Preflight passed: %2")
-                      .arg(mEnvironment.folder.isEmpty()
-                               ? from
-                               : tr("%1 in the environment %2 (%3)")
-                                     .arg(from, mEnvironment.name,
-                                          QDir::toNativeSeparators(mEnvironment.folder)),
-                           result.message));
+    write("info",
+          tr("Python started from %1. Preflight passed: %2")
+              .arg(tr("%1 in the environment %2 (%3)")
+                       .arg(from, mEnvironment.name, QDir::toNativeSeparators(mEnvironment.folder)),
+                   result.message));
     return true;
 }
 
@@ -270,6 +302,9 @@ void PythonSession::receive(void *context, const char *utf8, size_t size)
 
 int PythonSession::runOnGui(void *context, void (*function)(void *), void *payload)
 {
+    // A run participant's thread: the GUI thread may be waiting for this run.
+    if (Participants::callInProgress())
+        return 2;
     auto *session = static_cast<PythonSession *>(context);
     if (QThread::currentThread() == session->thread()) {
         function(payload);
@@ -279,6 +314,28 @@ int PythonSession::runOnGui(void *context, void (*function)(void *), void *paylo
                session, [function, payload]() { function(payload); }, Qt::BlockingQueuedConnection)
                ? 0
                : 1;
+}
+
+int PythonSession::attachParticipant(void *context, void *participant, double interval,
+                                     void (*reply)(void *, const char *, size_t),
+                                     void *replyContext)
+{
+    auto *participants = static_cast<PythonSession *>(context)->mParticipants;
+    QByteArray text = "Run participants are unavailable.";
+    const bool attached = participants && participants->attach(participant, interval, &text);
+    reply(replyContext, text.constData(), size_t(text.size()));
+    return attached ? 0 : 1;
+}
+
+int PythonSession::registerUi(void *context, const char *kind, void *object, const char *spec,
+                              void (*reply)(void *, const char *, size_t), void *replyContext)
+{
+    auto *extensions = static_cast<PythonSession *>(context)->mExtensions;
+    QByteArray text = "Python extensions are unavailable.";
+    const bool registered = extensions && extensions->registerUi(QString::fromUtf8(kind), object,
+                                                                 QByteArray(spec), &text);
+    reply(replyContext, text.constData(), size_t(text.size()));
+    return registered ? 0 : 1;
 }
 
 int PythonSession::handleCall(void *context, const char *method, const char *arguments, size_t size,

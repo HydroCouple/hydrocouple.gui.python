@@ -87,7 +87,8 @@ def run(command):
 
 
 def capture(command):
-    result = subprocess.run([str(c) for c in command], capture_output=True, text=True)
+    result = subprocess.run([str(c) for c in command], capture_output=True, text=True,
+                            check=False)
     if result.returncode != 0:
         raise Refused(f"{' '.join(str(c) for c in command)} failed: {result.stderr.strip()}")
     return result.stdout
@@ -128,13 +129,13 @@ def status(env, requirements=None):
     expected = Path(sys.executable).resolve().parent
     if not home.is_dir() or home.resolve() != expected:
         return {"status": "Broken",
-                "reasons": [f"it was made from {home}, not from this SWMMVis's Python "
-                            f"({expected}); repair it"]}
+                "reasons": [(f"it was made from {home}, not from this SWMMVis's Python "
+                             f"({expected}); repair it")]}
     pins = protected()
     try:
         checked = subprocess.run([str(python_of(env)), "-I", "-S", "-B", str(CHECK), str(env),
                                   *pins],
-                                 capture_output=True, text=True, timeout=120)
+                                 capture_output=True, text=True, timeout=120, check=False)
         report = json.loads(checked.stdout) if checked.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         checked, report = None, None
@@ -151,7 +152,9 @@ def status(env, requirements=None):
     if not reasons:
         reasons += [f"{module} shadows a protected package" for module in
                     report["shadowingModules"]]
-    reasons += [f"{name} is importable: SWMMVis's Qt cannot be shared with another Qt binding"
+    reasons += [f"{name} in this environment replaces the one SWMMVis ships, which runs on "
+                f"SWMMVis's own Qt" if name in ("PySide6", "shiboken6") else
+                f"{name} is importable: SWMMVis's Qt cannot be shared with another Qt binding"
                 for name in report["foreignQt"]]
     tag = base_abi_tag()
     if report["openswmmAbiTag"] != tag:

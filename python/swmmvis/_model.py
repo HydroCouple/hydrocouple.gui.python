@@ -12,6 +12,7 @@ import os
 import time
 from dataclasses import dataclass
 
+from . import _debug
 from ._guard import ReadOnlyView
 from ._host import call, on_gui_thread, run_on_gui
 from ._tools import Tools
@@ -91,8 +92,11 @@ class Instance:
         """Call ``fn(solver)`` inside ``native_edit(label)`` on the GUI thread; return its result.
 
         Works from any thread: a job waits while the GUI thread applies the edit. ``fn`` should
-        only change the model: the GUI waits for it.
+        only change the model: the GUI waits for it. Under the debugger, breakpoints inside ``fn``
+        do not pause (the GUI thread is never held); the run says so.
         """
+        _debug.note_gui_callback(fn)
+
         def edit():
             with self.native_edit(label) as s:
                 return fn(s)

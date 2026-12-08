@@ -1,13 +1,23 @@
 /**
  * @file EnvironmentPreferences.hpp
  * @brief Preferences ▸ Python: the environments, their status and the default.
- * @details A view on EnvironmentModel with commands that go to EnvironmentController. The table
- * lists the base and every environment with its status and reason; buttons make, clone, check,
- * repair and remove environments and install, upgrade, uninstall or list packages. Those act at
- * once. The environment Python starts in is a page edit: OK or Apply sets it, Reset to defaults
- * chooses the base. Opening the page checks the environments not checked in this session. Two
- * check boxes choose whether the editor formats and checks a file with ruff when it saves it
- * (plugin settings `formatOnSave` and `lintOnSave`), also on OK or Apply.
+ * @details A view on EnvironmentModel with commands that go to EnvironmentController, laid out
+ * as the design's Preferences ▸ Python, top to bottom:
+ * - the heading "Python environments" and what an environment is;
+ * - the table: Name, Status (green, amber or red, as StateColor.hpp), Reason, Folder;
+ * - Create…, Clone…, Check, Repair, Remove… and, apart, Packages (Install…, Upgrade…,
+ *   Uninstall…, List), which act at once on the selected environment;
+ * - Start Python in, a page edit: OK or Apply sets it, Reset to defaults chooses the base;
+ * - while Python runs, a note that a new choice takes effect after a restart;
+ * - the Editor group: Format on save and Lint on save, whether the editor formats and checks a
+ *   file with ruff when it saves it (plugin settings `formatOnSave` and `lintOnSave`), also on OK
+ *   or Apply;
+ * - how pip runs: its output, its log, offline mode and the proxy.
+ *
+ * Opening the page checks the environments not checked in this session. Object names are
+ * `<prefix>.preferences.` and heading, environments, create, clone, check, repair, remove,
+ * packages, default, default.note, restart, editor, format-on-save, lint-on-save and
+ * packages.note.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.

@@ -7,7 +7,9 @@
  * @license GPL-3.0-or-later
  */
 #include "EditorView.hpp"
+#include "AutomationIcons.hpp"
 #include "CodeEdit.hpp"
+#include "DebugSession.hpp"
 #include "EditorController.hpp"
 #include "RunController.hpp"
 #include "ScriptDocument.hpp"
@@ -18,6 +20,7 @@
 #include <QInputDialog>
 #include <QAbstractItemView>
 #include <QCompleter>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QScrollBar>
@@ -50,11 +53,17 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
                          QKeySequence::Save);
     auto *run = command("run", tr("Run"), tr("Run the file on a worker"), Qt::Key_F5);
     auto *interactive = command("run-interactive", tr("Run Interactive"),
-                                tr("Run the file on the GUI thread. SWMMVis waits for it and Stop "
-                                   "cannot interrupt it: use Run for anything long"),
+                                tr("Run the file on the GUI thread. SWMMVis waits for it, Stop "
+                                   "cannot interrupt it and the debugger cannot pause it: use "
+                                   "Run for anything long"),
                                 Qt::SHIFT | Qt::Key_F5);
     auto *isolated = command("run-isolated", tr("Run Isolated"),
                              tr("Run the file in its own process on a model snapshot"));
+    auto *debug = command("debug-job", tr("Debug"),
+                          tr("Run the file on a worker and pause at its breakpoints"));
+    auto *debugIsolated = command("debug-isolated", tr("Debug Isolated"),
+                                  tr("Run the file in its own process on a model snapshot and "
+                                     "pause at its breakpoints"));
     auto *selection =
         command("run-selection", tr("Run Selection"),
                 tr("Run the selected lines, or the cursor's line, in the Python Console"),
@@ -63,6 +72,14 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
                          tr("Run the # %% cell around the cursor in the Python Console"),
                          Qt::CTRL | Qt::Key_Return);
     auto *stop = command("stop", tr("Stop"), tr("Stop the running script"));
+    auto *resume =
+        command("debug-continue", tr("Continue"), tr("Run on to the next breakpoint"), Qt::Key_F9);
+    auto *stepOver =
+        command("debug-step-over", tr("Step Over"), tr("Run the current line"), Qt::Key_F8);
+    auto *stepInto = command("debug-step-into", tr("Step Into"),
+                             tr("Enter the call on the current line"), Qt::Key_F7);
+    auto *stepOut = command("debug-step-out", tr("Step Out"),
+                            tr("Run to the end of the current function"), Qt::SHIFT | Qt::Key_F8);
     auto *comment = command("comment", tr("Comment"), tr("Comment or uncomment the selected lines"),
                             Qt::CTRL | Qt::Key_Slash);
     auto *findCommand = command("find", tr("Find"), tr("Find and replace"), QKeySequence::Find);
@@ -84,7 +101,11 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
                 tr("Sort and group the imports with ruff"), Qt::ALT | Qt::SHIFT | Qt::Key_O);
     auto *asTool = command("save-as-tool", tr("Save Script as Tool"),
                            tr("Make a tool in the workspace's tools folder that runs this script"));
-    for (auto *action : {save, run, interactive, isolated, selection, cell, stop})
+    for (auto *action :
+         {save, run, interactive, isolated, debug, debugIsolated, selection, cell, stop})
+        bar->addAction(action);
+    auto *separator = bar->addSeparator();
+    for (auto *action : {resume, stepOver, stepInto, stepOut})
         bar->addAction(action);
     mEdit->setCommands(actions());
     mEdit->completer()->popup()->setObjectName(prefix + ".editor.completions");
@@ -130,6 +151,24 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
     mFindBar->hide();
     layout->addWidget(mFindBar);
 
+    // Status line: the cursor's position and what Save does.
+    auto *status = new QLabel(this);
+    status->setObjectName(prefix + ".editor.status");
+    status->setContentsMargins(6, 2, 6, 2);
+    status->setForegroundRole(QPalette::PlaceholderText);
+    layout->addWidget(status);
+    const auto showStatus = [this, status]() {
+        const auto cursor = mEdit->textCursor();
+        auto text =
+            tr("Ln %1, Col %2").arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1);
+        if (const auto save = mController ? mController->saveBehavior() : QString();
+            !save.isEmpty())
+            text += " · " + save;
+        status->setText(text);
+    };
+    connect(mEdit, &QPlainTextEdit::cursorPositionChanged, this, showStatus);
+    showStatus();
+
     connect(save, &QAction::triggered, this, [this]() {
         if (mController)
             mController->save(this);
@@ -140,6 +179,33 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
             if (mController)
                 mController->run(this, mode);
         });
+    for (const auto &[action, mode] :
+         {std::pair{debug, "job"}, std::pair{debugIsolated, "isolated"}})
+        connect(action, &QAction::triggered, this, [this, mode = QString(mode)]() {
+            if (mController)
+                mController->run(this, mode, true);
+        });
+    const auto session = [this]() { return mController ? mController->debugger() : nullptr; };
+    connect(resume, &QAction::triggered, this, [session]() {
+        if (auto *debugger = session())
+            debugger->continueRun();
+    });
+    connect(stepOver, &QAction::triggered, this, [session]() {
+        if (auto *debugger = session())
+            debugger->stepOver();
+    });
+    connect(stepInto, &QAction::triggered, this, [session]() {
+        if (auto *debugger = session())
+            debugger->stepInto();
+    });
+    connect(stepOut, &QAction::triggered, this, [session]() {
+        if (auto *debugger = session())
+            debugger->stepOut();
+    });
+    connect(mEdit, &CodeEdit::breakpointToggled, this, [this](int line) {
+        if (mController)
+            mController->toggleBreakpoint(this, line);
+    });
     connect(asTool, &QAction::triggered, this, [this]() {
         if (mController && mDocument)
             mController->saveScriptAsTool(mDocument->path());
@@ -204,15 +270,32 @@ EditorView::EditorView(EditorController *controller, const QString &prefix, QWid
             mEdit->goTo(line);
     });
     auto *runs = controller->runs();
+    auto *debugger = controller->debugger();
     connect(stop, &QAction::triggered, runs, &RunController::stop);
-    const auto update = [runs, run, interactive, isolated, selection, cell, stop]() {
+    const auto update = [runs, debugger, run, interactive, isolated, debug, debugIsolated,
+                         selection, cell, stop, separator, resume, stepOver, stepInto, stepOut]() {
         const bool idle = runs->state() == "idle";
         for (auto *action : {run, interactive, isolated, selection, cell})
             action->setEnabled(idle);
+        const auto state = debugger ? debugger->state() : QStringLiteral("idle");
+        for (auto *action : {debug, debugIsolated})
+            action->setEnabled(idle && state == "idle");
         stop->setEnabled(runs->state() == "running" && runs->mode() != "interactive");
+        // The step commands show while a session is active and work while it is paused.
+        for (auto *action : {separator, resume, stepOver, stepInto, stepOut}) {
+            action->setVisible(state != "idle");
+            action->setEnabled(state == "paused");
+        }
     };
     connect(runs, &RunController::changed, this, update);
+    if (debugger)
+        connect(debugger, &DebugSession::changed, this, update);
     update();
+}
+
+void EditorView::showBreakpoints(const QList<int> &lines, const QList<int> &unverified)
+{
+    mEdit->setBreakpoints(lines, unverified);
 }
 
 EditorView::~EditorView()
@@ -307,7 +390,11 @@ void EditorView::replace(bool all)
 
 QWidget *EditorViewFactory::create(IModelInstance *, ExtensionHost *)
 {
-    return mController ? mController->createView() : nullptr;
+    auto *view = mController ? mController->createView() : nullptr;
+    // The view's window icon is its tab's icon: this document holds a Python script.
+    if (view)
+        view->setWindowIcon(automationIcon(AutomationIcon::ScriptDocument));
+    return view;
 }
 
 QJsonObject EditorViewFactory::saveState(QWidget *view) const

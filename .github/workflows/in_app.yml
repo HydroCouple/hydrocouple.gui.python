@@ -1,0 +1,202 @@
+name: In-application tests
+
+# Nightly and on demand: builds SWMMVis from the GUI ref with the GUI's own recipe, installs the
+# SDK from that build, builds the plugin against it, and runs every test, including those that
+# start the real application offscreen with the plugin loaded. Only macOS arm64 is pinned so far.
+
+on:
+  schedule:
+    - cron: "30 7 * * *"
+  workflow_dispatch:
+    inputs:
+      gui_ref:
+        description: openswmm.gui branch or commit the application and SDK are built from
+        default: swmm6_gui
+        type: string
+      engine_ref:
+        description: openswmm.engine branch or commit
+        default: automation-2026-12
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GUI_REF: ${{ inputs.gui_ref || 'swmm6_gui' }}
+  ENGINE_REF: ${{ inputs.engine_ref || 'automation-2026-12' }}
+  # The EPA SWMM 5.2.4 sources the GUI's legacy worker is built from; keep in step with
+  # OPENSWMM_ENGINE_524_REF in openswmm.gui's CI.
+  ENGINE_524_REF: v5.2.4-swmmvis.1
+  VCPKG_ROOT: ${{ github.workspace }}/.ci/vcpkg
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.ci/vcpkg-bincache
+  VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.ci/vcpkg-bincache,readwrite"
+  QT_QPA_PLATFORM: offscreen
+  # Without a console, Qt on Windows sends a test's output to the debugger, not to ctest.
+  QT_FORCE_STDERR_LOGGING: 1
+  OMP_NUM_THREADS: 1
+
+jobs:
+  in-app:
+    name: In-application tests (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Checkout openswmm.engine
+        uses: actions/checkout@v5
+        with:
+          repository: HydroCouple/openswmm.engine
+          ref: ${{ env.ENGINE_REF }}
+          path: .ci/openswmm.engine
+          persist-credentials: false
+
+      - name: Checkout EPA SWMM 5.2.4 sources
+        uses: actions/checkout@v5
+        with:
+          repository: HydroCouple/openswmm.engine
+          ref: ${{ env.ENGINE_524_REF }}
+          path: .ci/openswmm.engine.v524
+          persist-credentials: false
+
+      - name: Checkout openswmm.gui
+        uses: actions/checkout@v5
+        with:
+          repository: HydroCouple/openswmm.gui
+          ref: ${{ env.GUI_REF }}
+          path: .ci/openswmm.gui
+          persist-credentials: false
+
+      - name: Checkout vcpkg
+        uses: actions/checkout@v5
+        with:
+          repository: microsoft/vcpkg
+          ref: 2025.10.17
+          fetch-depth: 0
+          path: .ci/vcpkg
+          persist-credentials: false
+
+      - name: Bootstrap vcpkg
+        working-directory: ${{ env.VCPKG_ROOT }}
+        run: ./bootstrap-vcpkg.sh -disableMetrics
+
+      - name: Install build tools
+        run: brew install ninja libomp
+
+      - name: Install Qt 6.9.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.9.3'
+          arch: clang_64
+          # The application needs Qt Charts and Qt Shader Tools besides the base kit.
+          modules: 'qtcharts qtshadertools'
+          cache: true
+
+      - name: Configure the OSGeo download mirror
+        run: python3 .ci/openswmm.gui/scripts/ci_osgeo_mirror.py --configure
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-bin-macos-arm64-app-${{ hashFiles('.ci/openswmm.gui/vcpkg.json', '.ci/openswmm.engine/vcpkg.json', '.ci/openswmm.engine/vcpkg-configuration.json') }}
+          restore-keys: |
+            vcpkg-bin-macos-arm64-app-
+            vcpkg-bin-macos-arm64-
+
+      - name: Ensure vcpkg binary cache dir exists
+        run: mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+
+      # The same engine as the offline workflow: its ABI tag equals the application's engine's.
+      - name: Build and install openswmm.engine
+        working-directory: .ci/openswmm.engine
+        run: |
+          cmake --preset Darwin \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/.ci/install/engine" \
+            -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON "-DVCPKG_MANIFEST_FEATURES=2d;geopackage" \
+            -DOPENSWMM_BUILD_GPU_PLUGIN=OFF -DOPENSWMM_ENABLE_METAL_FACES=OFF \
+            -DOPENSWMM_BUILD_TESTS=OFF -DOPENSWMM_BUILD_UNIT_TESTS=OFF \
+            -DOPENSWMM_BUILD_REGRESSION_TESTS=OFF -DOPENSWMM_BUILD_BENCHMARKS=OFF
+          cmake --build build/darwin
+          cmake --install build/darwin
+
+      # The GUI's own configuration (openswmm.gui's CI), its tests off; only the application.
+      - name: Build SWMMVis
+        working-directory: .ci/openswmm.gui
+        run: |
+          cmake --preset Darwin \
+            -DSWMMVIS_BUILD_TESTS=OFF \
+            -DOPENSWMMENGINE_INSTALL_DIR="$GITHUB_WORKSPACE/.ci/install/engine" \
+            -DSWMMVIS_ENABLE_ENGINE_524=ON \
+            -DMESHKIT_REQUIRE_PINNED=ON \
+            -DFETCHCONTENT_SOURCE_DIR_OPENSWMM_ENGINE_524="$GITHUB_WORKSPACE/.ci/openswmm.engine.v524"
+          # The application, and the SDK's engine link stub for the SDK install below.
+          cmake --build build/darwin --target SWMMVis openswmmvis_sdk_engine_stub
+          ls build/darwin/SWMMVis.app/Contents/Frameworks/libopenswmm.engine.*.dylib
+
+      - name: Save vcpkg binary cache
+        if: always() && steps.vcpkg_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-bin-macos-arm64-app-${{ hashFiles('.ci/openswmm.gui/vcpkg.json', '.ci/openswmm.engine/vcpkg.json', '.ci/openswmm.engine/vcpkg-configuration.json') }}
+
+      - name: Install the GUI SDK from the application build
+        run: |
+          cmake --install .ci/openswmm.gui/build/darwin --component GuiSdk \
+            --prefix "$GITHUB_WORKSPACE/.ci/install/sdk"
+          cat .ci/install/sdk/lib/cmake/OpenSWMMVisSdk/sdk-manifest.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Build the external-engine openswmm wheel
+        env:
+          OPENSWMM_ENGINE_INSTALL_PREFIX: ${{ github.workspace }}/.ci/install/engine
+          CMAKE_ARGS: >-
+            -DVCPKG_INSTALLED_DIR=${{ github.workspace }}/.ci/openswmm.engine/build/darwin/vcpkg_installed
+            -DVCPKG_MANIFEST_INSTALL=OFF -DVCPKG_TARGET_TRIPLET=arm64-osx
+        run: |
+          python -m venv .ci/wheel-venv
+          .ci/wheel-venv/bin/python -m pip install "scikit-build-core>=0.11" "cython>=3.0.12" "numpy==2.5.5"
+          .ci/wheel-venv/bin/python .ci/openswmm.engine/python/scripts/build_external_engine_wheel.py \
+            .ci/wheelhouse
+          ls .ci/wheelhouse
+
+      - name: Cache the base runtime downloads
+        uses: actions/cache@v4
+        with:
+          path: build/downloads
+          key: base-runtime-${{ hashFiles('cmake/BaseRuntime.cmake', 'cmake/RuntimePins.cmake') }}
+
+      - name: Configure
+        run: |
+          wheel=$(ls .ci/wheelhouse/openswmm-*+abi.*.whl | head -1)
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.ci/install/sdk;$QT_ROOT_DIR" \
+            -DSWMMVIS_OPENSWMM_WHEEL="$GITHUB_WORKSPACE/$wheel" \
+            -DSWMMVIS_QT_PLATFORM_PLUGINS="$QT_ROOT_DIR/plugins/platforms" \
+            -DSWMMVIS_APP="$GITHUB_WORKSPACE/.ci/openswmm.gui/build/darwin/SWMMVis.app/Contents/MacOS/SWMMVis"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: All tests, in the application too
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: in-app-test-evidence
+          path: tests/verification/
+          if-no-files-found: ignore
+          retention-days: 14

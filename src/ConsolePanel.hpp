@@ -16,7 +16,7 @@
 #include <QStringList>
 #include <QWidget>
 
-class QComboBox;
+class QTabBar;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -40,12 +40,13 @@ protected:
     bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
+    int indexOf(const QString &channel) const;
     void showChannel(const QString &channel);
     void submit();
 
     QPointer<ConsoleModel> mModel;
     QPointer<PythonSession> mSession;
-    QComboBox *mChannels = nullptr;
+    QTabBar *mChannels = nullptr;
     QPlainTextEdit *mText = nullptr;
     QLabel *mPrompt = nullptr;
     QLineEdit *mInput = nullptr;
@@ -63,6 +64,8 @@ public:
     QString id() const override;
     QString title() const override;
     Qt::DockWidgetArea defaultArea() const override;
+    /** @brief Beside the host's Output dock, as the design shows. */
+    QString tabifyWith() const override;
     QWidget *create(OpenSWMM::Sdk::ExtensionHost *host) override;
 
 private:

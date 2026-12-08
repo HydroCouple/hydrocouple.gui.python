@@ -19,7 +19,8 @@ import swmmvis
 ARGS = None
 FOLDER = Path(swmmvis.__file__).parent / "templates" / "coupling"
 SHIPPED = {"two_engine_exchange.py", "external_inflow.py", "control_loop.py", "split_peers.py",
-           "runtime_2d.py"}
+           "runtime_2d.py", "participant_inflow.py"}
+PARTICIPANTS = {"participant_inflow.py"}  # "kind": "participant": run participants (mode B)
 
 
 class CouplingTemplatesTest(unittest.TestCase):
@@ -40,12 +41,20 @@ class CouplingTemplatesTest(unittest.TestCase):
             with self.subTest(template["file"]):
                 self.assertTrue(template["title"].strip())
                 self.assertTrue(template["description"].strip())
+                self.assertIsInstance(template["parameters"], dict)
+                json.dumps(template["parameters"])
+                if template.get("kind", "coupling") == "participant":
+                    # Attached to the active model's own runs: no roles, no mode.
+                    self.assertIn(template["file"], PARTICIPANTS)
+                    self.assertEqual(template["roles"], [])
+                    self.assertGreaterEqual(template["interval"], 0)
+                    self.assertNotIn("mode", template)
+                    continue
+                self.assertEqual(template.get("kind", "coupling"), "coupling")
                 roles = template["roles"]
                 self.assertTrue(roles)
                 self.assertEqual(len(roles), len(set(roles)))
                 self.assertTrue(all(isinstance(r, str) and r.strip() for r in roles))
-                self.assertIsInstance(template["parameters"], dict)
-                json.dumps(template["parameters"])
                 self.assertGreater(template["interval"], 0)
                 self.assertIn(template["mode"], ("job", "isolated"))
 
@@ -54,6 +63,12 @@ class CouplingTemplatesTest(unittest.TestCase):
             with self.subTest(path.name):
                 tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
                 self.assertTrue(ast.get_docstring(tree))
+                if path.name in PARTICIPANTS:
+                    # A participant's driver defines participant(config).
+                    functions = {node.name for node in tree.body
+                                 if isinstance(node, ast.FunctionDef)}
+                    self.assertIn("participant", functions)
+                    continue
                 imports = {alias.name for node in ast.walk(tree)
                            if isinstance(node, ast.ImportFrom) and node.module == "swmmvis"
                            for alias in node.names}

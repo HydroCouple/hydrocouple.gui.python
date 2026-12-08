@@ -8,6 +8,9 @@
  */
 #include "HostApi.hpp"
 
+#include "Participants.hpp"
+#include "PythonExtensions.hpp"
+
 #include <sdk/ExtensionHost.hpp>
 #include <sdk/IActivityEvents.hpp>
 #include <sdk/IApplicationServices.hpp>
@@ -84,6 +87,23 @@ int HostApi::call(const QString &method, const QByteArray &arguments, QByteArray
         *reply = gui ? R"({"result":true})" : R"({"result":false})";
         return Ok;
     }
+    // A participant's run.log(): queued for the GUI thread, so it never waits.
+    if (method == "Participants.log") {
+        const auto values = QJsonDocument::fromJson(arguments).object();
+        if (mParticipants)
+            mParticipants->log(values["id"].toString(), values["operation"].toString(),
+                               values["text"].toString());
+        *reply = R"({"result":null})";
+        return Ok;
+    }
+    // A run participant's thread: the GUI thread may be waiting for this run.
+    if (Participants::callInProgress()) {
+        *reply = tr("SWMMVis calls are not available inside a run participant; use run.log() or "
+                    "act after the run (%1).")
+                     .arg(method)
+                     .toUtf8();
+        return Refused;
+    }
     if (method == "Run.progress") {
         const auto values = QJsonDocument::fromJson(arguments).object();
         if (mProgress)
@@ -149,6 +169,11 @@ void HostApi::setCatalogSink(
     mCatalog = std::move(sink);
 }
 
+void HostApi::setBreakpointsSink(std::function<QJsonObject()> sink)
+{
+    mBreakpoints = std::move(sink);
+}
+
 void HostApi::setProgressSink(std::function<void(double, const QString &)> sink)
 {
     mProgress = std::move(sink);
@@ -198,6 +223,28 @@ QJsonValue HostApi::dispatch(const QString &method, const QJsonObject &arguments
         if (!why.isEmpty())
             throw Refusal{why};
         return value;
+    }
+    if (method == "Debug.breakpoints")
+        return mBreakpoints ? mBreakpoints() : QJsonObject{};
+    if (method == "Ui.status") {
+        if (mExtensions)
+            mExtensions->setStatus(arguments["name"].toString(), arguments["state"].toString(),
+                                   arguments["reason"].toString());
+        return {};
+    }
+    if (method == "Participants.configure") {
+        QString why = tr("Run participants are unavailable.");
+        if (!mParticipants ||
+            !mParticipants->configure(arguments["id"].toString(), arguments["name"].toString(),
+                                      arguments["tool"].toString(), &why))
+            throw Refusal{why};
+        return {};
+    }
+    if (method == "Participants.detach") {
+        QString why = tr("Run participants are unavailable.");
+        if (!mParticipants || !mParticipants->detach(arguments["id"].toString(), &why))
+            throw Refusal{why};
+        return {};
     }
     if (method == "App.instances") {
         QJsonArray instances;

@@ -248,7 +248,7 @@ void LanguageServer::log(const QString &text)
 {
     if (!mConsole)
         return;
-    mConsole->addChannel(logChannel, tr("Language server"));
+    mConsole->addChannel(logChannel, logChannel);
     mConsole->append(logChannel, text);
 }
 
@@ -309,14 +309,13 @@ LanguageServer *LanguageClient::serverFor(const QString &path, QString *why)
     const auto environment = folder.isEmpty() ? mEnvironments->defaultEnvironment()
                                               : mWorkspaces->effectiveEnvironment(folder);
     QString reason;
-    if (!mEnvironments->canStartIn(environment, &reason)) {
+    // Completion can be the first use: `default` is made here if it is not yet.
+    if (!mEnvironments->prepare(environment, &reason)) {
         *why = tr("Completion is off for %1: the environment %2 cannot be used: %3.")
                    .arg(QFileInfo(path).fileName(), environment, reason);
         return nullptr;
     }
-    const auto python = environment == EnvironmentModel::base()
-                            ? mEnvironments->basePython()
-                            : EnvironmentModel::pythonIn(mEnvironments->path(environment));
+    const auto python = EnvironmentModel::pythonIn(mEnvironments->path(environment));
     const auto root = rootOf(path);
     for (const auto &server : mServers)
         if (server && server->root() == root && server->environmentPython() == python)

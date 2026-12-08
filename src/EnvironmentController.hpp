@@ -51,8 +51,15 @@ public:
     bool busy() const { return mBusy; }
     /** @brief Workspaces for syncWorkspace(). @param[in] workspaces Borrowed; outlives this. */
     void setWorkspaces(WorkspaceModel *workspaces) { mWorkspaces = workspaces; }
-    /** @brief `<application data>/python/envs/<name>`. */
+    /** @brief `<application data>/python/envs/<name>`, or `<folder>/<name>` when the environment
+     * variable SWMMVIS_PYTHON_ENVIRONMENTS names a folder (the in-app tests use their run folder). */
     static QString defaultFolder(const QString &name);
+    /** @brief Make the environment `default` from the base now and register it, so Python never
+     * runs in the base. A folder that already is an environment (a reset registry, or one made by
+     * another SWMMVis) is repaired, not replaced. GUI thread; blocks while the base makes it (a
+     * `venv` without pip: well under a second). The model calls it through prepare().
+     * @param[out] why The reason when it cannot be made. @return True when it was made. */
+    bool makeDefault(QString *why);
     /** @brief Make a new environment from the base and register it.
      * @param[in] name New name. @param[in] folder Empty or missing folder; empty for the default.
      * @return True when the operation started; otherwise Output says why. */

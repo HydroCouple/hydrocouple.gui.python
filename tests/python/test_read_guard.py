@@ -114,7 +114,7 @@ class ReadGuardTest(unittest.TestCase):
         link = self.view.links["W1"]
         self.raw.close()
         with self.assertRaises(EngineError):
-            link.weir.crest_height
+            _ = link.weir.crest_height
         with self.assertRaises(EngineError):
             self.view.links["W1"]
 
@@ -126,7 +126,7 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--evidence", required=True)
     ARGS, rest = parser.parse_known_args()
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     ARGS.run = str(Path(ARGS.evidence) / "runs" / stamp)
     Path(ARGS.run).mkdir(parents=True)
     # The application's engine image, loaded first so the bindings bind to it.

@@ -19,11 +19,21 @@
 
 namespace SwmmvisAutomation
 {
-RuntimeLayout RuntimeLayout::beside(const QString &pluginFile, const QString &libpythonRelative,
-                                    const QString &bridgeFileName)
+RuntimeLayout RuntimeLayout::forPlugin(const QString &pluginFile, const QString &libpythonRelative,
+                                       const QString &bridgeFileName)
 {
     RuntimeLayout layout;
-    layout.root = QFileInfo(pluginFile).absoluteDir().filePath(QStringLiteral("swmmvis_python"));
+    const auto folder = QFileInfo(pluginFile).absoluteDir();
+    layout.root = folder.filePath(QStringLiteral("swmmvis_python"));
+    // In a macOS application bundle the runtime is Contents/Resources/swmmvis_python.
+    const auto path = folder.absolutePath();
+    const QString macos = QStringLiteral("/MacOS/plugins/gui");
+    if (!QFileInfo(layout.root).isDir() && path.endsWith(QStringLiteral("/Contents") + macos)) {
+        const auto resources =
+            path.chopped(macos.size()) + QStringLiteral("/Resources/swmmvis_python");
+        if (QFileInfo(resources).isDir())
+            layout.root = resources;
+    }
     layout.pythonHome = QDir(layout.root).filePath(QStringLiteral("python"));
     layout.libpython = QDir(layout.pythonHome).filePath(libpythonRelative);
     layout.bridge = QDir(layout.root).filePath(bridgeFileName);
@@ -47,7 +57,10 @@ QString currentLibraryPath()
         return {};
     wchar_t path[MAX_PATH * 4];
     const DWORD size = GetModuleFileNameW(module, path, DWORD(std::size(path)));
-    return size ? QString::fromWCharArray(path, int(size)) : QString();
+    if (!size)
+        return {};
+    // With Qt's separators, as the other branch and QCoreApplication name files.
+    return QFileInfo(QString::fromWCharArray(path, int(size))).absoluteFilePath();
 #else
     Dl_info info{};
     if (!dladdr(reinterpret_cast<void *>(&currentLibraryPath), &info) || !info.dli_fname)

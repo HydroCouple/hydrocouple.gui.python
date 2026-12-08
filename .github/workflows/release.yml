@@ -1,0 +1,74 @@
+name: Release
+
+# A draft release for a version tag the maintainer pushes: v<VERSION>, VERSION being project()'s
+# in CMakeLists.txt. It builds and tests the plugin as build_and_test.yml does, packs the folder
+# SWMMVis loads on each platform (macOS arm64 and x86_64, Linux x86_64, Windows x64), and attaches
+# the packages and their SHA-256 sums to a draft release, which the maintainer reviews and
+# publishes. The packages are not signed.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: The tag names the project version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Compare the tag with project(VERSION)
+        run: |
+          version=$(sed -n 's/^project(SwmmvisAutomation VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not name the project version $version (CMakeLists.txt): tag v$version, or change the version first."
+            exit 1
+          fi
+
+  build:
+    name: Build, test and pack
+    needs: tag
+    uses: ./.github/workflows/build_and_test.yml
+    with:
+      package: true
+
+  release:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: swmmvis-automation-*
+          path: dist
+          merge-multiple: true
+      - name: SHA-256 sums
+        working-directory: dist
+        run: |
+          sha256sum -- *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          cat > notes.md <<EOF
+          SWMMVis Automation $version for macOS (arm64, x86_64), Linux x86_64 and Windows x64:
+          one archive per platform.
+
+          Unpack your platform's archive and point SWMMVis at the unpacked folder (Plugins dialog,
+          or \`SWMMVIS_GUI_EXTENSION_PATH\`). It holds the plugin and its own Python runtime; its
+          \`swmmvis_python/licenses\` folder holds the third-party license notices.
+
+          The packages are not signed or notarized. They were built against the GUI SDK and engine
+          refs that build_and_test.yml names at this tag; SHA256SUMS lists each archive's sum.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "SWMMVis Automation $version" --notes-file notes.md

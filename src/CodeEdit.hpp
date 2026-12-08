@@ -5,7 +5,10 @@
  * bracket, Python highlighting (keywords, builtins, strings over several lines, comments,
  * numbers, decorators and `# %%` cell markers), auto-indent after `:`, Tab and Shift+Tab as four
  * spaces, comment toggle, and problems underlined with their message as a tooltip. Colors come
- * from EditorColors, which the host's palette gives.
+ * from EditorColors, which the host's palette gives. The margin also shows breakpoints (a dot;
+ * hollow when the debugger could not bind the line) and the line the debugger is paused at (an
+ * arrow, and the line highlighted); a click in the margin asks, by signal, for that line's
+ * breakpoint to be set or cleared.
  *
  * The keys of the actions given to setCommands() reach those actions while the text has focus,
  * before the application's own shortcuts, so Save saves the file and not the project.
@@ -22,6 +25,7 @@
 #include <QColor>
 #include <QList>
 #include <QPlainTextEdit>
+#include <QSet>
 #include <QVariantList>
 
 class QAction;
@@ -40,7 +44,7 @@ class PythonHighlighter;
 /** @brief The editor's colors. */
 struct EditorColors {
     QColor currentLine, lineNumber, mark, keyword, builtin, string, number, comment, decorator,
-        cell, cellBackground, error, warning, bracket;
+        cell, cellBackground, error, warning, bracket, breakpoint, paused, pausedMark;
     /** @brief Colors for the host's palette: hues fixed, lightness from Base and Text. */
     static EditorColors from(OpenSWMM::Sdk::ExtensionHost *host);
 };
@@ -57,6 +61,12 @@ class CodeEdit final : public QPlainTextEdit
     Q_PROPERTY(QStringList completions READ completions)
     /** @brief How many completion answers have been shown. */
     Q_PROPERTY(int completionReplies READ completionReplies)
+    /** @brief The breakpoint lines shown, ascending. */
+    Q_PROPERTY(QVariantList breakpoints READ breakpointList)
+    /** @brief The breakpoint lines the debugger could not bind, ascending. */
+    Q_PROPERTY(QVariantList unverifiedBreakpoints READ unverifiedList)
+    /** @brief The line the debugger is paused at, or 0. */
+    Q_PROPERTY(int pausedLine READ pausedLine)
 public:
     explicit CodeEdit(QWidget *parent = nullptr);
     ~CodeEdit() override;
@@ -82,11 +92,25 @@ public:
     QCompleter *completer() const { return mCompleter; }
     /** @brief The identifier characters just before the cursor. */
     QString wordBeforeCursor() const;
+    /** @brief Show breakpoints. @param[in] lines Their one-based lines. @param[in] unverified
+     * Those among them the debugger could not bind, drawn hollow. */
+    void setBreakpoints(const QList<int> &lines, const QList<int> &unverified);
+    QVariantList breakpointList() const;
+    QVariantList unverifiedList() const;
+    /** @brief Mark the line the debugger is paused at; 0 clears the mark. */
+    void setPausedLine(int line);
+    int pausedLine() const { return mPausedLine; }
+    /** @brief The one-based line at a y of the viewport, or 0 below the text. */
+    int lineAt(int y) const;
+    /** @brief The margin, whose click toggles a breakpoint. */
+    QWidget *margin() const { return mMargin; }
 
     int lineNumberWidth() const;
     void paintLineNumbers(QPaintEvent *event);
 
 signals:
+    /** @brief The margin was clicked at a line: set its breakpoint, or clear it. */
+    void breakpointToggled(int line);
     /** @brief `.` was typed, or completion was asked for. */
     void completionRequested();
     /** @brief `(` or `,` was typed. */
@@ -116,5 +140,8 @@ private:
     QStringListModel *mCompletionModel = nullptr;
     QStringList mCompletions;
     int mCompletionReplies = 0;
+    QSet<int> mBreakpoints;
+    QSet<int> mUnverified;
+    int mPausedLine = 0;
 };
 }

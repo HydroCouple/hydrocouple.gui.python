@@ -33,6 +33,18 @@
  * Stop: a job gets KeyboardInterrupt at its next Python bytecode; an isolated run is terminated,
  * then killed after 2 s. An interactive run holds the GUI thread and cannot be stopped.
  *
+ * An isolated run or a job can be debugged (start() with debug). Isolated: DebugSession starts
+ * debugpy's adapter, and the child runs `-m debugpy --connect 127.0.0.1:<port> --wait-for-client`
+ * before `swmmvis._isolated`, so it pauses at the editor's breakpoints; Stop ends the child as it
+ * always does, paused or not. Job: the same adapter, and the worker connects SWMMVis's own
+ * interpreter to it (`swmmvis._debug.connect`) once the adapter listens, then waits for the
+ * breakpoints before the script runs; the GUI thread is kept out of tracing. Stop sets the
+ * KeyboardInterrupt first and then ends the session, whose `disconnect` lets the paused thread
+ * go, so the interrupt lands at its first line. A session that ends while the job runs stops the
+ * job. `run.json` gains `debug` (`transport`, `port`); the session ends with the run, and the
+ * adapter's exit releases the interpreter for the next one. Interactive runs cannot be debugged:
+ * a pause would hold the window.
+ *
  * startTool() runs a Python tool (ToolCatalog) with its parameters: a job, or an isolated run when
  * the tool asks. It is also an Analysis Toolbox run (IToolRuns): its job runs under that run, its
  * progress, messages and results (`ctx.result_value`, `result_file`, `result_layer`) appear in
@@ -76,6 +88,7 @@ class IJobContext;
 namespace SwmmvisAutomation
 {
 class ConsoleModel;
+class DebugSession;
 class HostApi;
 class PythonSession;
 class WorkspaceModel;
@@ -106,12 +119,15 @@ public:
     /** @brief Refuse scripts of untrusted workspaces and give isolated runs their workspace's
      * environment. @param[in] workspaces Borrowed; outlives the controller. */
     void setWorkspaces(WorkspaceModel *workspaces) { mWorkspaces = workspaces; }
+    /** @brief Debug isolated runs through debug. @param[in] debug Borrowed; outlives this. */
+    void setDebugSession(DebugSession *debug) { mDebug = debug; }
     /** @brief Start a run of a script. An interactive run has ended when this returns.
      * @param[in] script Python file. @param[in] mode `interactive`, `job` or `isolated`.
-     * @param[in] arguments The script's `sys.argv[1:]`.
+     * @param[in] arguments The script's `sys.argv[1:]`. @param[in] debug Pause at breakpoints;
+     * isolated runs and jobs, and only while no debug session is active.
      * @return The run folder, or empty when the run was refused (Output says why). */
     Q_INVOKABLE QString start(const QString &script, const QString &mode,
-                              const QStringList &arguments = {});
+                              const QStringList &arguments = {}, bool debug = false);
     /** @brief Run code from a file in the Python Console's namespace; it has ended when this
      * returns. @param[in] origin The file. @param[in] code Its lines from firstLine on.
      * @param[in] firstLine One-based line of origin the code starts at.
@@ -160,6 +176,7 @@ private:
                           const QString &environmentFolder) const;
     QByteArray bootstrap() const;
     void startJob();
+    void submitJob();
     void startIsolated();
     void finish(const QString &status, const QJsonObject &exit);
     void writeRecord() const;
@@ -169,6 +186,7 @@ private:
     HostApi *mApi = nullptr;
     ConsoleModel *mConsole = nullptr;
     WorkspaceModel *mWorkspaces = nullptr;
+    DebugSession *mDebug = nullptr;
     std::shared_ptr<Run> mRun;           ///< The current run; null when idle.
     std::shared_ptr<Run> mLast;          ///< The last run, for folder() and mode().
     std::atomic<Run *> mActive{nullptr}; ///< mRun for other threads; cleared after its worker.

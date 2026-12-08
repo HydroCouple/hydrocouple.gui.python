@@ -30,6 +30,12 @@
  * registers both as soon as they are written. New Coupling Run copies a coupling template that
  * SWMMVis ships into the workspace's `coupling/` folder, adds its configuration and opens it.
  *
+ * Debug runs the tab's file isolated under the debugger (RunController, DebugSession). A click in
+ * an editor's margin sets or clears that line's breakpoint (BreakpointModel), and every tab of the
+ * file shows the file's breakpoints. While the session is paused, the file paused in is opened at
+ * that line and the line is marked in its tabs; a frame chosen in the Debug dock opens its own
+ * line, the mark staying where execution is.
+ *
  * Double-clicking a located line in Output opens its file at that line. Colors follow the host's
  * theme.
  *
@@ -62,7 +68,9 @@ class IModelInstance;
 
 namespace SwmmvisAutomation
 {
+class BreakpointModel;
 class ConsoleModel;
+class DebugSession;
 class DocumentRegistry;
 class EditorView;
 class LanguageClient;
@@ -89,6 +97,9 @@ public:
     /** @brief Save an open file as the Save command does. @return False if it is not open or
      * cannot be written. */
     Q_INVOKABLE bool save(const QString &path);
+    /** @brief What Save does besides writing, for the editor's status line: "formats and lints on
+     * save", "formats on save", "lints on save", or empty (plugin settings). */
+    QString saveBehavior() const;
     /** @brief Write a new tool from the template and open it. @param[in] title Its title.
      * @param[in] folder The workspace; empty for the first trusted project workspace, else the user
      * workspace. @return The new file, or empty when it was refused (Output says why). */
@@ -97,11 +108,13 @@ public:
      * it. @return The tool's file, or empty when it was refused (Output says why). */
     Q_INVOKABLE QString saveScriptAsTool(const QString &path);
     /** @brief The coupling templates SWMMVis ships: maps of `file`, `title`, `description`,
-     * `roles`, `parameters`, `interval` and `mode`, from their `templates.json`. */
+     * `roles`, `parameters`, `interval` and `mode`, from their `templates.json`; a run
+     * participant's has `"kind": "participant"`, no roles and no mode. */
     Q_INVOKABLE QVariantList couplingTemplates() const;
     /** @brief Make a coupling run from a template, as New Coupling Run does: copy the template to
      * `<workspace>/coupling/<name>.py`, add a configuration to `swmmvis-workspace.json` (the first
-     * role is the active model), list it and open the driver. @param[in] file The template's
+     * role is the active model; a participant template's is a participant configuration), list
+     * it and open the driver. @param[in] file The template's
      * file name. @param[in] folder The workspace; empty for the first trusted project workspace,
      * else the user workspace. @return The driver, or empty when refused (Output says why). */
     Q_INVOKABLE QString newCoupling(const QString &file, const QString &name,
@@ -110,6 +123,10 @@ public:
      * @return False when no request could be sent (Output or the status bar says why). */
     Q_INVOKABLE bool rename(const QString &path, int line, int column, const QString &name);
     RunController *runs() const { return mRuns; }
+    /** @brief Give the editor its breakpoints and debug session. Both are borrowed and outlive
+     * the controller. */
+    void setDebugger(BreakpointModel *breakpoints, DebugSession *debug);
+    DebugSession *debugger() const { return mDebug; }
 
     /** @brief Guard window's close against unsaved files; null removes the guard. */
     void installCloseGuard(QWidget *window);
@@ -121,8 +138,11 @@ public:
     void closed(EditorView *view);
     /** @brief Save the tab's file. */
     bool save(EditorView *view);
-    /** @brief Run the tab's file. @param[in] mode `job`, `interactive` or `isolated`. */
-    void run(EditorView *view, const QString &mode);
+    /** @brief Run the tab's file. @param[in] mode `job`, `interactive` or `isolated`.
+     * @param[in] debug Pause at breakpoints (isolated runs). */
+    void run(EditorView *view, const QString &mode, bool debug = false);
+    /** @brief Set the breakpoint at a one-based line of the tab's file, or clear it. */
+    void toggleBreakpoint(EditorView *view, int line);
     /** @brief Run the cell around the cursor, or the selection (the cursor's line if none). */
     void runCode(EditorView *view, bool selection);
     /** @brief Show completions at the cursor. */
@@ -159,10 +179,16 @@ private:
     Choice confirmEnvironment(const QString &path, bool offerIsolated);
     EditorView *viewOf(const ScriptDocument *document) const;
     OpenSWMM::Sdk::IModelInstance *instanceFor(const QString &path) const;
+    void showBreakpoints(EditorView *view);
+    void showPaused();
 
     OpenSWMM::Sdk::ExtensionHost *mHost = nullptr;
     DocumentRegistry *mDocuments = nullptr;
     RunController *mRuns = nullptr;
+    BreakpointModel *mBreakpoints = nullptr;
+    DebugSession *mDebug = nullptr;
+    QString mShownPausePath; ///< The pause last opened in its tab, so a frame choice holds.
+    int mShownPauseLine = 0;
     WorkspaceModel *mWorkspaces = nullptr;
     PythonSession *mSession = nullptr;
     ConsoleModel *mConsole = nullptr;

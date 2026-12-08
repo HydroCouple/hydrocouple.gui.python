@@ -64,12 +64,17 @@ class ToolCatalog final : public QObject
 {
     Q_OBJECT
 public:
+    /** @brief Reads files as `swmmvis._toolscan` does: answers `{"files": {path: {"tools": [...],
+     * "errors": [...]}}}` for the files given. */
+    using Scanner = std::function<QJsonObject(const QStringList &files)>;
     /** @brief Create the catalog and read the trusted workspaces' tools and the tool packages.
      * All pointers are borrowed and outlive it. @param[in] environmentFolder The folder of the
-     * environment Python runs in, or will start in; empty for the base. @param[in] parent Owner. */
+     * environment Python runs in, or will start in; empty for the base. @param[in] parent Owner.
+     * @param[in] scanner Reads the files at once, in place of `swmmvis._toolscan` in a child
+     * process; for tests. */
     ToolCatalog(OpenSWMM::Sdk::ExtensionHost *host, WorkspaceModel *workspaces,
                 EnvironmentModel *environments, std::function<QString()> environmentFolder,
-                QObject *parent = nullptr);
+                QObject *parent = nullptr, Scanner scanner = {});
     ~ToolCatalog() override;
     /** @brief The registered tools, by id: maps of `id`, `localId`, `source`, `sourceTitle`,
      * `workspace`, `file`, `line`, `function`, `title`, `description`, `toolset`, `tags`,
@@ -139,5 +144,6 @@ private:
     std::function<QString()> mEnvironmentFolder;
     bool mToldNoToolbox = false;
     std::function<QWidget *(const QString &)> mPanelFactory;
+    Scanner mScanner;
 };
 }
