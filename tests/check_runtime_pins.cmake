@@ -5,7 +5,8 @@
 # table in cmake/RuntimePins.cmake must have every key, https URLs, SHA-256 sums, and files that
 # name its platform and the pinned Python and PySide6 versions; the license texts must come from
 # the full archive of the runtime's own build; the debugpy pin must be the pure-Python wheel of
-# the pinned version. The trim rule
+# the pinned version; no URL holds a percent sign (the Windows batch file that runs the staging
+# command eats it). The trim rule
 # (cmake/PySide6Keep.cmake) is applied to the PySide6 folder of each wheel, as listed in
 # tests/data/pyside6-6.9.3; only the package core, the QtCore, QtGui and QtWidgets bindings, the
 # library they link and, on Windows, the C++ runtime may stay, never the wheel's own Qt.
@@ -51,7 +52,7 @@ foreach(_platform IN LISTS _platforms)
         endif()
     endforeach()
     set(_runtime "${SWMMVIS_PIN_${_platform}_PYTHON_RUNTIME_URL}")
-    if(NOT _runtime MATCHES "/cpython-${SWMMVIS_BASE_PYTHON_VERSION}\\.[0-9]+%2B[0-9]+-${_triple_${_platform}}-install_only\\.tar\\.gz$")
+    if(NOT _runtime MATCHES "/cpython-${SWMMVIS_BASE_PYTHON_VERSION}\\.[0-9]+\\+[0-9]+-${_triple_${_platform}}-install_only\\.tar\\.gz$")
         list(APPEND _errors "${_platform}: the runtime is not the ${_triple_${_platform}} "
             "install_only build of CPython ${SWMMVIS_BASE_PYTHON_VERSION}: ${_runtime}")
     endif()
@@ -59,7 +60,7 @@ foreach(_platform IN LISTS _platforms)
     string(REGEX REPLACE "install_only\\.tar\\.gz$" "" _build "${_runtime}")
     set(_full "${SWMMVIS_PIN_${_platform}_PYTHON_LICENSES_URL}")
     string(FIND "${_full}" "${_build}" _at)
-    if(NOT _at EQUAL 0 OR NOT _full MATCHES "-(pgo%2Blto|pgo)-full\\.tar\\.zst$")
+    if(NOT _at EQUAL 0 OR NOT _full MATCHES "-(pgo\\+lto|pgo)-full\\.tar\\.zst$")
         list(APPEND _errors "${_platform}: the license texts are not from the runtime's full "
             "archive: ${_full}")
     endif()
@@ -77,6 +78,17 @@ foreach(_platform IN LISTS _platforms)
                 "-${SWMMVIS_PYSIDE6_VERSION}-cp39-abi3-")
             list(APPEND _errors "${_platform}: the ${_wheel} wheel is not ${SWMMVIS_PYSIDE6_VERSION}")
         endif()
+    endforeach()
+endforeach()
+
+# The staging command's arguments pass through a Windows batch file (CMake writes a long Ninja
+# custom command to one), where % starts a parameter: %2B became B on CI (2026-12-07). No URL
+# holds a percent sign; GitHub serves the release assets with a literal +.
+foreach(_pins cmake/RuntimePins.cmake cmake/BaseRuntime.cmake)
+    file(STRINGS "${SOURCE_DIR}/${_pins}" _lines REGEX "https://[^\"]*%")
+    foreach(_line IN LISTS _lines)
+        string(STRIP "${_line}" _line)
+        list(APPEND _errors "${_pins}: a URL holds a percent sign, which the batch file eats: ${_line}")
     endforeach()
 endforeach()
 

@@ -43,9 +43,9 @@ function(swmmvis_runtime_pins platform)
 endfunction()
 
 swmmvis_runtime_pins(macos_arm64
-    PYTHON_RUNTIME_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-aarch64-apple-darwin-install_only.tar.gz"
+    PYTHON_RUNTIME_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18+20261201-aarch64-apple-darwin-install_only.tar.gz"
     PYTHON_RUNTIME_SHA256 "2b0c3a141c5af9ea19383ecfc42fd52158e9ef74cfdaf5a18050534436bf27b1"
-    PYTHON_LICENSES_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-aarch64-apple-darwin-pgo%2Blto-full.tar.zst"
+    PYTHON_LICENSES_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18+20261201-aarch64-apple-darwin-pgo+lto-full.tar.zst"
     PYTHON_LICENSES_SHA256 "f0c9f1fd14eb4d934d5c7630a9003eabdcc6002ccaa82347709725ac0d7d10ed"
     NUMPY_WHEEL_URL "https://files.pythonhosted.org/packages/03/bd/a1a721ab8da5632c811caf56b7735646a440eddbbf6e57817ae1a900c9c9/numpy-2.5.5-cp313-cp313-macosx_14_0_arm64.whl"
     NUMPY_WHEEL_SHA256 "e0cf407a83118faf0463ade48a4533982f1737c7c58aac29e08855f7d9ad2977"
@@ -63,9 +63,9 @@ swmmvis_runtime_pins(macos_arm64
 
 # PySide6 and shiboken6 are universal2 wheels, the same files as for macos_arm64.
 swmmvis_runtime_pins(macos_x86_64
-    PYTHON_RUNTIME_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-x86_64-apple-darwin-install_only.tar.gz"
+    PYTHON_RUNTIME_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18+20261201-x86_64-apple-darwin-install_only.tar.gz"
     PYTHON_RUNTIME_SHA256 "2ed9f2af4634f6bf424ef4b0f931a8df5fca11c5f2bf102f1663b7c10dc5b423"
-    PYTHON_LICENSES_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-x86_64-apple-darwin-pgo%2Blto-full.tar.zst"
+    PYTHON_LICENSES_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18+20261201-x86_64-apple-darwin-pgo+lto-full.tar.zst"
     PYTHON_LICENSES_SHA256 "eceae0dfd3afa9850bf90d31cf4b889a1d70222b83a57ec39f12fcd21014a993"
     NUMPY_WHEEL_URL "https://files.pythonhosted.org/packages/9c/63/eb5311935b313926d9127ec59632cc74bdf1fa815089fba4dbee9c6dd90c/numpy-2.5.5-cp313-cp313-macosx_14_0_x86_64.whl"
     NUMPY_WHEEL_SHA256 "ac910558645a4b006f70596b450712b8564730c1b2ac10291fcedd656d321ec0"
@@ -82,9 +82,9 @@ swmmvis_runtime_pins(macos_x86_64
     PYTHON_SITE_RELATIVE "lib/python3.13/site-packages")
 
 swmmvis_runtime_pins(linux_x86_64
-    PYTHON_RUNTIME_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-x86_64-unknown-linux-gnu-install_only.tar.gz"
+    PYTHON_RUNTIME_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18+20261201-x86_64-unknown-linux-gnu-install_only.tar.gz"
     PYTHON_RUNTIME_SHA256 "74476ed07c13f985dec8d55715c71154c1b2e88c9bcd0ef3c3ed39e8e14fef0c"
-    PYTHON_LICENSES_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-x86_64-unknown-linux-gnu-pgo%2Blto-full.tar.zst"
+    PYTHON_LICENSES_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18+20261201-x86_64-unknown-linux-gnu-pgo+lto-full.tar.zst"
     PYTHON_LICENSES_SHA256 "8c200ab9c362f1644fbe385b64dff5f77afb73626c3e549071dd7e9d4d956c75"
     NUMPY_WHEEL_URL "https://files.pythonhosted.org/packages/40/d6/68dd5a83914bbcaf32b3165993f7955979916708cb0156d1e28231e18803/numpy-2.5.5-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
     NUMPY_WHEEL_SHA256 "824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4"
@@ -102,9 +102,9 @@ swmmvis_runtime_pins(linux_x86_64
 
 # The bridge links the import library; the plugin loads the DLL.
 swmmvis_runtime_pins(windows_x64
-    PYTHON_RUNTIME_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-x86_64-pc-windows-msvc-install_only.tar.gz"
+    PYTHON_RUNTIME_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18+20261201-x86_64-pc-windows-msvc-install_only.tar.gz"
     PYTHON_RUNTIME_SHA256 "f8d22ea1ca7274e0f48910911c0082b5b0562b1dd254d1aafa56887a2b4eee10"
-    PYTHON_LICENSES_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-x86_64-pc-windows-msvc-pgo-full.tar.zst"
+    PYTHON_LICENSES_URL "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18+20261201-x86_64-pc-windows-msvc-pgo-full.tar.zst"
     PYTHON_LICENSES_SHA256 "87ff3df2a1b7311f1fe831dc7f705c8102dd01377a44c9de9b30d9d3aa4f5969"
     NUMPY_WHEEL_URL "https://files.pythonhosted.org/packages/45/74/bb9161943fb65caf24e4bb04c788f5c7815e6cb78ac595e7f46781033c82/numpy-2.5.5-cp313-cp313-win_amd64.whl"
     NUMPY_WHEEL_SHA256 "e0608d1585557b68dcb6a70a41654f7536567960afad79d91752d2863b242b68"

@@ -21,7 +21,6 @@
 file(MAKE_DIRECTORY "${DOWNLOAD_DIR}" "${LOG_DIR}")
 function(_fetch url sha256 out)
     string(REGEX REPLACE "^.*/" "" _name "${url}")
-    string(REPLACE "%2B" "+" _name "${_name}")
     set(_file "${DOWNLOAD_DIR}/${_name}")
     # An existing file with the expected hash is not downloaded again.
     file(DOWNLOAD "${url}" "${_file}" EXPECTED_HASH SHA256=${sha256} STATUS _status TLS_VERIFY ON)
