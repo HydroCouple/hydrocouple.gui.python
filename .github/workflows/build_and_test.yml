@@ -16,7 +16,7 @@ on:
     inputs:
       gui_sdk_ref:
         description: openswmm.gui branch or commit the SDK is built from (SDK 1.13 or newer)
-        default: automation-2026-12
+        default: swmm6_gui
         type: string
       engine_ref:
         description: openswmm.engine branch or commit
@@ -26,7 +26,7 @@ on:
     inputs:
       gui_sdk_ref:
         description: openswmm.gui branch or commit the SDK is built from (SDK 1.13 or newer)
-        default: automation-2026-12
+        default: swmm6_gui
         type: string
       engine_ref:
         description: openswmm.engine branch or commit
@@ -46,7 +46,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GUI_SDK_REF: ${{ inputs.gui_sdk_ref || 'automation-2026-12' }}
+  GUI_SDK_REF: ${{ inputs.gui_sdk_ref || 'swmm6_gui' }}
   ENGINE_REF: ${{ inputs.engine_ref || 'automation-2026-12' }}
   VCPKG_ROOT: ${{ github.workspace }}/.ci/vcpkg
   # vcpkg's files provider, persisted by the restore and save steps below, as in openswmm.gui's CI.

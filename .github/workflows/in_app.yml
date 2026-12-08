@@ -11,7 +11,7 @@ on:
     inputs:
       gui_ref:
         description: openswmm.gui branch or commit the application and SDK are built from
-        default: automation-2026-12
+        default: swmm6_gui
         type: string
       engine_ref:
         description: openswmm.engine branch or commit
@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GUI_REF: ${{ inputs.gui_ref || 'automation-2026-12' }}
+  GUI_REF: ${{ inputs.gui_ref || 'swmm6_gui' }}
   ENGINE_REF: ${{ inputs.engine_ref || 'automation-2026-12' }}
   # The EPA SWMM 5.2.4 sources the GUI's legacy worker is built from; keep in step with
   # OPENSWMM_ENGINE_524_REF in openswmm.gui's CI.
