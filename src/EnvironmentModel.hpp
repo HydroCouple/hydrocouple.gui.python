@@ -61,6 +61,8 @@ public:
     static QString madeOnFirstUse() { return QStringLiteral("default"); }
     /** @brief The `python` inside an environment folder. */
     static QString pythonIn(const QString &folder);
+    /** @brief The `python` of a base runtime whose folder is pythonHome. */
+    static QString basePythonIn(const QString &pythonHome);
     /** @brief The base's `python`. */
     QString basePython() const;
     /** @brief The base runtime's folder (its `sys.prefix`). */

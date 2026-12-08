@@ -35,6 +35,8 @@ env:
   VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.ci/vcpkg-bincache
   VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.ci/vcpkg-bincache,readwrite"
   QT_QPA_PLATFORM: offscreen
+  # Without a console, Qt on Windows sends a test's output to the debugger, not to ctest.
+  QT_FORCE_STDERR_LOGGING: 1
   OMP_NUM_THREADS: 1
 
 jobs:

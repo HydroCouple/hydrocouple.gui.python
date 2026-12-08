@@ -3,8 +3,8 @@
  * @brief EnvironmentModel: Python never runs in the base, and the environment `default` is made
  * on first use when nothing else can be used.
  * @details The base and the environments are folders of files in this test's evidence folder: a
- * base is a `bin/python3`, an environment a `pyvenv.cfg` that names the base and a `bin/python3`.
- * Nothing runs.
+ * base holds its `python`, an environment a `pyvenv.cfg` that names the base's folder and its own
+ * `python`, each where the platform's layout puts it. Nothing runs.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -39,7 +39,8 @@ class TestEnvironmentModel : public QObject
     {
         const auto folder = mRoot.filePath("envs/" + name);
         touch(folder + "/pyvenv.cfg",
-              "home = " + QFileInfo(base() + "/bin").absoluteFilePath().toUtf8() + "\n");
+              "home = " +
+                  QFileInfo(EnvironmentModel::basePythonIn(base())).absolutePath().toUtf8() + "\n");
         touch(EnvironmentModel::pythonIn(folder));
         return folder;
     }
@@ -50,7 +51,7 @@ private slots:
         // This test's own folder, rebuilt each run so it shows only this run's files.
         mRoot.removeRecursively();
         QVERIFY(mRoot.mkpath("."));
-        touch(base() + "/bin/python3");
+        touch(EnvironmentModel::basePythonIn(base()));
     }
 
     void defaultIsNeverTheBase()

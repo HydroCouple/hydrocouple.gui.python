@@ -57,7 +57,10 @@ QString currentLibraryPath()
         return {};
     wchar_t path[MAX_PATH * 4];
     const DWORD size = GetModuleFileNameW(module, path, DWORD(std::size(path)));
-    return size ? QString::fromWCharArray(path, int(size)) : QString();
+    if (!size)
+        return {};
+    // With Qt's separators, as the other branch and QCoreApplication name files.
+    return QFileInfo(QString::fromWCharArray(path, int(size))).absoluteFilePath();
 #else
     Dl_info info{};
     if (!dladdr(reinterpret_cast<void *>(&currentLibraryPath), &info) || !info.dli_fname)

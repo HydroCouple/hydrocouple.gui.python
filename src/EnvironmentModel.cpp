@@ -45,13 +45,18 @@ QString EnvironmentModel::pythonIn(const QString &folder)
 #endif
 }
 
-QString EnvironmentModel::basePython() const
+QString EnvironmentModel::basePythonIn(const QString &pythonHome)
 {
 #if defined(_WIN32)
-    return mPythonHome + "/python.exe";
+    return pythonHome + "/python.exe";
 #else
-    return mPythonHome + "/bin/python3";
+    return pythonHome + "/bin/python3";
 #endif
+}
+
+QString EnvironmentModel::basePython() const
+{
+    return basePythonIn(mPythonHome);
 }
 
 bool EnvironmentModel::isNewName(const QString &name, QString *why) const

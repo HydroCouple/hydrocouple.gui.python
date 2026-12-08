@@ -18,6 +18,7 @@
 #include "fakes/FakeHost.hpp"
 
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalServer>
@@ -27,6 +28,13 @@
 
 using namespace SwmmvisAutomation;
 using Testing::FakeHost;
+
+/** @brief A file under a folder that is absolute on every platform: on Windows "/w" takes the
+ * current drive, as the breakpoint model's cleaning does. */
+static QString w(const char *file)
+{
+    return QFileInfo(QStringLiteral("/w/") + QLatin1String(file)).absoluteFilePath();
+}
 
 /** @brief The adapter's end of the wire: records requests, answers and sends events on demand. */
 class FakeDebugpy : public QObject
@@ -291,8 +299,8 @@ private slots:
         FakeHost host;
         ConsoleModel console;
         BreakpointModel breakpoints(host.settings());
-        breakpoints.toggle("/w/a.py", 8);
-        breakpoints.toggle("/w/b.py", 3);
+        breakpoints.toggle(w("a.py"), 8);
+        breakpoints.toggle(w("b.py"), 3);
         DebugSession session(&host, &console, &breakpoints, "python-not-run");
         QSignalSpy changed(&session, &DebugSession::changed);
         QCOMPARE(session.state(), QString("idle"));
@@ -323,7 +331,7 @@ private slots:
         for (const auto &message : fake.requests)
             if (message["command"] == "setBreakpoints") {
                 const auto arguments = message["arguments"].toObject();
-                if (arguments["source"].toObject()["path"] == "/w/a.py")
+                if (arguments["source"].toObject()["path"] == w("a.py"))
                     forA = message;
                 else
                     forB = message;
@@ -336,13 +344,13 @@ private slots:
                      .toInt(),
                  8);
         QCOMPARE(forB["arguments"].toObject()["source"].toObject()["path"].toString(),
-                 QString("/w/b.py"));
+                 QString(w("b.py")));
         fake.respond(forA,
                      {{"breakpoints", QJsonArray{QJsonObject{{"verified", false}, {"line", 8}}}}});
         fake.respond(forB,
                      {{"breakpoints", QJsonArray{QJsonObject{{"verified", true}, {"line", 3}}}}});
-        QTRY_VERIFY(!breakpoints.isVerified("/w/a.py", 8));
-        QVERIFY(breakpoints.isVerified("/w/b.py", 3));
+        QTRY_VERIFY(!breakpoints.isVerified(w("a.py"), 8));
+        QVERIFY(breakpoints.isVerified(w("b.py"), 3));
         fake.respond(fake.request("configurationDone"));
         fake.respond(fake.request("attach"));
         QTRY_COMPARE(session.state(), QString("running"));
@@ -358,10 +366,10 @@ private slots:
                                                     {"name", "compute"},
                                                     {"line", 8},
                                                     {"column", 1},
-                                                    {"source", QJsonObject{{"path", "/w/a.py"}}}}}},
+                                                    {"source", QJsonObject{{"path", w("a.py")}}}}}},
              {"totalFrames", 1}});
         QTRY_COMPARE(session.state(), QString("paused"));
-        QCOMPARE(session.pausedPath(), QString("/w/a.py"));
+        QCOMPARE(session.pausedPath(), QString(w("a.py")));
         QCOMPARE(session.pausedLine(), 8);
         QCOMPARE(session.threadId(), 7);
 
@@ -380,7 +388,7 @@ private slots:
                        QJsonArray{QJsonObject{{"id", 2},
                                               {"name", "compute"},
                                               {"line", 9},
-                                              {"source", QJsonObject{{"path", "/w/a.py"}}}}}}});
+                                              {"source", QJsonObject{{"path", w("a.py")}}}}}}});
         QTRY_COMPARE(session.pausedLine(), 9);
         QCOMPARE(session.state(), QString("paused"));
 
@@ -395,19 +403,19 @@ private slots:
                        QJsonArray{QJsonObject{{"id", 2},
                                               {"name", "compute"},
                                               {"line", 9},
-                                              {"source", QJsonObject{{"path", "/w/a.py"}}}}}}});
+                                              {"source", QJsonObject{{"path", w("a.py")}}}}}}});
         QTRY_COMPARE(session.pausedLine(), 9);
 
         // A breakpoint changed during the session is sent again, for its file only.
-        breakpoints.toggle("/w/a.py", 12);
+        breakpoints.toggle(w("a.py"), 12);
         QTRY_COMPARE(fake.countOf("setBreakpoints"), 3);
         const auto resent = fake.last("setBreakpoints")["arguments"].toObject();
-        QCOMPARE(resent["source"].toObject()["path"].toString(), QString("/w/a.py"));
+        QCOMPARE(resent["source"].toObject()["path"].toString(), QString(w("a.py")));
         QCOMPARE(resent["breakpoints"].toArray().size(), 2);
         fake.respond(fake.last("setBreakpoints"),
                      {{"breakpoints", QJsonArray{QJsonObject{{"verified", true}, {"line", 8}},
                                                  QJsonObject{{"verified", true}, {"line", 12}}}}});
-        QTRY_VERIFY(breakpoints.isVerified("/w/a.py", 8));
+        QTRY_VERIFY(breakpoints.isVerified(w("a.py"), 8));
         // Step into and out, then continue.
         session.stepInto();
         QTRY_COMPARE(fake.countOf("stepIn"), 1);
@@ -418,8 +426,8 @@ private slots:
             fake.last("stackTrace"),
             {{"stackFrames",
               QJsonArray{QJsonObject{
-                  {"id", 3}, {"line", 20}, {"source", QJsonObject{{"path", "/w/b.py"}}}}}}});
-        QTRY_COMPARE(session.pausedPath(), QString("/w/b.py"));
+                  {"id", 3}, {"line", 20}, {"source", QJsonObject{{"path", w("b.py")}}}}}}});
+        QTRY_COMPARE(session.pausedPath(), QString(w("b.py")));
         session.stepOut();
         QTRY_COMPARE(fake.countOf("stepOut"), 1);
         fake.respond(fake.request("stepOut"));
@@ -429,7 +437,7 @@ private slots:
             fake.last("stackTrace"),
             {{"stackFrames",
               QJsonArray{QJsonObject{
-                  {"id", 4}, {"line", 15}, {"source", QJsonObject{{"path", "/w/a.py"}}}}}}});
+                  {"id", 4}, {"line", 15}, {"source", QJsonObject{{"path", w("a.py")}}}}}}});
         QTRY_COMPARE(session.pausedLine(), 15);
         session.continueRun();
         QTRY_COMPARE(fake.countOf("continue"), 1);
@@ -446,7 +454,7 @@ private slots:
         fake.respond(fake.request("disconnect"));
         QTRY_COMPARE(session.state(), QString("idle"));
         QCOMPARE(session.pausedPath(), QString());
-        QVERIFY(breakpoints.isVerified("/w/a.py", 8));
+        QVERIFY(breakpoints.isVerified(w("a.py"), 8));
         QVERIFY(changed.count() >= 8);
         QVERIFY(host.output.lines.isEmpty()); // nothing went wrong, so Output heard nothing
     }
@@ -487,7 +495,7 @@ private slots:
         const auto trace = fake.request("stackTrace")["arguments"].toObject();
         QCOMPARE(trace["threadId"].toInt(), 3);
         QVERIFY(!trace.contains("levels") || trace["levels"].toInt() == 0);
-        const auto source = QJsonObject{{"path", "/w/a.py"}};
+        const auto source = QJsonObject{{"path", w("a.py")}};
         fake.respond(
             fake.request("stackTrace"),
             {{"stackFrames",
@@ -503,7 +511,7 @@ private slots:
         QCOMPARE(frames.size(), 3);
         QCOMPARE(frames[0].toMap()["name"].toString(), QString("compute"));
         QCOMPARE(frames[1].toMap()["line"].toInt(), 15);
-        QCOMPARE(frames[2].toMap()["path"].toString(), QString("/w/a.py"));
+        QCOMPARE(frames[2].toMap()["path"].toString(), QString(w("a.py")));
         QCOMPARE(frames[2].toMap()["id"].toInt(), 13);
         QTRY_COMPARE(fake.countOf("threads"), 1);
         fake.respond(fake.request("threads"),
@@ -563,7 +571,7 @@ private slots:
         session.selectFrame(12);
         QCOMPARE(session.frameId(), 12);
         QCOMPARE(frameSelected.count(), 1);
-        QCOMPARE(frameSelected.last().at(0).toString(), QString("/w/a.py"));
+        QCOMPARE(frameSelected.last().at(0).toString(), QString(w("a.py")));
         QCOMPARE(frameSelected.last().at(1).toInt(), 15);
         QCOMPARE(session.pausedLine(), 9);
         QTRY_COMPARE(fake.countOf("scopes"), 2);
