@@ -240,7 +240,7 @@ QString DebugPanelFactory::title() const
 }
 Qt::DockWidgetArea DebugPanelFactory::defaultArea() const
 {
-    return Qt::LeftDockWidgetArea;
+    return Qt::RightDockWidgetArea;
 }
 QString DebugPanelFactory::tabifyWith() const
 {

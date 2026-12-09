@@ -17,10 +17,11 @@ The plugin adds an **Automation** ribbon tab with three groups: **Python** (**Ch
 (**Workspace**, **Python Console**, **Analysis Toolbox**, each showing and raising its dock). The run
 commands (**Run Script**, **Run Interactive**, **Run Isolated**, **Debug**, **Debug Isolated**,
 **Stop**) are in the editor's toolbar and the Workspace dock, and stay registered commands. The plugin also adds a **Python
-Console** dock (at the bottom, in the tabs of Output), a **Workspace** dock (on the left), editor
+Console** dock (at the bottom, in the tabs of Output), a **Workspace** dock (on the right), editor
 tabs and a **Debug** dock (see [Editor](#editor)), Python tools in the Analysis Toolbox
 (see [Python tools](#python-tools)) and a **Python** page in Preferences for environments (see
-[Environments](#environments)). Loading the plugin loads no Python. The first use of a command or of the console:
+[Environments](#environments)). The docks start hidden until **Panels** shows them; SWMMVis then keeps
+where they are. Loading the plugin loads no Python. The first use of a command or of the console:
 
 1. loads the bundled `libpython` and the bridge library beside the plugin;
 2. starts the interpreter, isolated from the user's environment, in the default environment,

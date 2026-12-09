@@ -137,8 +137,9 @@
  *   relatively and from the root; the editor completes `helper.` and `common.`.
  * - `ui-layout` (UI-1): the Automation tab's groups (Python; Scripts and tools; Panels) and
  *   buttons, the run commands still registered, the Panels buttons showing their docks, the
- *   Console at the bottom beside Output and the Workspace on the left with only the hidden
- *   Debug dock behind it, the console's
+ *   Workspace and Console hidden until asked for (no saved layout), the Console at the bottom
+ *   beside Output and the Workspace on the right with only the hidden Debug dock behind it,
+ *   the console's
  *   channel tabs (REPL first, "Problems (1)" after a save finds one problem), the editor's
  *   status line.
  * - `ui-capture`: images of the Automation UI for design review (`<run>/ui-main.png`,
@@ -1363,13 +1364,17 @@ private:
             finish(false);
             return;
         }
-        // Placement: on the left, titled Debug, hidden until a pause (a dock's tab bar lists
+        // Placement: on the right, titled Debug, hidden until a pause (a dock's tab bar lists
         // only shown docks, so "behind the Workspace" is checked once it is shown). Docks
-        // are laid out in a shown window.
+        // are laid out in a shown window. The Automation docks start hidden when no saved
+        // layout places them, so the Workspace is opened as a user would, by its Panels button.
         main->show();
+        for (auto *action : main->actions())
+            if (action->objectName() == prefix + "show-workspace")
+                action->trigger();
         QJsonObject placement;
         placement["area"] = int(window->dockWidgetArea(dock));
-        placement["left"] = window->dockWidgetArea(dock) == Qt::LeftDockWidgetArea;
+        placement["right"] = window->dockWidgetArea(dock) == Qt::RightDockWidgetArea;
         placement["title"] = dock->windowTitle();
         placement["titledDebug"] = dock->windowTitle() == "Debug";
         placement["hiddenAtStart"] = dock->isHidden();
@@ -4584,8 +4589,8 @@ private:
 
     /** @brief UI-1 (the design mockup): the Automation tab's three groups and their buttons; the
      * run commands registered but not on the ribbon; the Panels buttons show their docks; the
-     * Console at the bottom beside Output, the Workspace on the left with only the hidden Debug
-     * dock behind it; the console's channel
+     * Workspace and Console hidden until asked for, the Console at the bottom beside Output, the
+     * Workspace on the right with only the hidden Debug dock behind it; the console's channel
      * tabs; the editor's status line. */
     void driveUiLayout()
     {
@@ -4646,6 +4651,15 @@ private:
             ribbon["threeGroups"].toBool() && ribbon["python"].toBool() &&
             ribbon["scripts"].toBool() && ribbon["panels"].toBool() && runCommands;
 
+        // The Workspace and the Console start hidden: no saved layout places them here.
+        QJsonObject start;
+        for (const auto &id : {"workspace", "console"}) {
+            auto *dock = main->findChild<QDockWidget *>(prefix + id);
+            start[id] = dock && dock->isHidden();
+        }
+        mReport["hiddenAtStart"] = start;
+        checks["docksHiddenUntilAskedFor"] = allTrue(start);
+
         // The Panels buttons show and raise their docks. A dock is visible only in a shown window.
         main->show();
         mReport["windowShown"] = main->isVisible();
@@ -4669,7 +4683,7 @@ private:
         mReport["panels"] = panels;
         checks["panelButtonsShowTheirDocks"] = allTrue(panels);
 
-        // The Console along the bottom beside Output; the Workspace on the left, alone among
+        // The Console along the bottom beside Output; the Workspace on the right, alone among
         // the shown docks.
         QJsonObject placement;
         auto *consoleDock = main->findChild<QDockWidget *>(prefix + "console");
@@ -4687,7 +4701,7 @@ private:
         placement["workspaceTabbedWith"] = QJsonArray::fromStringList(names(workspaceDock));
         placement["consoleBottom"] = placement["consoleArea"].toInt() == Qt::BottomDockWidgetArea;
         placement["consoleBesideOutput"] = names(consoleDock).contains("dockExtensionOutput");
-        placement["workspaceLeft"] = placement["workspaceArea"].toInt() == Qt::LeftDockWidgetArea;
+        placement["workspaceRight"] = placement["workspaceArea"].toInt() == Qt::RightDockWidgetArea;
         placement["workspaceAlone"] = workspaceDock && names(workspaceDock).isEmpty();
         // The Debug dock sits behind the Workspace, hidden until a debug session pauses; a
         // dock's tab bar lists only shown docks, so it is shown for the check.
@@ -4703,7 +4717,7 @@ private:
         mReport["placement"] = placement;
         checks["docksWhereTheDesignPutsThem"] =
             placement["consoleBottom"].toBool() && placement["consoleBesideOutput"].toBool() &&
-            placement["workspaceLeft"].toBool() && placement["workspaceAlone"].toBool() &&
+            placement["workspaceRight"].toBool() && placement["workspaceAlone"].toBool() &&
             placement["debuggerHidden"].toBool() &&
             placement["debuggerBehindTheWorkspace"].toBool();
 

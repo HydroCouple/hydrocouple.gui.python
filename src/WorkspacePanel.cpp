@@ -731,7 +731,7 @@ QString WorkspacePanelFactory::title() const
 
 Qt::DockWidgetArea WorkspacePanelFactory::defaultArea() const
 {
-    return Qt::LeftDockWidgetArea;
+    return Qt::RightDockWidgetArea;
 }
 
 QWidget *WorkspacePanelFactory::create(ExtensionHost *host)

@@ -12,7 +12,7 @@
  * - EVALUATE: a line to evaluate an expression in the selected frame, with its answers above it
  *   and a history on the Up and Down keys.
  *
- * The dock is registered behind the Workspace on the left (DebugPanelFactory, id `debugger`,
+ * The dock is registered behind the Workspace on the right (DebugPanelFactory, id `debugger`,
  * title Debug) and starts hidden: the panel shows it when a session first pauses and hides it
  * when the session ends. objectNames, under `<prefix>.debugger`: `panel`, `state`, `frames`,
  * `variables`, `evaluate` (the line) and `evaluate.output`. GUI thread.
