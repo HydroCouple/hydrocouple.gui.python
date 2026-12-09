@@ -113,9 +113,9 @@
  *   after its question, moves the file to the Trash, from which the test removes it; Copy Path
  *   copies the native path.
  * - `pyside` (2d.1): an interactive script imports the base runtime's PySide6, which runs on
- *   SWMMVis's own Qt 6.9.3 (one QtCore, all Qt frameworks the app's); QApplication.instance() is
- *   SWMMVis's; `import PyQt6` is refused; a Python dock and label are found from C++, and a C++
- *   triggered action runs the Python slot.
+ *   SWMMVis's own Qt, at the app's version (one QtCore, all Qt frameworks the app's);
+ *   QApplication.instance() is SWMMVis's; `import PyQt6` is refused; a Python dock and label are
+ *   found from C++, and a C++ triggered action runs the Python slot.
  * - `extensions` (2d.2, three launches): launch 1 makes an environment holding the demo
  *   extensions (tests/data/extensions) the default; `extensions-reopen` finds "demo" loaded at
  *   start (ribbon tab, action running Python, a dock following the selection, its page in
@@ -5144,8 +5144,10 @@ private:
         checks["fromTheBase"] =
             probed["pysideFile"].toString().contains("/swmmvis_python/python/lib/") &&
             probed["shibokenFile"].toString().contains("/swmmvis_python/python/lib/");
+        // PySide6 is pinned for the app's Qt version (cmake/RuntimePins.cmake).
+        const auto appQt = QString::fromLatin1(qVersion());
         checks["qtVersionsMatch"] =
-            probed["qtRuntime"].toString() == "6.9.3" && probed["qtCompiled"].toString() == "6.9.3";
+            probed["qtRuntime"].toString() == appQt && probed["qtCompiled"].toString() == appQt;
         bool onlyTheApp = !probed["qtFrameworks"].toArray().isEmpty();
         int qtCore = 0;
         for (const auto &image : probed["qtFrameworks"].toArray()) {

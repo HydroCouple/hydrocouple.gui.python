@@ -6,8 +6,8 @@
 # with its dependencies (the editor's completion; pure Python; MIT, Apache-2.0, PSF-2.0 and, for
 # docstring-to-markdown, LGPL-2.1-or-later) from PyPI, and the engine's external-engine (E5)
 # openswmm wheel, which links the engine image the application loads and ships none. From
-# package 2d, PySide6 (QtCore, QtGui, QtWidgets) and shiboken6 from the official 6.9.3 wheels,
-# with their own Qt removed: they run on the application's Qt, whose version they must equal.
+# package 2d, PySide6 (QtCore, QtGui, QtWidgets) and shiboken6 from the official wheels of the
+# application's Qt version, with their own Qt removed: they run on the application's Qt.
 # Every download is checked against its SHA-256. RuntimePins.cmake pins them for macOS arm64 and
 # x86_64, Linux x86_64 and Windows x64. The runtime's licenses/ folder holds the license texts of
 # all of it (write_notices.py).
@@ -68,11 +68,16 @@ if(NOT EXISTS "${SWMMVIS_OPENSWMM_WHEEL}")
     message(FATAL_ERROR "Set SWMMVIS_OPENSWMM_WHEEL to the external-engine openswmm wheel "
         "(openswmm.engine python/scripts/build_external_engine_wheel.py)")
 endif()
-# PySide6 runs on the application's Qt, so the two versions must be equal (owner, 2026-12-06).
-if(NOT Qt6_VERSION VERSION_EQUAL SWMMVIS_PYSIDE6_VERSION)
-    message(FATAL_ERROR "The bundled PySide6 is ${SWMMVIS_PYSIDE6_VERSION} but this build uses Qt "
+# PySide6 runs on the application's Qt, so the two versions must be equal (owner, 2026-12-06): the
+# build takes the PySide6 pinned for its Qt.
+if(NOT Qt6_VERSION IN_LIST SWMMVIS_PYSIDE6_VERSIONS)
+    list(JOIN SWMMVIS_PYSIDE6_VERSIONS ", " _swmmvis_pinned)
+    message(FATAL_ERROR "PySide6 is pinned for Qt ${_swmmvis_pinned} but this build uses Qt "
         "${Qt6_VERSION}; PySide6 runs on SWMMVis's own Qt, so the two must be equal")
 endif()
+foreach(_key IN LISTS SWMMVIS_PYSIDE6_PIN_KEYS)
+    set(SWMMVIS_${_key} "${SWMMVIS_PIN_${_swmmvis_platform}_qt${Qt6_VERSION}_${_key}}")
+endforeach()
 set(SWMMVIS_PYTHON_DOWNLOAD_DIR "${PROJECT_BINARY_DIR}/downloads" CACHE PATH
     "Folder for the pinned runtime downloads")
 # On Linux, patchelf removes the build machine's RUNPATH entries (strip_wheel_rpaths.py).
