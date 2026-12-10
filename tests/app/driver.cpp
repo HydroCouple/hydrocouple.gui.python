@@ -745,10 +745,15 @@ private:
         return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object()
                                               : QJsonObject{};
     }
+    /** @brief A text file with its line ends as \n: on Windows git checks the test scripts out
+     *  and Python writes text files with \r\n. */
     static QString readText(const QString &path)
     {
         QFile file(path);
-        return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString{};
+        return file.open(QIODevice::ReadOnly)
+                   ? QString::fromUtf8(file.readAll())
+                         .replace(QStringLiteral("\r\n"), QStringLiteral("\n"))
+                   : QString{};
     }
     /** @brief Start a run through the plugin's run controller. @return Its run folder. */
     QString startRun(QObject *runs, const QString &script, const QString &mode)
@@ -3544,7 +3549,8 @@ private:
         summary["history"] = entry;
         const auto results = entry["results"].toObject();
         summary["value"] = sortedNames(results["Nodes"].toString()) == QStringList{"J1", "J2"};
-        summary["file"] = results["Summary table"].toString().endsWith("/outputs/summary.csv") &&
+        summary["file"] = QDir::fromNativeSeparators(results["Summary table"].toString())
+                              .endsWith("/outputs/summary.csv") &&
                           QFileInfo::exists(results["Summary table"].toString());
         summary["returned"] = results["Result"].toString() == "2";
         summary["message"] = entry["messages"].toString().contains("float threshold 0.75");
