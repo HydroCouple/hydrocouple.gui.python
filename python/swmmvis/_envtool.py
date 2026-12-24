@@ -68,10 +68,13 @@ def base_abi_tag():
 
 
 def write_config(env):
+    # pip splits both values on spaces and has no quoting for them. A file URI carries a folder
+    # such as "Program Files" as %20.
     name = "pip.ini" if os.name == "nt" else "pip.conf"
     (Path(env) / name).write_text(
         "# Written by SWMMVis Automation: the base's protected packages stay as they are.\n"
-        f"[global]\nfind-links = {WHEELS}\n\n[install]\nconstraint = {CONSTRAINTS}\n",
+        f"[global]\nfind-links = {WHEELS.as_uri()}\n\n"
+        f"[install]\nconstraint = {CONSTRAINTS.as_uri()}\n",
         encoding="utf-8")
 
 

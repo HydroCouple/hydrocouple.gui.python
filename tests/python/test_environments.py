@@ -17,6 +17,7 @@ import sys
 import sysconfig
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dummy_wheels import make_wheel
@@ -92,7 +93,7 @@ class EnvironmentToolTest(unittest.TestCase):
         env = self.create()
         self.assertEqual(self.status(env)["status"], "Ready")
         config = env / ("pip.ini" if os.name == "nt" else "pip.conf")
-        self.assertIn(str(CONSTRAINTS), config.read_text(encoding="utf-8"))
+        self.assertIn(CONSTRAINTS.as_uri(), config.read_text(encoding="utf-8"))
         pins = CONSTRAINTS.read_text(encoding="utf-8")
         for name in ("openswmm==", "swmmvis==", "numpy==", "pip==", "pyside6_essentials==",
                      "shiboken6=="):
@@ -103,6 +104,26 @@ class EnvironmentToolTest(unittest.TestCase):
         module, prefix = probe.stdout.splitlines()
         self.assertTrue(Path(module).is_relative_to(SITE))
         self.assertEqual(Path(prefix).resolve(), env.resolve())
+
+    def test_pip_configuration_survives_a_space_in_the_runtime_folder(self):
+        """pip splits a configuration value on spaces; Windows installs under Program Files."""
+        from swmmvis import _envtool
+        env = self.create()
+        runtime = self.folder / "Program Files" / "runtime"
+        make_wheel(runtime / "wheels", "demo_pkg", "1.0")
+        make_wheel(runtime / "wheels", "demo_pkg", "2.0")
+        constraints = runtime / "constraints.txt"
+        constraints.write_text(CONSTRAINTS.read_text(encoding="utf-8") + "demo_pkg==1.0\n",
+                               encoding="utf-8")
+        with mock.patch.object(_envtool, "WHEELS", runtime / "wheels"), \
+                mock.patch.object(_envtool, "CONSTRAINTS", constraints):
+            _envtool.write_config(env)
+        # No --find-links here: the wheel folder and the pin both come from the configuration.
+        result = self.tool("pip", env, "--offline", "--", "install", "demo_pkg")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        probe = self.run_logged([python_of(env), "-I", "-B", "-c",
+                                 "import importlib.metadata as m; print(m.version('demo_pkg'))"])
+        self.assertEqual(probe.stdout.strip(), "1.0", probe.stderr)
 
     def test_ruff_is_protected_and_formats_offline(self):
         self.assertIn("ruff==", CONSTRAINTS.read_text(encoding="utf-8"))
