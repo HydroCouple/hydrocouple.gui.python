@@ -423,6 +423,12 @@ public:
                 *error = tr("Preferences ▸ Python could not be registered.");
             return false;
         }
+        mEditorPreferences = std::make_unique<EditorPreferencesFactory>("ext." + info().id);
+        if (!host->ui()->registerPreferencesPage(mEditorPreferences.get())) {
+            if (error)
+                *error = tr("Preferences ▸ Python editor could not be registered.");
+            return false;
+        }
         // Python extensions (package 2d): read from the environment Python starts in, and set up
         // now when any is enabled, so their docks and pages exist before children() is read.
         mExtensions = new PythonExtensions(
@@ -497,6 +503,7 @@ private:
     std::unique_ptr<WorkspacePanelFactory> mWorkspaceFactory;    ///< Borrowed by the host.
     std::unique_ptr<DebugPanelFactory> mDebugFactory;            ///< Borrowed by the host.
     std::unique_ptr<EnvironmentPreferencesFactory> mPreferences; ///< Borrowed by the host.
+    std::unique_ptr<EditorPreferencesFactory> mEditorPreferences; ///< Borrowed by the host.
     QPointer<ToolCatalog> mTools;
 };
 

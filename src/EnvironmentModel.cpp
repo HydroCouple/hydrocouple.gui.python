@@ -141,21 +141,35 @@ QVariant EnvironmentModel::data(const QModelIndex &index, int role) const
     if (!index.isValid() || index.row() >= mEntries.size())
         return {};
     const auto &entry = mEntries[index.row()];
+    if (role == Qt::ToolTipRole && index.row() == 0 && index.column() != Folder)
+        return tr("Shipped with SWMMVis, read-only; environments are made from it");
     if (role == Qt::ToolTipRole)
         return index.column() == Folder || entry.reasons.isEmpty()
                    ? QDir::toNativeSeparators(entry.folder)
                    : entry.reasons.join('\n');
+    if (index.column() == Name && (role == TagsRole || role == Qt::AccessibleTextRole)) {
+        QStringList tags;
+        if (index.row() == 0)
+            tags << QStringLiteral("read-only");
+        if (entry.name == mDefault)
+            tags << QStringLiteral("default");
+        if (entry.name == mActive)
+            tags << QStringLiteral("running");
+        if (role == TagsRole)
+            return tags;
+        return tags.isEmpty() ? entry.name
+                              : QStringLiteral("%1 (%2)").arg(entry.name, tags.join(", "));
+    }
     if (role != Qt::DisplayRole)
         return {};
     switch (index.column()) {
     case Name:
-        return entry.name == mActive ? tr("%1 (active)").arg(entry.name) : entry.name;
+        return entry.name;
     case Status:
         return entry.status;
     case Reason:
-        return index.row() == 0 && entry.reasons.isEmpty()
-                   ? tr("Shipped with SWMMVis, read-only; environments are made from it")
-                   : entry.reasons.join(tr("; "));
+        return index.row() == 0 && entry.reasons.isEmpty() ? tr("Shipped with SWMMVis")
+                                                           : entry.reasons.join(tr("; "));
     case Folder:
         return QDir::toNativeSeparators(entry.folder);
     default:
@@ -249,6 +263,7 @@ bool EnvironmentModel::setDefaultEnvironment(const QString &name)
     if (name != mDefault) {
         mDefault = name;
         store();
+        emit dataChanged(index(0, Name), index(rowCount() - 1, Name));
         emit changed();
     }
     updateRestart(true);
@@ -289,8 +304,10 @@ void EnvironmentModel::remove(const QString &name)
     beginRemoveRows({}, row, row);
     mEntries.removeAt(row);
     endRemoveRows();
-    if (mDefault == name)
+    if (mDefault == name) {
         mDefault = madeOnFirstUse();
+        emit dataChanged(index(0, Name), index(rowCount() - 1, Name));
+    }
     store();
     emit changed();
     updateRestart(false);

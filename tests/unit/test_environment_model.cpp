@@ -100,7 +100,7 @@ private slots:
         QVERIFY2(why.contains("never runs"), qPrintable(why));
         // The base stays listed, first, as the read-only template environments are made from.
         QCOMPARE(model.nameAt(0), QString("base"));
-        QVERIFY(model.data(model.index(0, EnvironmentModel::Reason))
+        QVERIFY(model.data(model.index(0, EnvironmentModel::Reason), Qt::ToolTipRole)
                     .toString()
                     .contains("environments are made from it"));
     }
@@ -216,6 +216,57 @@ private slots:
         });
         QVERIFY2(model.prepare("default", &why), qPrintable(why));
         QCOMPARE(repaired, 1);
+    }
+
+    void nameColumnCarriesTagsNotASuffix()
+    {
+        // The Name column shows the bare name; what the row is (the read-only base, the default,
+        // the one Python runs in) is in TagsRole, which the view draws as chips.
+        FakeSettings settings;
+        settings.values["environments"] =
+            QVariantMap{{"alpha", environment("alpha")}, {"beta", environment("beta")}};
+        settings.values["defaultEnvironment"] = "alpha";
+        EnvironmentModel model(&settings, base());
+        model.setActiveEnvironment("alpha");
+        const auto tags = [&model](const QString &name) {
+            for (int row = 0; row < model.rowCount(); ++row)
+                if (model.nameAt(row) == name) {
+                    const auto cell = model.index(row, EnvironmentModel::Name);
+                    return QPair(cell.data().toString(),
+                                 cell.data(EnvironmentModel::TagsRole).toStringList());
+                }
+            return QPair(QString(), QStringList());
+        };
+        QCOMPARE(tags("base"), QPair(QString("base"), QStringList{"read-only"}));
+        QCOMPARE(tags("alpha"), QPair(QString("alpha"), QStringList{"default", "running"}));
+        QCOMPARE(tags("beta"), QPair(QString("beta"), QStringList{}));
+        // A screen reader gets the chips as words.
+        QCOMPARE(model.index(1, EnvironmentModel::Name).data(Qt::AccessibleTextRole).toString(),
+                 QString("alpha (default, running)"));
+        // The base's reason no longer repeats what its chip says.
+        QCOMPARE(model.index(0, EnvironmentModel::Reason).data().toString(),
+                 QString("Shipped with SWMMVis"));
+    }
+
+    void choosingAnotherDefaultRedrawsTheNameColumn()
+    {
+        FakeSettings settings;
+        settings.values["environments"] =
+            QVariantMap{{"alpha", environment("alpha")}, {"beta", environment("beta")}};
+        EnvironmentModel model(&settings, base());
+        QSignalSpy redrawn(&model, &QAbstractItemModel::dataChanged);
+        QVERIFY(model.setDefaultEnvironment("beta"));
+        QCOMPARE(redrawn.count(), 1);
+        QCOMPARE(redrawn.first().at(0).toModelIndex().column(), int(EnvironmentModel::Name));
+        QCOMPARE(
+            model.index(2, EnvironmentModel::Name).data(EnvironmentModel::TagsRole).toStringList(),
+            QStringList{"default"});
+        // The same choice again changes nothing.
+        QVERIFY(model.setDefaultEnvironment("beta"));
+        QCOMPARE(redrawn.count(), 1);
+        // Removing the default hands the chip back to `default`, so the column is redrawn.
+        model.remove("beta");
+        QCOMPARE(redrawn.count(), 2);
     }
 };
 

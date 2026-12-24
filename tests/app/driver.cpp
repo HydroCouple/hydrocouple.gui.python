@@ -1956,6 +1956,39 @@ private:
             network["onlineLines"] = online;
             network["proxyPassed"] = online.contains("proxy http://127.0.0.1:9");
             network["pipUsedTheProxy"] = online.contains(viaProxy);
+            // A package job can be canceled. The same install again (about 11 s of retries
+            // through the dead proxy), stopped after a second: it ends early, pip never reaches
+            // its last line, and the environment is checked again.
+            QJsonObject cancel;
+            mark = lines("env:alpha").size();
+            QElapsedTimer clock;
+            clock.start();
+            call(controller, "install", "alpha", "swmmvis-demo-index-only");
+            cancel["activity"] = controller->property("activity").toString();
+            cancel["cancelable"] = controller->property("cancelable").toBool();
+            waitFor([&clock] { return clock.elapsed() > 1000; }, 5000);
+            bool accepted = false;
+            QMetaObject::invokeMethod(controller, "cancel", Qt::DirectConnection,
+                                      Q_RETURN_ARG(bool, accepted));
+            cancel["accepted"] = accepted;
+            cancel["finished"] = waitFor(idleController, 60000);
+            cancel["milliseconds"] = clock.elapsed();
+            // The check that follows a cancel is a job of its own.
+            waitFor([&] { return linesSince(mark).contains("Status:"); }, 60000);
+            waitFor(idleController, 60000);
+            const auto canceled = linesSince(mark);
+            cancel["lines"] = canceled;
+            cancel["endedEarly"] =
+                clock.elapsed() < 6000 && !canceled.contains("No matching distribution");
+            cancel["saidSo"] = canceled.contains("Canceled");
+            cancel["checkedAfterwards"] = canceled.contains("Status: Ready");
+            cancel["activityCleared"] = controller->property("activity").toString().isEmpty();
+            network["cancel"] = cancel;
+            network["cancelStopsAPackageJob"] =
+                cancel["activity"].toString() == "Installing into alpha…" &&
+                cancel["cancelable"].toBool() && accepted && cancel["finished"].toBool() &&
+                cancel["endedEarly"].toBool() && cancel["saidSo"].toBool() &&
+                cancel["checkedAfterwards"].toBool() && cancel["activityCleared"].toBool();
             userSettings.setValue(offlineKey, true);
             mark = lines("env:alpha").size();
             call(controller, "install", "alpha", "swmmvis-demo-index-only");
@@ -1979,20 +2012,24 @@ private:
 
         // The Preferences page shows the same model: read it inside the dialog, then cancel.
         QJsonObject page;
-        QTimer::singleShot(1000, this, [&page]() {
+        QTimer::singleShot(1000, this, [&]() {
             auto *dialog = QApplication::activeModalWidget();
             page["dialog"] = dialog ? dialog->objectName() : QString();
             auto *table = dialog ? dialog->findChild<QAbstractItemView *>(
                                        "ext." + pluginId + ".preferences.environments")
                                  : nullptr;
             QJsonArray rows;
+            QJsonObject tags; // name -> EnvironmentModel::TagsRole (Qt::UserRole + 1)
             for (int row = 0; table && row < table->model()->rowCount(); ++row) {
                 QJsonArray cells;
                 for (int column = 0; column < table->model()->columnCount(); ++column)
                     cells.append(table->model()->index(row, column).data().toString());
                 rows.append(cells);
+                tags[cells.first().toString()] = QJsonArray::fromStringList(
+                    table->model()->index(row, 0).data(Qt::UserRole + 1).toStringList());
             }
             page["rows"] = rows;
+            page["tags"] = tags;
             // The layout of the mockup's Preferences ▸ Python (UI-3, A7). The page is shown first,
             // as a hidden page of the dialog has no layout yet.
             for (auto *list :
@@ -2031,9 +2068,15 @@ private:
             for (auto *button : buttons)
                 buttonTexts.append(button->text());
             page["buttons"] = buttonTexts;
-            if (buttons.size() == 6) {
+            if (buttons.size() == 6 && table) {
+                // Create, Clone | Check, Repair, Packages | Remove: the gap inside the middle group.
                 const int gap = buttons[3]->x() - buttons[2]->geometry().right();
-                page["packagesApart"] = buttons[5]->x() - buttons[4]->geometry().right() > gap;
+                page["splitByPurpose"] = buttons[2]->x() - buttons[1]->geometry().right() > gap;
+                page["removeApart"] = buttons[5]->x() - buttons[4]->geometry().right() > gap;
+                page["buttonsAboveTable"] = buttons[0]->mapTo(pythonPage, QPoint()).y() <
+                                            table->mapTo(pythonPage, QPoint()).y();
+                page["createIsPrimary"] = buttons[0]->property("chromePrimary").toBool();
+                page["tableTakesSpareHeight"] = table->height() > pythonPage->height() / 3;
             }
             auto *choice = qobject_cast<QComboBox *>(part("default"));
             page["startChoices"] = QJsonArray{choice && choice->count() ? choice->itemText(0) : ""};
@@ -2046,17 +2089,50 @@ private:
             page["appliedNote"] = applied ? applied->text() : QString();
             auto *restart = part("restart");
             page["restartNoteShown"] = restart && pythonPage && restart->isVisibleTo(pythonPage);
-            auto *editor = qobject_cast<QGroupBox *>(part("editor"));
             auto *format = qobject_cast<QCheckBox *>(part("format-on-save"));
             auto *lint = qobject_cast<QCheckBox *>(part("lint-on-save"));
-            page["editorGroup"] = editor ? editor->title() : QString();
+            auto *editor = format ? format->parentWidget() : nullptr; // the Python editor page
             page["editorChecks"] =
                 QJsonArray{format ? format->text() : "", lint ? lint->text() : ""};
-            page["editorChecksInGroup"] = editor && format && lint &&
-                                          editor->isAncestorOf(format) &&
-                                          editor->isAncestorOf(lint);
+            page["editorChecksOnTheirOwnPage"] =
+                editor && format && lint && pythonPage && editor->isAncestorOf(format) &&
+                editor->isAncestorOf(lint) && !pythonPage->isAncestorOf(editor) &&
+                editor != pythonPage;
+            bool editorListed = false;
+            for (auto *list :
+                 dialog ? dialog->findChildren<QListWidget *>() : QList<QListWidget *>{})
+                for (int row = 0; row < list->count(); ++row)
+                    editorListed |= list->item(row)->text().endsWith("Python editor");
+            for (auto *tree :
+                 dialog ? dialog->findChildren<QTreeWidget *>() : QList<QTreeWidget *>{})
+                for (QTreeWidgetItemIterator it(tree); *it; ++it)
+                    editorListed |= (*it)->text(0).endsWith("Python editor");
+            page["editorPageListed"] = editorListed;
             auto *packagesNote = qobject_cast<QLabel *>(part("packages.note"));
             page["packagesNote"] = packagesNote ? packagesNote->text() : QString();
+            auto *details = qobject_cast<QAbstractButton *>(part("packages.details"));
+            page["packagesDetails"] = details ? details->text() : QString();
+            // The progress line: hidden while nothing runs, the job's words while one does.
+            auto *progress = part("progress");
+            auto *progressText = qobject_cast<QLabel *>(part("progress.text"));
+            auto *progressLog = qobject_cast<QAbstractButton *>(part("progress.log"));
+            auto *progressCancel = qobject_cast<QAbstractButton *>(part("progress.cancel"));
+            waitFor(idleController, 60000);
+            QCoreApplication::processEvents();
+            page["progressHiddenWhenIdle"] =
+                progress && pythonPage && !progress->isVisibleTo(pythonPage);
+            call(controller, "refresh", "alpha");
+            QCoreApplication::processEvents();
+            page["progressShownWhileRunning"] =
+                progress && pythonPage && progress->isVisibleTo(pythonPage);
+            page["progressText"] = progressText ? progressText->text() : QString();
+            page["progressButtons"] = QJsonArray{progressLog ? progressLog->text() : "",
+                                                 progressCancel ? progressCancel->text() : ""};
+            page["progressCancelEnabled"] = progressCancel && progressCancel->isEnabled();
+            waitFor(idleController, 60000);
+            QCoreApplication::processEvents();
+            page["progressHiddenAfterwards"] =
+                progress && pythonPage && !progress->isVisibleTo(pythonPage);
             if (auto *box = qobject_cast<QDialog *>(dialog))
                 box->reject();
         });
@@ -2077,7 +2153,7 @@ private:
         checks["preferencesPageShowsTheModel"] = page["showsAlphaReady"].toBool() &&
                                                  page["showsBetaIncompatible"].toBool() &&
                                                  page["showsBase"].toBool();
-        // The mockup's layout: columns, the base row, "(active)", buttons, notes, Editor group.
+        // The mockup's layout (option A): columns, the base row, chips, buttons, notes.
         const auto active = model->property("activeEnvironment").toString();
         QJsonObject layout;
         layout["headers"] =
@@ -2085,32 +2161,46 @@ private:
         const auto baseRow = rows.isEmpty() ? QJsonArray{} : rows.first().toArray();
         layout["baseRow"] = baseRow.size() == 4 && baseRow[0].toString().startsWith("base") &&
                             baseRow[1].toString() == "Ready" &&
-                            baseRow[2].toString() ==
-                                "Shipped with SWMMVis, read-only; environments are made from it";
-        layout["activeMarked"] = !active.isEmpty() && !rowText(active).isEmpty() &&
-                                 rowText(active).first().toString() == active + " (active)";
-        layout["onlyActiveMarked"] = [&rows] {
-            int marked = 0;
-            for (const auto &row : rows)
-                marked += row.toArray().first().toString().endsWith("(active)") ? 1 : 0;
-            return marked == 1;
-        }();
+                            baseRow[2].toString() == "Shipped with SWMMVis";
+        // Names are bare; what a row is, is in its chips.
+        const auto tags = page["tags"].toObject();
+        const auto tagged = [&tags](const QString &tag) {
+            QStringList names;
+            for (auto it = tags.begin(); it != tags.end(); ++it)
+                if (it.value().toArray().contains(tag))
+                    names << it.key();
+            return names;
+        };
+        const auto chosen = model->property("defaultEnvironment").toString();
+        layout["baseIsReadOnly"] = tagged("read-only") == QStringList{"base"};
+        layout["activeMarked"] = !active.isEmpty() && tagged("running") == QStringList{active};
+        layout["defaultMarked"] =
+            tagged("default") == (tags.contains(chosen) ? QStringList{chosen} : QStringList{});
         layout["pageShown"] = page["pageShown"].toBool();
         layout["heading"] = page["heading"].toString() == "Python environments";
         layout["buttons"] =
             page["buttons"].toArray() ==
-            QJsonArray{"Create…", "Clone…", "Check", "Repair", "Remove…", "Packages"};
-        layout["packagesApart"] = page["packagesApart"].toBool();
+            QJsonArray{"Create…", "Clone…", "Check", "Repair", "Packages", "Remove…"};
+        for (const auto *key : {"splitByPurpose", "removeApart", "buttonsAboveTable",
+                                "createIsPrimary", "tableTakesSpareHeight"})
+            layout[key] = page[key].toBool();
         layout["startLabel"] = page["startLabel"].toString() == "Start Python in";
         layout["defaultChoice"] = page["startChoices"].toArray().first().toString() == "default";
-        layout["appliedNote"] = page["appliedNote"].toString() == "Applied by OK or Apply.";
+        layout["appliedNote"] =
+            page["appliedNote"].toString() ==
+            "Used unless a project's workspace picks its own. Applied by OK or Apply.";
         layout["restartNoteWhenStarted"] = page["restartNoteShown"].toBool() == !active.isEmpty();
-        layout["editorGroup"] =
-            page["editorGroup"].toString() == "Editor" &&
+        layout["editorPage"] =
             page["editorChecks"].toArray() == QJsonArray{"Format on save", "Lint on save"} &&
-            page["editorChecksInGroup"].toBool();
-        layout["packagesNote"] = page["packagesNote"].toString().startsWith(
-            "Package operations run pip in the selected environment.");
+            page["editorChecksOnTheirOwnPage"].toBool() && page["editorPageListed"].toBool();
+        layout["progressLine"] =
+            page["progressHiddenWhenIdle"].toBool() && page["progressShownWhileRunning"].toBool() &&
+            page["progressText"].toString() == "Checking alpha…" &&
+            page["progressButtons"].toArray() == QJsonArray{"Show log", "Cancel"} &&
+            page["progressCancelEnabled"].toBool() && page["progressHiddenAfterwards"].toBool();
+        layout["packagesNote"] = page["packagesNote"].toString() ==
+                                     "Packages come from the Python Package Index through pip." &&
+                                 page["packagesDetails"].toString() == "Offline and proxy use…";
         page["layout"] = layout;
         mReport["preferencesPage"] = page;
         checks["preferencesPageMatchesTheMockup"] = allTrue(layout);

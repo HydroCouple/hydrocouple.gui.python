@@ -11,6 +11,7 @@
 #include "PythonSession.hpp"
 
 #include <QCoreApplication>
+#include <QDockWidget>
 #include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -75,6 +76,16 @@ ConsolePanel::ConsolePanel(ConsoleModel *model, PythonSession *session, const QS
     connect(model, &ConsoleModel::channelAdded, this, [this, addTab](const QString &channel) {
         addTab(channel);
         showChannel(channel); // a run that starts shows its output
+    });
+    connect(model, &ConsoleModel::channelRequested, this, [this](const QString &channel) {
+        showChannel(channel);
+        // Bring the dock that holds this panel forward.
+        for (auto *widget = parentWidget(); widget; widget = widget->parentWidget())
+            if (auto *dock = qobject_cast<QDockWidget *>(widget)) {
+                dock->show();
+                dock->raise();
+                break;
+            }
     });
     connect(model, &ConsoleModel::titleChanged, this, [this](const QString &channel) {
         if (const int index = indexOf(channel); index >= 0)

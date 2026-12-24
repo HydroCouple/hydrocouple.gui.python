@@ -12,9 +12,11 @@
 #include "WorkspaceModel.hpp"
 
 #include <sdk/ExtensionHost.hpp>
+#include <sdk/IActivityControls.hpp>
 #include <sdk/INetworkPolicy.hpp>
 #include <sdk/IProcessNetworkSettings.hpp>
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
@@ -78,6 +80,25 @@ int runTool(const QString &python, const QProcessEnvironment &environment,
         lines(process.readAll());
     }
     return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+}
+
+/** @brief What an operation does to an environment, for the progress line. */
+QString activityText(const QString &operation, const QString &name)
+{
+    const auto text = [](const char *source) {
+        return QCoreApplication::translate("SwmmvisAutomation::EnvironmentController", source);
+    };
+    const QString phrase = operation == "create"      ? text("Creating %1…")
+                           : operation == "clone"     ? text("Cloning into %1…")
+                           : operation == "install"   ? text("Installing into %1…")
+                           : operation == "upgrade"   ? text("Upgrading in %1…")
+                           : operation == "uninstall" ? text("Uninstalling from %1…")
+                           : operation == "list"      ? text("Listing the packages of %1…")
+                           : operation == "sync"      ? text("Syncing %1…")
+                           : operation == "repair"    ? text("Repairing %1…")
+                           : operation == "remove"    ? text("Removing %1…")
+                                                      : text("Checking %1…");
+    return phrase.arg(name);
 }
 
 /** @brief A job context for a tool run on the GUI thread, which nothing cancels. */
@@ -407,7 +428,12 @@ bool EnvironmentController::launch(const QString &name, const QString &folder,
                 log.write(
                     (outcome->lines.join('\n') + tr("\nexit %1\n").arg(outcome->exit)).toUtf8());
         }
-        if (outcome->exit != 0)
+        const bool canceled = self->mCanceling;
+        if (canceled) {
+            self->mConsole->append(channel, tr("Canceled."));
+            // pip may have changed the environment before it stopped: check it next.
+            self->mChecks.prepend(name);
+        } else if (outcome->exit != 0)
             self->mHost->console()->append(
                 "error", tr("Python environment %1: %2 failed (exit %3); the Python Console "
                             "channel %4 shows its output.")
@@ -415,17 +441,49 @@ bool EnvironmentController::launch(const QString &name, const QString &folder,
                              .arg(outcome->exit)
                              .arg(channel));
         self->mBusy = false;
+        self->mJob = nullptr;
+        self->mCanceling = false;
+        self->mActivity.clear();
         emit self->changed();
         QTimer::singleShot(0, self, &EnvironmentController::checkNext);
     };
     mBusy = true;
+    mActivity = activityText(operation, name);
+    mChannel = channel;
+    mCancelable =
+        QStringList{"install", "upgrade", "uninstall", "list", "sync", "check"}.contains(operation);
+    mCanceling = false;
     emit changed();
-    if (!mHost->runJob(tr("Python environment %1: %2").arg(name, operation), work, finished)) {
+    auto *job = mHost->runJob(tr("Python environment %1: %2").arg(name, operation), work, finished);
+    if (!job) {
         mBusy = false;
+        mActivity.clear();
         emit changed();
         refuse(tr("SWMMVis did not accept the job."));
         return false;
     }
+    if (mBusy) // not when the job has already ended
+        mJob = job;
     return true;
+}
+
+bool EnvironmentController::cancel()
+{
+    auto *controls = qobject_cast<IActivityControls *>(mHost->lifetime());
+    if (!cancelable() || !mJob || !controls)
+        return false;
+    const auto operation = controls->jobOperationId(mJob);
+    if (operation.isNull() || !controls->cancelOperation(operation))
+        return false;
+    mCanceling = true;
+    mActivity = tr("Canceling…");
+    emit changed();
+    return true;
+}
+
+void EnvironmentController::showLog()
+{
+    if (!mChannel.isEmpty())
+        mConsole->requestChannel(mChannel);
 }
 }

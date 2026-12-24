@@ -35,6 +35,8 @@ public:
     void setTitle(const QString &id, const QString &title);
     /** @brief Append one line to a channel, adding the channel if needed; any thread. */
     void append(const QString &channel, const QString &line);
+    /** @brief Ask the console panel to come forward with a channel. @param[in] channel Its id. */
+    void requestChannel(const QString &channel) { emit channelRequested(channel); }
     /** @brief Set the prompt for a statement that needs more lines, or not; any thread. */
     void setMore(bool more);
     /** @brief Channel identities, oldest first. */
@@ -48,6 +50,8 @@ public:
 signals:
     /** @brief A channel was added. */
     void channelAdded(const QString &channel);
+    /** @brief A view is asked to show a channel (requestChannel()). */
+    void channelRequested(const QString &channel);
     /** @brief A channel's title changed. */
     void titleChanged(const QString &channel);
     /** @brief A line was appended to a channel. */

@@ -12,8 +12,8 @@
  * an environment is checked its status is "Not checked".
  *
  * The table's columns are Name, Status, Reason and Folder. Row 0's name is `base`, its status
- * Ready and its reason "Shipped with SWMMVis, read-only; environments are made from it"; the
- * environment Python runs in has "(active)" after its name.
+ * Ready and its reason "Shipped with SWMMVis". What a row is (the read-only base, the default, the
+ * one Python runs in) is in the Name column's TagsRole, not in its text.
  * @author Caleb Buahin <caleb.buahin@gmail.com>
  * @date 2026
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -48,6 +48,10 @@ class EnvironmentModel final : public QAbstractTableModel
 public:
     /** @brief Table columns. */
     enum Column { Name, Status, Reason, Folder, ColumnCount };
+    /** @brief Roles beyond Qt's. TagsRole, on the Name column: what the row is, as a list of
+     * `read-only` (the base), `default` (the one Python starts in) and `running` (the one
+     * Python runs in), in that order. The view draws them as chips. */
+    enum Role { TagsRole = Qt::UserRole + 1 };
     /** @brief Create the model from the plugin settings.
      * @param[in] settings Borrowed plugin settings, valid for the model's life.
      * @param[in] pythonHome The base's Python home (RuntimeLayout::pythonHome).

@@ -169,7 +169,8 @@ nothing; jedi analyzes in the environment. When nothing else is chosen, the firs
 environment `default` from the base (a `venv` without pip, well under a second) and starts there.
 
 In SWMMVis, **Preferences ▸ Python** lists the base and the environments by name, status (green,
-amber or red), reason and folder; the one Python runs in is marked "(active)". It makes
+amber or red), reason and folder; the default and the one Python runs in carry "default" and
+"running" chips. It makes
 (**Create…**), clones, checks, repairs and removes environments (removing deletes the folder, after
 a question) and, under **Packages**, installs, upgrades, uninstalls or lists packages. New environments go to
 `<application data>/python/envs/<name>` unless another empty folder is chosen. On Windows they go
@@ -284,8 +285,8 @@ Save does ("Ln 4, Col 2 · formats and lints on save").
    Python Console's **Problems** channel.
 
 ruff is the base runtime's own binary, run in the file's folder, so the workspace's
-`ruff.toml` or `pyproject.toml` applies. **Format on save** and **Lint on save** in the Editor
-group of Preferences ▸ Python turn them off (plugin settings `formatOnSave` and `lintOnSave`).
+`ruff.toml` or `pyproject.toml` applies. **Format on save** and **Lint on save** in
+Preferences ▸ Python editor turn them off (plugin settings `formatOnSave` and `lintOnSave`).
 
 The editor's toolbar runs code:
 - **Run** (F5), **Run Interactive** and **Run Isolated** save the file first, then run it as the

@@ -28,6 +28,7 @@ class QProcessEnvironment;
 
 namespace OpenSWMM::Sdk
 {
+class IJob;
 class ExtensionHost;
 }
 
@@ -43,12 +44,26 @@ class EnvironmentController final : public QObject
     Q_OBJECT
     /** @brief True while an operation runs. */
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    /** @brief What the running operation does, as "Installing into alpha…"; empty when idle. */
+    Q_PROPERTY(QString activity READ activity NOTIFY changed)
+    /** @brief Whether cancel() can stop the running operation. Package operations and checks can.
+     * Making, cloning, repairing and removing an environment cannot: a half-made or half-removed
+     * folder is worse than the wait. */
+    Q_PROPERTY(bool cancelable READ cancelable NOTIFY changed)
 public:
     /** @brief Create the controller. @param[in] host Borrowed host. @param[in] model Environments.
      * @param[in] console Channels for operation output. @param[in] parent Owner. */
     EnvironmentController(OpenSWMM::Sdk::ExtensionHost *host, EnvironmentModel *model,
                           ConsoleModel *console, QObject *parent = nullptr);
     bool busy() const { return mBusy; }
+    QString activity() const { return mActivity; }
+    bool cancelable() const { return mBusy && mCancelable && !mCanceling; }
+    /** @brief Ask the application to stop the running operation. Its tool is ended, the channel
+     * says "Canceled." and the environment is checked again, as pip may have changed it.
+     * @return False when nothing cancelable runs or the application refuses. */
+    Q_INVOKABLE bool cancel();
+    /** @brief Show the Python Console's channel of the running operation, or of the last one. */
+    Q_INVOKABLE void showLog();
     /** @brief Workspaces for syncWorkspace(). @param[in] workspaces Borrowed; outlives this. */
     void setWorkspaces(WorkspaceModel *workspaces) { mWorkspaces = workspaces; }
     /** @brief `<EnvironmentModel::defaultRoot>/<name>`, or `<folder>/<name>` when the environment
@@ -108,6 +123,11 @@ private:
     ConsoleModel *mConsole = nullptr;
     WorkspaceModel *mWorkspaces = nullptr;
     bool mBusy = false;
+    QString mActivity;                   ///< What the running operation does; empty when idle.
+    QString mChannel;                    ///< The console channel of the running or last operation.
+    OpenSWMM::Sdk::IJob *mJob = nullptr; ///< The running operation's job; borrowed from the host.
+    bool mCancelable = false;            ///< Whether the running operation may be canceled.
+    bool mCanceling = false;             ///< cancel() was accepted for the running operation.
     QStringList mChecks; ///< Environments refreshUnchecked() has still to check.
 };
 }
