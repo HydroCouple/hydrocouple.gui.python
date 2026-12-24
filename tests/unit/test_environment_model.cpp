@@ -189,6 +189,34 @@ private slots:
         QVERIFY(!bare.prepare("default", &why));
         QVERIFY(!why.isEmpty());
     }
+
+    void prepareRepairsDefaultLinkedToAnotherPython()
+    {
+#if defined(_WIN32)
+        QSKIP("An environment on Windows holds a launcher, not a link.");
+#endif
+        // An environment's python is a link to the Python that made it. One left on another
+        // SWMMVis's Python would run that Python's packages, so it is repaired like a moved one.
+        const auto folder = environment("linked");
+        const auto python = EnvironmentModel::pythonIn(folder);
+        touch(mRoot.filePath("old-swmmvis/bin/python3"));
+        QVERIFY(QFile::remove(python));
+        QVERIFY(QFile::link(mRoot.filePath("old-swmmvis/bin/python3"), python));
+        FakeSettings settings;
+        settings.values["environments"] = QVariantMap{{"default", folder}};
+        EnvironmentModel model(&settings, base());
+        QString why;
+        QVERIFY(!model.canStartIn("default", &why));
+        QVERIFY2(why.contains("old-swmmvis") && why.contains("repair it"), qPrintable(why));
+        int repaired = 0;
+        model.setMaker([&](QString *) {
+            ++repaired;
+            return QFile::remove(python) &&
+                   QFile::link(EnvironmentModel::basePythonIn(base()), python);
+        });
+        QVERIFY2(model.prepare("default", &why), qPrintable(why));
+        QCOMPARE(repaired, 1);
+    }
 };
 
 QTEST_GUILESS_MAIN(TestEnvironmentModel)

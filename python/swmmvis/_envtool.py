@@ -114,6 +114,12 @@ def create(env):
 
 def repair(env):
     require_environment(env)
+    if os.name != "nt":
+        # venv's upgrade leaves an existing link alone, so a link to another Python (a SWMMVis
+        # that has moved, or another copy of it) would stay. Remove them; venv makes them again.
+        for link in (Path(env) / "bin").glob("python*"):
+            if link.is_symlink():
+                link.unlink()
     builder(upgrade=True).create(env)
     write_config(env)
     print(f"Repaired {env}: it uses {sys.base_prefix} and pins the protected packages again")
@@ -147,6 +153,11 @@ def status(env, requirements=None):
         detail = checked.stderr.strip()[-2000:]
     if report is None:
         return {"status": "Broken", "reasons": [f"its Python does not start: {detail}"]}
+    if Path(report["basePrefix"]).resolve() != Path(sys.base_prefix).resolve():
+        # pyvenv.cfg names this base, but the interpreter the environment starts is another's.
+        return {"status": "Broken",
+                "reasons": [(f"it runs the Python of {report['basePrefix']}, not this "
+                             f"SWMMVis's ({sys.base_prefix}); repair it")]}
     reasons = []
     for name, (dist, version, folder) in report["environment"].items():
         if name in pins:

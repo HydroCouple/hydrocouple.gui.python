@@ -223,6 +223,30 @@ class EnvironmentToolTest(unittest.TestCase):
         self.assertEqual(repaired.returncode, 0, repaired.stderr)
         self.assertEqual(self.status(env)["status"], "Ready")
 
+    def test_repair_points_the_interpreter_at_this_base(self):
+        # An environment made by a SWMMVis that has since moved, or by another copy of it, names
+        # the old Python: in pyvenv.cfg, which a Windows launcher reads, and elsewhere also in
+        # the link bin/python3. Repair must renew both; venv's own upgrade leaves an existing
+        # link alone.
+        env = self.create()
+        config = env / "pyvenv.cfg"
+        old = self.folder / "old-swmmvis" / "python" / ("" if os.name == "nt" else "bin")
+        lines = config.read_text(encoding="utf-8").splitlines()
+        config.write_text("\n".join(f"home = {old}" if line.startswith("home") else line
+                                    for line in lines) + "\n", encoding="utf-8")
+        python = python_of(env)
+        if os.name != "nt":
+            python.unlink()
+            python.symlink_to(old / "python3")
+        self.assertEqual(self.status(env)["status"], "Broken")
+        repaired = self.tool("repair", env)
+        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+        started = subprocess.run([str(python), "-I", "-c", "import sys; print(sys.base_prefix)"],
+                                 capture_output=True, text=True, check=False)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.assertEqual(Path(started.stdout.strip()).resolve(), BASE.resolve())
+        self.assertEqual(self.status(env)["status"], "Ready")
+
     def test_clone_copies_user_packages(self):
         source = self.create("source")
         make_wheel(self.wheels, "demo_pkg", "1.0")

@@ -111,6 +111,15 @@ bool EnvironmentModel::canStartIn(const QString &name, QString *why) const
                          .arg(QDir::toNativeSeparators(home), QDir::toNativeSeparators(expected));
         else if (!QFileInfo::exists(pythonIn(folder)))
             reason = tr("%1 is missing").arg(QDir::toNativeSeparators(pythonIn(folder)));
+        // A link (not a copy or a Windows launcher) left on another Python: Repair before the
+        // fix to it rewrote pyvenv.cfg alone, so the environment kept running that Python.
+        else if (const QFileInfo python(pythonIn(folder));
+                 python.isSymLink() &&
+                 python.canonicalFilePath() != QFileInfo(basePython()).canonicalFilePath())
+            reason =
+                tr("it runs the Python of %1, not this SWMMVis's (%2); repair it")
+                    .arg(QDir::toNativeSeparators(QFileInfo(python.canonicalFilePath()).path()),
+                         QDir::toNativeSeparators(expected));
     }
     if (why)
         *why = reason;
