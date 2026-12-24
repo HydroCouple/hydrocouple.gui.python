@@ -53,6 +53,15 @@ QString EnvironmentModel::defaultRoot(bool windows, const QString &localAppData,
     return appData + "/python/envs";
 }
 
+QString EnvironmentModel::folderNote(bool windows, const QString &folder)
+{
+    if (!windows)
+        return {};
+    return tr("%1 characters. On Windows, keep this folder short: some packages have long file "
+              "paths, and Windows stops at 260 characters unless long paths are turned on.")
+        .arg(QDir::toNativeSeparators(folder).size());
+}
+
 QString EnvironmentModel::basePythonIn(const QString &pythonHome)
 {
 #if defined(_WIN32)

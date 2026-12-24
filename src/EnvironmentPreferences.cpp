@@ -33,6 +33,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
 #include <QTableView>
@@ -51,10 +52,25 @@ QString text(const char *source)
     return QCoreApplication::translate("SwmmvisAutomation::EnvironmentPreferences", source);
 }
 
-/** @brief Ask for a new environment's name and folder (empty for the default folder). */
-bool askNew(QWidget *parent, const QString &title, const EnvironmentModel *model, QString *name,
-            QString *folder)
+/**
+ * @brief Ask for a new environment's name and folder (empty for the default folder); confirm
+ * names the action on the accepting button.
+ */
+bool askNew(QWidget *parent, const QString &title, const QString &confirm,
+            const EnvironmentModel *model, QString *name, QString *folder)
 {
+#ifdef Q_OS_WIN
+    const bool windows = true;
+    // The system setting that lets a path pass 260 characters.
+    const bool longPaths =
+        QSettings(R"(HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem)",
+                  QSettings::NativeFormat)
+            .value("LongPathsEnabled")
+            .toInt() == 1;
+#else
+    const bool windows = false;
+    const bool longPaths = true;
+#endif
     QDialog dialog(parent);
     dialog.setWindowTitle(title);
     auto *form = new QFormLayout(&dialog);
@@ -66,21 +82,46 @@ bool askNew(QWidget *parent, const QString &title, const EnvironmentModel *model
     folderRow->addWidget(browse);
     auto *problem = new QLabel;
     problem->setWordWrap(true);
+    // Windows only: the folder's length, and how to turn long paths on while they are off.
+    auto *note = new QLabel;
+    note->setWordWrap(true);
+    note->setForegroundRole(QPalette::PlaceholderText);
+    auto *longPathsOff = new QLabel(
+        text("Long paths are turned off on this computer. <a href=\"#\">How to turn them on…</a>"));
+    longPathsOff->setWordWrap(true);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    form->addRow(text("Name:"), nameEdit);
-    form->addRow(text("Folder:"), folderRow);
+    buttons->button(QDialogButtonBox::Ok)->setText(confirm);
+    form->addRow(text("Name"), nameEdit);
+    form->addRow(text("Folder"), folderRow);
+    form->addRow(QString(), note);
+    form->addRow(QString(), longPathsOff);
     form->addRow(problem);
     form->addRow(buttons);
+    form->setRowVisible(note, windows);
+    form->setRowVisible(longPathsOff, windows && !longPaths);
     const auto validate = [=]() {
         QString why;
         const bool ok = model->isNewName(nameEdit->text(), &why);
         problem->setText(nameEdit->text().isEmpty() ? QString() : why);
-        folderEdit->setPlaceholderText(
-            QDir::toNativeSeparators(EnvironmentController::defaultFolder(
-                nameEdit->text().isEmpty() ? text("<name>") : nameEdit->text())));
+        const auto usual = EnvironmentController::defaultFolder(
+            nameEdit->text().isEmpty() ? text("<name>") : nameEdit->text());
+        folderEdit->setPlaceholderText(QDir::toNativeSeparators(usual));
+        const auto typed = folderEdit->text().trimmed();
+        note->setText(EnvironmentModel::folderNote(windows, typed.isEmpty() ? usual : typed));
         buttons->button(QDialogButtonBox::Ok)->setEnabled(ok);
     };
     QObject::connect(nameEdit, &QLineEdit::textChanged, &dialog, validate);
+    QObject::connect(folderEdit, &QLineEdit::textChanged, &dialog, validate);
+    QObject::connect(longPathsOff, &QLabel::linkActivated, &dialog, [&dialog]() {
+        QMessageBox::information(
+            &dialog, text("Long paths on Windows"),
+            text("Windows stops a file path at 260 characters unless long paths are turned on. "
+                 "An administrator can turn them on in the Group Policy editor (Computer "
+                 "Configuration > Administrative Templates > System > Filesystem > Enable Win32 "
+                 "long paths), or in the Registry Editor by setting LongPathsEnabled to 1 under "
+                 "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\FileSystem. Then "
+                 "start SWMMVis again."));
+    });
     QObject::connect(browse, &QPushButton::clicked, &dialog, [&dialog, folderEdit]() {
         const auto chosen = QFileDialog::getExistingDirectory(
             &dialog, text("Folder for the environment (new or empty)"));
@@ -471,13 +512,13 @@ QWidget *EnvironmentPreferencesFactory::create(ISettings *settings)
 
     QObject::connect(make, &QPushButton::clicked, page, [=]() {
         QString name, folder;
-        if (askNew(page, text("New Python Environment"), model, &name, &folder))
+        if (askNew(page, text("Create environment"), text("Create"), model, &name, &folder))
             controller->create(name, folder);
     });
     QObject::connect(clone, &QPushButton::clicked, page, [=]() {
         const auto source = selected();
         QString name, folder;
-        if (askNew(page, text("Clone %1").arg(source), model, &name, &folder))
+        if (askNew(page, text("Clone %1").arg(source), text("Clone"), model, &name, &folder))
             controller->clone(source, name, folder);
     });
     QObject::connect(install, &QAction::triggered, page, [=]() {

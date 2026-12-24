@@ -149,6 +149,17 @@ private slots:
         QVERIFY(warning.isEmpty());
     }
 
+    void folderNoteIsForWindowsOnly()
+    {
+        // The Create dialog says how long the folder is where a path stops at 260 characters.
+        const QString folder = "C:/Users/caleb/AppData/Local/SWMMVis/envs/hydro";
+        const auto note = EnvironmentModel::folderNote(true, folder);
+        QVERIFY2(note.startsWith(QString::number(folder.size()) + " characters."),
+                 qPrintable(note));
+        QVERIFY2(note.contains("260"), qPrintable(note));
+        QVERIFY(EnvironmentModel::folderNote(false, folder).isEmpty());
+    }
+
     void prepareMakesDefaultOnce()
     {
         FakeSettings settings;

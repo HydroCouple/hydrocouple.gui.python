@@ -2133,6 +2133,33 @@ private:
             QCoreApplication::processEvents();
             page["progressHiddenAfterwards"] =
                 progress && pythonPage && !progress->isVisibleTo(pythonPage);
+            // Create…: the dialog's confirming button names the action. The folder's length
+            // is said on Windows only, where a path stops at 260 characters.
+            QJsonObject creating;
+            auto *create = dialog ? dialog->findChild<QAbstractButton *>("ext." + pluginId +
+                                                                         ".preferences.create")
+                                  : nullptr;
+            QTimer::singleShot(500, this, [&]() {
+                auto *asking = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                creating["opened"] = asking && asking != dialog;
+                if (!creating["opened"].toBool())
+                    return;
+                creating["title"] = asking->windowTitle();
+                QStringList labels;
+                for (auto *label : asking->findChildren<QLabel *>())
+                    if (!label->isHidden() && !label->text().isEmpty())
+                        labels << label->text();
+                QStringList buttons;
+                if (auto *box = asking->findChild<QDialogButtonBox *>())
+                    for (auto *button : box->buttons())
+                        buttons << button->text();
+                creating["labels"] = QJsonArray::fromStringList(labels);
+                creating["buttons"] = QJsonArray::fromStringList(buttons);
+                asking->reject();
+            });
+            if (create)
+                create->click();
+            page["createDialog"] = creating;
             if (auto *box = qobject_cast<QDialog *>(dialog))
                 box->reject();
         });
@@ -2201,6 +2228,12 @@ private:
         layout["packagesNote"] = page["packagesNote"].toString() ==
                                      "Packages come from the Python Package Index through pip." &&
                                  page["packagesDetails"].toString() == "Offline and proxy use…";
+        // No length line here: the in-app tests run on macOS.
+        const auto creating = page["createDialog"].toObject();
+        layout["createDialog"] = creating["title"].toString() == "Create environment" &&
+                                 creating["buttons"].toArray().contains("Create") &&
+                                 !creating["buttons"].toArray().contains("OK") &&
+                                 creating["labels"].toArray() == QJsonArray{"Name", "Folder"};
         page["layout"] = layout;
         mReport["preferencesPage"] = page;
         checks["preferencesPageMatchesTheMockup"] = allTrue(layout);

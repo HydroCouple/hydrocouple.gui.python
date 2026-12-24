@@ -71,6 +71,13 @@ public:
      * @param[in] localAppData LOCALAPPDATA with forward slashes; may be empty.
      * @param[in] appData The application data folder. */
     static QString defaultRoot(bool windows, const QString &localAppData, const QString &appData);
+    /**
+     * @brief What the Create dialog says under an environment's folder: on Windows its length
+     * and why to keep it short (a path there stops at 260 characters unless long paths are
+     * turned on); empty elsewhere.
+     * @param[in] windows Whether this is Windows.
+     * @param[in] folder The environment's folder. */
+    static QString folderNote(bool windows, const QString &folder);
     /** @brief The `python` inside an environment folder. */
     static QString pythonIn(const QString &folder);
     /** @brief The `python` of a base runtime whose folder is pythonHome. */
