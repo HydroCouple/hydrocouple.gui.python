@@ -54,6 +54,20 @@ private slots:
         touch(EnvironmentModel::basePythonIn(base()));
     }
 
+    void defaultRootIsShortOnWindows()
+    {
+        // A Windows path stops at 260 characters unless long paths are turned on, so the root
+        // there is the short local one, not the application data folder.
+        const QString roaming(
+            "C:/Users/a/AppData/Roaming/hydrocouple/SWMMVis Stormwater Management Model");
+        QCOMPARE(EnvironmentModel::defaultRoot(true, "C:/Users/a/AppData/Local", roaming),
+                 QString("C:/Users/a/AppData/Local/SWMMVis/envs"));
+        // Without LOCALAPPDATA, and on the other systems, the application data folder.
+        QCOMPARE(EnvironmentModel::defaultRoot(true, QString(), roaming), roaming + "/python/envs");
+        QCOMPARE(EnvironmentModel::defaultRoot(false, "C:/Users/a/AppData/Local", "/home/a/app"),
+                 QString("/home/a/app/python/envs"));
+    }
+
     void defaultIsNeverTheBase()
     {
         FakeSettings fresh;

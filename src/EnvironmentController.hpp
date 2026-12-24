@@ -51,7 +51,7 @@ public:
     bool busy() const { return mBusy; }
     /** @brief Workspaces for syncWorkspace(). @param[in] workspaces Borrowed; outlives this. */
     void setWorkspaces(WorkspaceModel *workspaces) { mWorkspaces = workspaces; }
-    /** @brief `<application data>/python/envs/<name>`, or `<folder>/<name>` when the environment
+    /** @brief `<EnvironmentModel::defaultRoot>/<name>`, or `<folder>/<name>` when the environment
      * variable SWMMVIS_PYTHON_ENVIRONMENTS names a folder (the in-app tests use their run folder). */
     static QString defaultFolder(const QString &name);
     /** @brief Make the environment `default` from the base now and register it, so Python never

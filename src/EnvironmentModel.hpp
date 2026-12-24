@@ -59,6 +59,14 @@ public:
     /** @brief The environment SWMMVis makes from the base the first time Python is needed and
      * no other environment is chosen or usable: `default`. */
     static QString madeOnFirstUse() { return QStringLiteral("default"); }
+    /** @brief The folder new environments go under. On Windows `<localAppData>/SWMMVis/envs`:
+     * a path there stops at 260 characters unless long paths are turned on, and the application
+     * data folder alone takes about 50 more of them. Elsewhere, and on Windows without
+     * LOCALAPPDATA, `<appData>/python/envs`.
+     * @param[in] windows Whether this is Windows.
+     * @param[in] localAppData LOCALAPPDATA with forward slashes; may be empty.
+     * @param[in] appData The application data folder. */
+    static QString defaultRoot(bool windows, const QString &localAppData, const QString &appData);
     /** @brief The `python` inside an environment folder. */
     static QString pythonIn(const QString &folder);
     /** @brief The `python` of a base runtime whose folder is pythonHome. */

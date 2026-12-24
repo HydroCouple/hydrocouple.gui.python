@@ -172,7 +172,9 @@ In SWMMVis, **Preferences ▸ Python** lists the base and the environments by na
 amber or red), reason and folder; the one Python runs in is marked "(active)". It makes
 (**Create…**), clones, checks, repairs and removes environments (removing deletes the folder, after
 a question) and, under **Packages**, installs, upgrades, uninstalls or lists packages. New environments go to
-`<application data>/python/envs/<name>` unless another empty folder is chosen; the environment
+`<application data>/python/envs/<name>` unless another empty folder is chosen. On Windows they go
+to `%LOCALAPPDATA%\SWMMVis\envs\<name>`, a shorter folder, because a Windows path stops at 260
+characters unless long paths are turned on. The environment
 variable `SWMMVIS_PYTHON_ENVIRONMENTS` moves that folder (the in-app tests use their run folder). Each operation is a
 job that runs `_envtool` in the base interpreter; its output goes to the environment's Python
 Console channel (`env:<name>`) and, when it ends, to

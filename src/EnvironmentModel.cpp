@@ -45,6 +45,14 @@ QString EnvironmentModel::pythonIn(const QString &folder)
 #endif
 }
 
+QString EnvironmentModel::defaultRoot(bool windows, const QString &localAppData,
+                                      const QString &appData)
+{
+    if (windows && !localAppData.isEmpty())
+        return localAppData + "/SWMMVis/envs";
+    return appData + "/python/envs";
+}
+
 QString EnvironmentModel::basePythonIn(const QString &pythonHome)
 {
 #if defined(_WIN32)

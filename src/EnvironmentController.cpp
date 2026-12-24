@@ -101,8 +101,15 @@ EnvironmentController::EnvironmentController(ExtensionHost *host, EnvironmentMod
 QString EnvironmentController::defaultFolder(const QString &name)
 {
     const auto root = qEnvironmentVariable("SWMMVIS_PYTHON_ENVIRONMENTS");
+#ifdef Q_OS_WIN
+    const bool windows = true;
+#else
+    const bool windows = false;
+#endif
     return (root.isEmpty()
-                ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/python/envs"
+                ? EnvironmentModel::defaultRoot(
+                      windows, QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA")),
+                      QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
                 : root) +
            "/" + name;
 }
