@@ -4727,6 +4727,40 @@ private:
             placement["debuggerHidden"].toBool() &&
             placement["debuggerBehindTheWorkspace"].toBool();
 
+        // A workspace whose folder does not exist yet hides the files tree; the dock's rows
+        // then sit together at the top, not spread over the dock's height.
+        QJsonObject packed;
+        auto *folders = pluginWidget<QComboBox>("workspace.choice");
+        auto *panel = folders ? folders->parentWidget() : nullptr;
+        packed["found"] = folders && panel && panel->layout();
+        if (packed["found"].toBool()) {
+            const int before = folders->currentIndex();
+            const int mine = folders->findText("My scripts");
+            folders->setCurrentIndex(mine);
+            packed["folderMissing"] =
+                mine >= 0 && !QFileInfo::exists(folders->itemData(mine).toString());
+            int bottom = 0;
+            waitFor(
+                [&] {
+                    bottom = 0;
+                    for (auto *child :
+                         panel->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly))
+                        if (!child->isHidden())
+                            bottom = qMax(bottom, child->geometry().bottom());
+                    return false;
+                },
+                500);
+            const int needed = panel->layout()->totalHeightForWidth(panel->width());
+            packed["panelHeight"] = panel->height();
+            packed["rowsEndAt"] = bottom;
+            packed["rowsNeed"] = needed;
+            packed["tallEnoughToTell"] = panel->height() > needed + 40;
+            packed["rowsTogetherAtTheTop"] = bottom <= needed + 8;
+            folders->setCurrentIndex(before);
+        }
+        mReport["workspaceRows"] = packed;
+        checks["workspaceRowsPackWithoutTheTree"] = allTrue(packed);
+
         // The editor's status line follows the cursor and says what Save does.
         QJsonObject status;
         const auto script = QFileInfo(qEnvironmentVariable("AUTOMATION_TEST_REPORT"))

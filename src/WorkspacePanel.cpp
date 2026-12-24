@@ -295,6 +295,9 @@ WorkspacePanel::WorkspacePanel(ExtensionHost *host, WorkspaceModel *workspaces,
     mRunStatus->setObjectName(name + ".runs.status");
     mRunStatus->setWordWrap(true);
     layout->addWidget(mRunStatus);
+    // The files tree takes the spare height; while it is hidden (the folder does not exist
+    // yet) this keeps the rows together at the top.
+    layout->addStretch();
 
     // The combo box picks a row of its own on a reset; choose the kept folder again after it.
     connect(workspaces, &QAbstractItemModel::modelAboutToBeReset, this,
