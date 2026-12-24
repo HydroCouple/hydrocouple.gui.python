@@ -216,8 +216,9 @@ A workspace is a folder of scripts. The **Workspace** dock lists:
 
 For the chosen workspace it shows, top to bottom:
 - whether it is trusted, with **Add Folder…**, **Stop Trusting** and **More** (Remove, Refresh);
-- its environment with a status chip (Ready, Needs sync, …), **Check** and **Sync** (Sync installs
-  the workspace's `requirements.txt`), and the details below;
+- its environment with a status chip (Ready, Needs sync, …); below it the details with **Check**
+  and **Sync** (Sync installs the workspace's `requirements.txt`, and is the accent button while
+  a check has found packages missing);
 - **FILES**: the folder's files, without `__pycache__` and names starting with a dot. **Open**, or
   a double-click, opens a file by its kind: a text file (`.py .txt .json .toml .cfg .ini .yaml
   .yml .md .csv`) in the editor, a model (`.inp`) or project (`.oswp`) in SWMMVis as File ›

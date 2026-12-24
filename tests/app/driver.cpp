@@ -2439,6 +2439,23 @@ private:
         mReport["dock"] = dock;
         checks["dockShowsTheWorkspace"] = allTrue(dock);
 
+        // Sync is the accent button only while a check has found packages missing.
+        QJsonObject accent;
+        auto *checkButton = pluginWidget<QAbstractButton>("workspace.check");
+        auto *syncButton = pluginWidget<QAbstractButton>("workspace.sync");
+        const auto accented = [syncButton] {
+            return syncButton->property("chromePrimary").toBool();
+        };
+        accent["found"] = checkButton && syncButton;
+        if (accent["found"].toBool()) {
+            accent["plainBeforeACheck"] = !accented();
+            checkButton->click();
+            accent["checkFindsPackagesMissing"] =
+                waitFor([&] { return idleController() && status("ws") == "Needs sync"; }, 120000);
+            accent["accentWhilePackagesAreMissing"] = waitFor(accented, 2000);
+            accent["syncEnabled"] = syncButton->isEnabled();
+        }
+
         // Trusted: Sync installs the requirements into ws.
         QJsonObject synced;
         synced["started"] = invoke<bool>(controller, "syncWorkspace", folder);
@@ -2447,6 +2464,10 @@ private:
         synced["ready"] = status("ws") == "Ready";
         mReport["trustedSync"] = synced;
         checks["syncInstallsWhenTrusted"] = allTrue(synced);
+        if (accent["found"].toBool())
+            accent["plainOnceSynced"] = waitFor([&] { return !accented(); }, 2000);
+        mReport["syncAccent"] = accent;
+        checks["syncIsTheAccentOnlyWhenPackagesAreMissing"] = allTrue(accent);
 
         // The run configuration, from the dock: Python starts in ws; the arguments arrive.
         QJsonObject configured;
@@ -4850,6 +4871,52 @@ private:
         }
         mReport["workspaceRows"] = packed;
         checks["workspaceRowsPackWithoutTheTree"] = allTrue(packed);
+
+        // The dock's folder and environment: a caption each, the combo box across the dock,
+        // the status with Check and Sync on a line of their own.
+        QJsonObject rows;
+        auto *environmentChoice = pluginWidget<QComboBox>("workspace.environment");
+        auto *chip = pluginWidget<QLabel>("workspace.environment.chip");
+        auto *statusLine = pluginWidget<QLabel>("workspace.environment.status");
+        auto *check = pluginWidget<QAbstractButton>("workspace.check");
+        auto *sync = pluginWidget<QAbstractButton>("workspace.sync");
+        rows["found"] =
+            packed["found"].toBool() && environmentChoice && chip && statusLine && check && sync;
+        if (rows["found"].toBool()) {
+            QStringList labels;
+            for (auto *label : panel->findChildren<QLabel *>(QString(), Qt::FindDirectChildrenOnly))
+                if (!label->isHidden())
+                    labels << label->text();
+            rows["captions"] = labels.contains("FOLDER") && labels.contains("ENVIRONMENT") &&
+                               !labels.contains("Folder") && !labels.contains("Environment:");
+            const auto margins = panel->layout()->contentsMargins();
+            const int left = margins.left();
+            const int right = panel->width() - margins.right();
+            const auto settled = [&](const std::function<bool()> &test) {
+                return waitFor(test, 2000);
+            };
+            rows["folderTakesTheWidth"] = settled([&] {
+                return folders->geometry().left() <= left + 2 &&
+                       folders->geometry().right() >= right - 3;
+            });
+            rows["environmentAndChipTakeTheWidth"] = settled([&] {
+                return environmentChoice->geometry().left() <= left + 2 &&
+                       chip->geometry().left() >= environmentChoice->geometry().right() &&
+                       chip->geometry().right() >= right - 3;
+            });
+            rows["statusOnItsOwnLine"] = settled([&] {
+                return statusLine->geometry().top() > environmentChoice->geometry().bottom() &&
+                       statusLine->geometry().left() <= left + 2;
+            });
+            rows["actionsBesideTheStatus"] = settled([&] {
+                return check->geometry().top() > environmentChoice->geometry().bottom() &&
+                       check->geometry().left() >= statusLine->geometry().right() &&
+                       sync->geometry().left() >= check->geometry().right() &&
+                       sync->geometry().right() >= right - 3;
+            });
+        }
+        mReport["workspaceEnvironmentRows"] = rows;
+        checks["workspaceFolderAndEnvironmentRows"] = allTrue(rows);
 
         // The editor's status line follows the cursor and says what Save does.
         QJsonObject status;

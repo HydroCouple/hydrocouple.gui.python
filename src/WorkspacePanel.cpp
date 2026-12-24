@@ -41,6 +41,7 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
+#include <QStyle>
 #include <QToolButton>
 #include <QTreeView>
 #include <QUrl>
@@ -145,14 +146,12 @@ WorkspacePanel::WorkspacePanel(ExtensionHost *host, WorkspaceModel *workspaces,
     auto *layout = new QVBoxLayout(this);
 
     // Folder.
-    auto *folderRow = new QHBoxLayout;
-    folderRow->addWidget(new QLabel(text("Folder")));
+    layout->addWidget(heading(text("FOLDER")));
     mChoice = new QComboBox;
     mChoice->setObjectName(name + ".choice");
     mChoice->setModel(workspaces);
     mChoice->setModelColumn(WorkspaceModel::Name);
-    folderRow->addWidget(mChoice, 1);
-    layout->addLayout(folderRow);
+    layout->addWidget(mChoice);
 
     // Trust, and the workspace commands.
     auto *trustRow = new QHBoxLayout;
@@ -197,9 +196,9 @@ WorkspacePanel::WorkspacePanel(ExtensionHost *host, WorkspaceModel *workspaces,
     mBanner = banner;
     layout->addWidget(banner);
 
-    // Environment.
+    // Environment: the choice and its state, then what is wrong with what to do about it.
+    layout->addWidget(heading(text("ENVIRONMENT")));
     auto *environmentRow = new QHBoxLayout;
-    environmentRow->addWidget(new QLabel(text("Environment:")));
     mEnvironment = new QComboBox;
     mEnvironment->setObjectName(name + ".environment");
     environmentRow->addWidget(mEnvironment, 1);
@@ -208,19 +207,21 @@ WorkspacePanel::WorkspacePanel(ExtensionHost *host, WorkspaceModel *workspaces,
     mChip->setAutoFillBackground(true);
     mChip->setContentsMargins(6, 1, 6, 1);
     environmentRow->addWidget(mChip);
+    layout->addLayout(environmentRow);
     mCheck = new QPushButton(text("Check"));
     mCheck->setObjectName(name + ".check");
     mCheck->setToolTip(text("Check the environment against this workspace's requirements.txt"));
     mSync = new QPushButton(text("Sync"));
     mSync->setObjectName(name + ".sync");
     mSync->setToolTip(text("Install this workspace's requirements.txt into its environment"));
-    environmentRow->addWidget(mCheck);
-    environmentRow->addWidget(mSync);
-    layout->addLayout(environmentRow);
     mStatus = new QLabel;
     mStatus->setObjectName(name + ".environment.status");
     mStatus->setWordWrap(true);
-    layout->addWidget(mStatus);
+    auto *statusRow = new QHBoxLayout;
+    statusRow->addWidget(mStatus, 1);
+    statusRow->addWidget(mCheck, 0, Qt::AlignTop);
+    statusRow->addWidget(mSync, 0, Qt::AlignTop);
+    layout->addLayout(statusRow);
 
     // Files.
     layout->addWidget(heading(text("FILES")));
@@ -556,6 +557,13 @@ void WorkspacePanel::showEnvironment()
     mCheck->setEnabled(idle && registered);
     mSync->setEnabled(idle && registered && trusted &&
                       QFileInfo::exists(QDir(folder).filePath("requirements.txt")));
+    // Sync is the accent button only while a check has found packages missing ("Needs sync").
+    const bool missing = mSync->isEnabled() && state == QLatin1String("Needs sync");
+    if (mSync->property("chromePrimary").toBool() != missing) {
+        mSync->setProperty("chromePrimary", missing);
+        mSync->style()->unpolish(mSync);
+        mSync->style()->polish(mSync);
+    }
     showRunButtons();
 }
 
