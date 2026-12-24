@@ -20,7 +20,7 @@ on:
         type: string
       engine_ref:
         description: openswmm.engine branch or commit
-        default: automation-2026-12
+        default: swmm6_rel
         type: string
   workflow_call:
     inputs:
@@ -30,7 +30,7 @@ on:
         type: string
       engine_ref:
         description: openswmm.engine branch or commit
-        default: automation-2026-12
+        default: swmm6_rel
         type: string
       package:
         description: Pack the plugin folder and upload it once the tests pass
@@ -47,7 +47,7 @@ concurrency:
 
 env:
   GUI_SDK_REF: ${{ inputs.gui_sdk_ref || 'swmm6_gui' }}
-  ENGINE_REF: ${{ inputs.engine_ref || 'automation-2026-12' }}
+  ENGINE_REF: ${{ inputs.engine_ref || 'swmm6_rel' }}
   VCPKG_ROOT: ${{ github.workspace }}/.ci/vcpkg
   # vcpkg's files provider, persisted by the restore and save steps below, as in openswmm.gui's CI.
   VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.ci/vcpkg-bincache
