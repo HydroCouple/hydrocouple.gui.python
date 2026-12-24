@@ -9,7 +9,9 @@ environments are created and checked with an unreachable proxy set. The base run
 unchanged afterwards.
 """
 import argparse
+import contextlib
 import datetime
+import io
 import json
 import os
 import subprocess
@@ -246,6 +248,33 @@ class EnvironmentToolTest(unittest.TestCase):
         self.assertEqual(started.returncode, 0, started.stderr)
         self.assertEqual(Path(started.stdout.strip()).resolve(), BASE.resolve())
         self.assertEqual(self.status(env)["status"], "Ready")
+
+    def test_pip_says_what_to_do_about_a_windows_long_path(self):
+        # pip's own words when a file's path passes Windows' 260 characters. The tool keeps
+        # them and adds the two remedies; another failure gets no such advice.
+        from swmmvis import _envtool
+        env = self.create()
+        long_path = ("ERROR: Could not install packages due to an OSError: [Errno 2] No such file "
+                     "or directory: 'C:\\Users\\caleb\\AppData\\...\\deep.pyi'\n"
+                     "HINT: This error might have occurred since this system does not have "
+                     "Windows Long Path support enabled. You can find information on how to "
+                     "enable this at https://pip.pypa.io/warnings/enable-long-paths\n")
+        other = "ERROR: No matching distribution found for demo_pkg\n"
+        said = {}
+        for name, message in (("long", long_path), ("other", other)):
+            fake = self.folder / f"fake_pip_{name}.py"
+            fake.write_text(f"import sys\nsys.stderr.write({message!r})\nsys.exit(1)\n",
+                            encoding="utf-8")
+            errors = io.StringIO()
+            with mock.patch.object(_envtool, "PIP", ["-I", "-B", fake]), \
+                    contextlib.redirect_stderr(errors):
+                self.assertEqual(_envtool.pip(env, ["install", "demo_pkg"]), 1)
+            said[name] = errors.getvalue()
+        self.assertIn("enable-long-paths", said["long"])
+        self.assertIn("shorter folder", said["long"])
+        self.assertIn("turn long paths on", said["long"])
+        self.assertIn(str(env), said["long"])
+        self.assertEqual(said["other"], other)
 
     def test_clone_copies_user_packages(self):
         source = self.create("source")

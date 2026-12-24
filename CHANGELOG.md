@@ -18,6 +18,9 @@ All notable changes to SWMMVis Automation are recorded here. Versions follow
   longer spread over the dock's height while the workspace folder does not exist.
 - The Create and Clone dialogs name their action on the confirming button. On Windows they show
   the folder's length and, while long paths are turned off, how to turn them on.
+- On Windows, when an install fails because a file's path passes 260 characters, the
+  environment's log keeps pip's error and adds what to do: make the environment in a shorter
+  folder, or turn long paths on.
 
 ### Fixed
 

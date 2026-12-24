@@ -31,6 +31,8 @@ CONSTRAINTS = RUNTIME / "constraints.txt"
 WHEELS = RUNTIME / "wheels"
 CHECK = Path(__file__).with_name("_envcheck.py")
 PIP = ["-I", "-B", "-m", "pip", "--disable-pip-version-check", "--no-input"]
+# What pip and Windows print when a file's path passes Windows' 260 characters.
+LONG_PATH_SIGNS = ("enable-long-paths", "[WinError 206]", "filename or extension is too long")
 
 
 class Refused(Exception):
@@ -223,7 +225,23 @@ def pip(env, arguments, offline=False):
                               "uninstalled from an environment")
     if offline and arguments and arguments[0] in ("install", "download", "wheel"):
         arguments.insert(1, "--no-index")
-    return run([python_of(env), *PIP, *arguments])
+    # pip's errors pass through as they come; a Windows long-path failure also gets the remedies.
+    sys.stdout.flush()
+    process = subprocess.Popen([str(c) for c in (python_of(env), *PIP, *arguments)],
+                               stderr=subprocess.PIPE, text=True, errors="replace")
+    long_path = False
+    for line in process.stderr:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+        long_path = long_path or any(sign in line for sign in LONG_PATH_SIGNS)
+    if process.wait() == 0:
+        return 0
+    if long_path:
+        print("A file of this package has a path longer than 260 characters, where Windows "
+              "stops while long paths are turned off. Make the environment in a shorter folder "
+              f"(this one is {env}), or turn long paths on in Windows and start SWMMVis again.",
+              file=sys.stderr)
+    return 1
 
 
 def freeze(env):
